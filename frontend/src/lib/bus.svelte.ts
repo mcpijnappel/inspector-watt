@@ -16,7 +16,7 @@ const LIVE_KEY = 'pst.bus.live';
 export type BusEvent = {
   seq: number;
   module: string;
-  kind: 'i2c' | 'spi' | string;
+  kind: 'i2c' | 'spi' | 'uart' | string;
   start_idx: number;
   end_idx: number | null;
   data: {
@@ -26,6 +26,8 @@ export type BusEvent = {
     nack?: boolean;
     mosi?: number[];
     miso?: number[];
+    text?: string; // uart: a frame that's printable text
+    hex?: string; // uart: one that isn't
   };
 };
 

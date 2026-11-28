@@ -97,7 +97,7 @@
           {/each}
           {#if wiring.length}
             <div class="s-row wiring">
-              <div class="txt"><strong class="state">Wiring</strong><span class="hint">Which analyzer channel is on which pin of the board. Off: that bus isn't decoded.{saved.startsWith(`${m.name}.i2c`) || saved.startsWith(`${m.name}.spi`) ? ' Saved.' : ''}</span></div>
+              <div class="txt"><strong class="state">Wiring</strong><span class="hint">Which analyzer channel is on which pin of the board. Off: not decoded.{wiring.some((s) => saved === `${m.name}.${s.key}`) ? ' Saved.' : ''}</span></div>
               <div class="pins">
                 {#each wiring as s (s.key)}
                   <label class="pin"><span class="faint small">{s.label}</span>

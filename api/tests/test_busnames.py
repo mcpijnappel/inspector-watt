@@ -91,3 +91,18 @@ def test_endpoint_reads_the_sessions_board(monkeypatch):
     assert m["command"] == "measure (high precision)" and m["t_s"] == 0.011 and named["session"]["board"] == "XIAO"
     assert named["decoded"] == {"windows": 2, "missed": [{"start_s": 0.6, "why": "unplugged"}]}
     assert c.get("/api/sessions/3/bus/named", params={"chip": "veml"}).json()["messages"] == []
+
+
+def test_uart_frames_pass_through_as_they_came():
+    ev = [{"t": 1.0, "end_t": 1.03, "kind": "uart", "data": {"label": "$GPGGA,1*47", "text": "$GPGGA,1*47", "len": 13}},
+          {"t": 1.5, "end_t": 1.51, "kind": "uart", "data": {"label": "UART 2 B: B5 62", "hex": "B5 62", "len": 2}},
+          i2c(2.0, 0x44, ("W", [0xFD]))]
+    items = busnames.to_items(ev, set())
+    assert [(i["key"], i["kind"]) for i in items[:2]] == [("uart", "uart"), ("uart", "uart")]
+    named = busnames.name_items(items, {}, LIB, set())
+    assert named[0] == {"t_s": 1.0, "chip": "UART", "at": "uart", "kind": "uart", "text": "$GPGGA,1*47"}
+    assert named[1]["hex"] == "B5 62" and named[2]["chip"] == "0x44"  # I2C next to it as before
+    # different sentences never fold into one repeat
+    same = [{**ev[0], "t": 1.0 + k} for k in range(3)] + [{**ev[0], "t": 4.0, "data": {"text": "$GPRMC,2*1A"}}]
+    folded = busnames.fold_repeats(busnames.name_items(busnames.to_items(same, set()), {}, LIB, set()))
+    assert [(m.get("times"), m["text"]) for m in folded] == [(3, "$GPGGA,1*47"), (None, "$GPRMC,2*1A")]

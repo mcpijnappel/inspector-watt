@@ -110,6 +110,7 @@ class Streamer:
         self.running = False
         self.started_at: float | None = None
         self.restarts = 0
+        self.inject = None  # (chunk) -> chunk: the simulator's made-up UART (demo.py)
         self._proc = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -155,6 +156,8 @@ class Streamer:
                 if not data:
                     break
                 now = time.time()
+                if self.inject is not None:
+                    data = self.inject(data)
                 self.ring.append(data)
                 got += len(data)
                 self.timing.observe(now, base + got)

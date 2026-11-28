@@ -410,7 +410,7 @@ async def events(sid: int, kind: str | None = None, start_s: float | None = None
 
 
 async def bus_sources() -> tuple[list[str], list[str]]:
-    """The modules that decode buses and the bus kinds (their events' kind: i2c, spi), from the modules' provides."""
+    """The modules that decode buses and the bus kinds (their events' kind: i2c, spi, uart), from the modules' provides."""
     bus = await module_api.provides("bus")
     return sorted({p["module"] for p in bus}), sorted({p["id"] for p in bus})
 
@@ -952,8 +952,9 @@ async def get_streams():
 
 @app.put("/api/streams")
 async def put_streams(body: StreamsIn):
-    """{streams: {source id: {use: main | extra | bus | off}}} over the defaults (uart main, usb off). Not while
-    recording: a recording keeps the main log it started with."""
+    """{streams: {source id: {use: main | extra | bus | off, baud?}}} over the defaults (uart main, usb off); baud:
+    a UART's speed, else the board's (see streams.py). Not while recording: a recording keeps the main log it
+    started with."""
     if await recording():
         raise HTTPException(409, "a session is recording: stop it before changing what the streams are for")
     for sid in body.streams:
@@ -1580,6 +1581,6 @@ async def forward(request: Request, path: str) -> Response:
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
 from . import modules  # noqa: E402 (needs the helpers above)
 
-module_api = modules.setup(app, capture, get_setting_value, save_setting)
+module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 # through lambdas, so tests can swap the database functions
 chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)

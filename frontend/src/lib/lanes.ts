@@ -1,4 +1,4 @@
-// Chip lanes under the current: the bus messages on the chart's time axis. One lane per bus (I2C, SPI) with a tick
+// Chip lanes under the current: the bus messages on the chart's time axis. One lane per bus (I2C, SPI, UART) with a tick
 // per message in its chip's colour; a bus opens into one lane per chip, and a pinned chip keeps its own lane.
 
 import type { BusEvent } from './bus.svelte';
@@ -11,9 +11,10 @@ const PREF = 'pst.lanes';
 
 export type LaneMark = { x: number; x2: number; nack: boolean; text: string; color: string; who: string };
 /** One chip's messages. side: Compare's A or B. */
-export type Lane = { chip: string; bus: 'i2c' | 'spi'; label: string; title: string; color: string; marks: LaneMark[]; side?: 'a' | 'b' };
+export type LaneBus = 'i2c' | 'spi' | 'uart';
+export type Lane = { chip: string; bus: LaneBus; label: string; title: string; color: string; marks: LaneMark[]; side?: 'a' | 'b' };
 /** What's drawn: a bus row (all its chips) or a chip row. */
-export type Row = { key: string; kind: 'bus' | 'chip'; bus: 'i2c' | 'spi'; chip?: string; label: string; title: string; side?: 'a' | 'b'; marks: LaneMark[]; first: boolean; count?: number };
+export type Row = { key: string; kind: 'bus' | 'chip'; bus: LaneBus; chip?: string; label: string; title: string; side?: 'a' | 'b'; marks: LaneMark[]; first: boolean; count?: number };
 /** The chart's x scale and where its plot area is (CSS pixels from the chart's left edge). */
 export type ChartScale = { min: number; max: number; left: number; width: number };
 /** A stretch the analyzer decoded, or couldn't (missed: why), in chart x. */
@@ -30,14 +31,14 @@ export function setLanesPref(on: boolean) {
   try { localStorage.setItem(PREF, on ? '1' : '0'); } catch { /* private window */ }
 }
 
-/** Chips in the order the Bus panel shows them: the main bus by how much it talks, then the switch ports, SPI last. */
+/** Chips in the order the Bus panel shows them: the main bus by how much it talks, then the switch ports, SPI and UART last. */
 function order(items: Item[]): string[] {
   const n = new Map<string, number>();
   for (const it of items) n.set(it.key, (n.get(it.key) ?? 0) + 1);
   const keys = [...n.keys()];
   const main = keys.filter((k) => k.startsWith('m:')).sort((a, b) => n.get(b)! - n.get(a)!);
-  const ports = keys.filter((k) => !k.startsWith('m:') && k !== 'spi').sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  return [...main, ...ports, ...keys.filter((k) => k === 'spi')];
+  const ports = keys.filter((k) => !k.startsWith('m:') && k !== 'spi' && k !== 'uart').sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return [...main, ...ports, ...keys.filter((k) => k === 'spi'), ...keys.filter((k) => k === 'uart')];
 }
 
 // behind the switch the port goes first, so it stays readable when the name is cut short
@@ -51,7 +52,7 @@ export function lanesOf(items: Item[], nm: Namer, xOf: (idx: number) => number, 
   return order(items).map((chip, i) => {
     const its = by.get(chip)!, color = colorOf(chip, i), who = title(nm, its[0]);
     return {
-      chip, bus: chip === 'spi' ? 'spi' : 'i2c', color, label: label(nm, its[0]), title: who,
+      chip, bus: chip === 'spi' || chip === 'uart' ? chip : 'i2c', color, label: label(nm, its[0]), title: who,
       marks: its.map((it) => ({ x: xOf(it.idx), x2: xOf(it.end), nack: it.nack || (it.kind === 'probe' && !it.ok), text: nm.text(it), color, who })),
     };
   });
@@ -75,13 +76,13 @@ export function pairLanes(events: [BusEvent[], BusEvent[]], chips: [Chips, Chips
   return [...a, ...b];
 }
 
-const BUS_NAME = { i2c: 'I2C', spi: 'SPI' };
+const BUS_NAME: Record<LaneBus, string> = { i2c: 'I2C', spi: 'SPI', uart: 'UART' };
 
 /** What to draw: per bus (I2C first) a bus row per side, then its chips' rows when the bus is open, or only the
  * pinned ones. A chip's A and B rows sit together. */
 export function rows(lanes: Lane[], open: Set<string>, pinned: Set<string>): Row[] {
   const out: Row[] = [];
-  for (const bus of ['i2c', 'spi'] as const) {
+  for (const bus of ['i2c', 'spi', 'uart'] as const) {
     const ls = lanes.filter((l) => l.bus === bus);
     if (!ls.length) continue;
     const sides = [...new Set(ls.map((l) => l.side))];

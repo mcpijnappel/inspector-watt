@@ -2,7 +2,8 @@
 
 Each module's main container answers GET /module with what it is: its settings (the web UI draws the form from
 them), the event types it makes and how to draw them, its MCP tools, its health, and the signals it provides:
-`provides: [{kind: serial | bus | pins, id, label}]` (the analyzer: buses i2c and spi). What counts as a bus message,
+`provides: [{kind: serial | bus | pins, id, label}]` (the analyzer: buses i2c and spi, and while a pin is wired to its
+UART the serial source uart0 and the bus uart). What counts as a bus message,
 and which modules decode buses, comes from these, not from a list here; the last ones a module gave are kept, so its
 recordings still show while its container is off. Everything else goes through here, so the same gates apply as for
 the rest of the API:
@@ -13,6 +14,8 @@ the rest of the API:
 - POST /api/modules/<name>/events           from the module only (nginx refuses it from outside): onto the timeline
 - POST /api/modules/<name>/lines            from the module only (nginx refuses it): lines of a serial source it
                                             provides (a UART it decodes), into capture's source "<name>:<id>"
+- GET  /api/modules/<name>/streams          what its serial sources are for and their speed ({id: {use, baud?}},
+                                            from resolve_streams(), see streams.py): the module asks every few s
 - GET  /api/modules/<name>/events/live      its latest events (Live page), recording or not
 - GET  /api/modules/<name>/recording        the running recording and its wakes (unix times), for a module that
                                             works around wakes (the analyzer decodes the bus there)
@@ -29,6 +32,8 @@ import time
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+
+from .streams import module_streams
 
 KNOWN = {"analyzer": os.environ.get("MODULE_ANALYZER_URL", "http://analyzer:8400")}
 TITLES = {"analyzer": "Logic analyzer"}  # shown before the module is installed (then it says its own title)
@@ -95,8 +100,9 @@ class Modules:
         self.provides = provides  # async (kind=None) -> [{kind, id, label, module}]
 
 
-def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -> Modules:
-    """Add the module routes to the api (get_setting / save_setting: the settings table)."""
+def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, streams=None) -> Modules:
+    """Add the module routes to the api (get_setting / save_setting: the settings table; streams: async () -> what
+    every serial source is for, resolve_streams())."""
     client = httpx.AsyncClient(timeout=10)
     cache: dict[str, tuple[float, dict | None, str | None]] = {}
     seen: dict[str, list[dict]] = {}  # the last provides of each module (also kept in settings)
@@ -217,6 +223,12 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -
         except httpx.HTTPError as e:
             raise HTTPException(502, f"capture service unreachable: {e}") from e
         return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+
+    @app.get("/api/modules/{name}/streams")
+    async def module_stream_uses(name: str):
+        """What the module's serial sources are for: {id: {use, baud?}} (a source the setting doesn't name: off)."""
+        known(name)
+        return module_streams(await streams(), name) if streams else {}
 
     @app.get("/api/modules/{name}/events/live")
     async def module_events_live(name: str, request: Request):

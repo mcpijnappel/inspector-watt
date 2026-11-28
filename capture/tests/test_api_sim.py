@@ -372,3 +372,13 @@ def test_live_sends_lines_per_source(client):
         assert got["lines"][0]["text"] == "hi" and got["lines"][0]["source"] == "analyzer:uart0"
         assert status["main_log"] == "uart" and status["sources"]["analyzer:uart0"]["label"] == "Pin"
         assert "uart" not in status and "usb" not in status
+
+
+def test_a_module_source_made_by_streams_takes_the_modules_label(client):
+    """PUT /streams can name a module's source before its first lines: it gets the label the module gives then."""
+    client.put("/streams", json={"analyzer:uart0": {"use": "main"}})
+    assert client.get("/status").json()["sources"]["analyzer:uart0"]["label"] == "analyzer:uart0"
+    client.post("/modules/lines", json={"source": "analyzer:uart0", "label": "UART on the analyzer",
+                                        "lines": [{"t": time.time(), "text": "boot"}]})
+    st = client.get("/status").json()
+    assert st["sources"]["analyzer:uart0"]["label"] == "UART on the analyzer" and st["main_log"] == "analyzer:uart0"

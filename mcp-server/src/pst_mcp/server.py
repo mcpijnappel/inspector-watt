@@ -608,11 +608,12 @@ async def session_bus(
                                                   "or port 2")] = None,
     limit: Annotated[int, Field(ge=1, le=2000)] = 300,
 ) -> dict:
-    """The I2C / SPI messages the logic analyzer decoded during a recording (around each wake, or all of it), read
-    only. Each message: time (t_s, session seconds), chip (its name on the board, else its type), where it sits
-    (m:0x44 on the main bus, port 2:0x10 behind the I2C switch), kind (reg = register read, set = register write,
-    cmd = command and its answer, probe, read, write, spi), the register or command name and readings from the
-    sensor library, and the bytes. The same message repeated in a row is one entry with times, every_ms and the last
+    """The I2C / SPI messages the logic analyzer decoded during a recording (around each wake, or all of it), and the
+    frames of its UART pin when that's used as a bus (a GPS), read only. Each message: time (t_s, session seconds),
+    chip (its name on the board, else its type; UART), where it sits (m:0x44 on the main bus, port 2:0x10 behind the
+    I2C switch, uart), kind (reg = register read, set = register write, cmd = command and its answer, probe, read,
+    write, spi, uart), the register or command name and readings from the sensor library, and the bytes (a UART
+    frame: text, or hex). The same message repeated in a row is one entry with times, every_ms and the last
     reading. decoded.missed: stretches the analyzer couldn't decode (and why)."""
     if cycle is not None:
         c = await api.get(f"/api/sessions/{session_id}/cycles", type=cycle_type, index=cycle)

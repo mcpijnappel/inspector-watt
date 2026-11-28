@@ -35,7 +35,7 @@
       out.push(['Stream', s ? (s.running ? `${(s.rate / 1e6).toFixed(0)} MHz · ${s.buffered_s} of ${s.buffer_s} s kept` : s.error ?? 'starting') : 'not running', s?.running ? 'ok' : 'warn']);
       if (s) out.push(['Restarts', String(s.restarts), s.restarts ? 'warn' : '']);
       const v = m.values;
-      out.push(['Wiring', [v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C ${v.i2c_sda}/${v.i2c_scl}` : '', v.spi_clk !== 'off' ? `SPI clock ${v.spi_clk}` : ''].filter(Boolean).join(' · ') || 'nothing wired']);
+      out.push(['Wiring', [v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C ${v.i2c_sda}/${v.i2c_scl}` : '', v.spi_clk !== 'off' ? `SPI clock ${v.spi_clk}` : '', v.uart0_rx && v.uart0_rx !== 'off' ? `UART ${v.uart0_rx}` : ''].filter(Boolean).join(' · ') || 'nothing wired']);
     }
     if (m.module?.version) out.push(['Version', m.module.version]);
     return out;

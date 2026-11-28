@@ -5,7 +5,8 @@ from the api (saved there; read again at start). While an analyzer is there and 
 streams all 8 channels into a rolling buffer in memory (stream.py). POST /decode decodes the last seconds of it
 (I2C, SPI: decode.py) and sends the transactions to the api as events (POST /api/modules/analyzer/events), which
 puts them on the timeline: in the running recording, and in the Live list. During a recording it decodes around
-each wake (or all of it) by itself (follow.py).
+each wake (or all of it) by itself (follow.py). A UART on one of its pins (wiring `uart0_rx`) is decoded all the time
+and offered to the tracker as the serial source `analyzer:uart0`: a log, or a bus (reader.py).
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from . import decode as dec
-from . import sigrok
+from . import demo, sigrok
 from .follow import Follower
+from .reader import UartReader
 from .stream import Streamer, buffer_seconds
 
 log = logging.getLogger("analyzer")
@@ -35,7 +37,7 @@ CHECK_EVERY_S = 5.0
 MAX_ITEMS = 5000  # transactions per decode: a noisy pin (or the demo device) would make far more
 POST_BATCH = 1000  # events per request to the api (it takes up to 2000)
 LIVE_LEASE_S = 30.0  # live decoding stays on this long after the last "on" (the Live page renews it while open)
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 PIN_CHOICES = ["off", *dec.PINS]
 
 SETTINGS = [
@@ -53,6 +55,8 @@ SETTINGS = [
     {"key": "spi_mosi", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI MOSI", "group": "wiring"},
     {"key": "spi_miso", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI MISO", "group": "wiring"},
     {"key": "spi_cs", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI chip select", "group": "wiring"},
+    {"key": "uart0_rx", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "UART (board's TX)",
+     "group": "wiring"},
     {"key": "record", "type": "choice", "choices": ["wakes", "all", "off"], "default": "wakes",
      "choice_labels": {"wakes": "Around each wake", "all": "All of it", "off": "Off"}, "label": "Decode in recordings",
      "hint": "While a recording runs, the bus is decoded by itself and stored with it. All of it also catches bus "
@@ -66,17 +70,24 @@ SETTINGS = [
 EVENTS = [
     {"kind": "i2c", "label": "I2C", "draw": "spans", "color": "violet"},
     {"kind": "spi", "label": "SPI", "draw": "spans", "color": "blue"},
+    {"kind": "uart", "label": "UART", "draw": "spans", "color": "teal"},  # frames of the UART pin, when it's a bus
     # a stretch of a recording that was decoded (data: messages, or missed: why it couldn't be)
     {"kind": "bus_window", "label": "Bus decoded", "draw": "spans", "color": "violet"},
 ]
-# The signals it gives the tracker: the buses it decodes (their events' kind is the id). The tracker reads what counts
-# as a bus message from here.
+# The signals it gives the tracker: the buses it decodes (their events' kind is the id), and while a pin is wired to
+# it, its UART: a serial source (a log; or a bus, kind "uart", when the tracker uses it as one). The tracker reads
+# what counts as a bus message, and which serial sources there are, from here.
 PROVIDES = [
     {"kind": "bus", "id": "i2c", "label": "I2C"},
     {"kind": "bus", "id": "spi", "label": "SPI"},
 ]
+PROVIDES_UART = [
+    {"kind": "serial", "id": "uart0", "label": "UART on the analyzer"},
+    {"kind": "bus", "id": "uart", "label": "UART"},
+]
 TOOLS = [
-    {"name": "status", "description": "Is the analyzer there and streaming, its sample rate and wiring.", "hardware": False},
+    {"name": "status", "description": "Is the analyzer there and streaming, its sample rate and wiring, and its UART pin "
+                                      "(what it's used for, bytes and lines decoded).", "hardware": False},
     {"name": "decode", "description": "Decode I2C / SPI in the last seconds of the analyzer's buffer.", "hardware": False},
 ]
 
@@ -109,6 +120,7 @@ class Analyzer:
         self._stop = threading.Event()
         self.follower = Follower(self)
         self.live_until = 0.0  # monotonic: live decoding (Live page's toggle) until then
+        self.uart = UartReader(self)
 
     # settings -------------------------------------------------------------------------------------------
     def apply(self, values: dict) -> None:
@@ -158,6 +170,8 @@ class Analyzer:
                 if self.devices:
                     dev = self.devices[0]
                     self.streamer = self.streamer_cls(self.driver, self.values["samplerate_hz"], dev.get("conn"))
+                    if self.driver == "demo":  # the simulator: a made-up board log on one channel (demo.py)
+                        self.streamer.inject = demo.from_env(self.values["samplerate_hz"])
                     self.streamer.start()
             elif not s.running and s.error:
                 # The stream broke (unplugged, or the analyzer came back on another USB address): look for it again
@@ -190,6 +204,15 @@ class Analyzer:
             except Exception:
                 log.exception("live decoding failed")
             self._stop.wait(self.follower.poll_s)
+
+    def read_uart(self) -> None:
+        """The UART pin, all the time while streaming (reader.py)."""
+        while not self._stop.is_set():
+            try:
+                self.uart.step()
+            except Exception:
+                log.exception("decoding the UART failed")
+            self._stop.wait(self.uart.poll_s)
 
     def stop(self) -> None:
         self._stop.set()
@@ -265,18 +288,23 @@ class Analyzer:
         s = self.streamer
         dev = self.devices[0] if self.devices else None
         if s and s.running and dev:
-            rec = self.follower.brief()
-            return {"ok": True, "detail": f"{dev['description']} ({self.driver}), streaming at {s.rate / 1e6:g} MHz, "
-                                          f"last {s.status()['buffered_s']:g} s kept" + ("; decoding live" if self.live_on() else "")
-                                          + (f"; {rec}" if rec else "")}
+            rec, ua = self.follower.brief(), self.uart.brief()
+            return {"ok": not self.uart.error,
+                    "detail": f"{dev['description']} ({self.driver}), streaming at {s.rate / 1e6:g} MHz, "
+                              f"last {s.status()['buffered_s']:g} s kept" + ("; decoding live" if self.live_on() else "")
+                              + (f"; {ua}" if ua else "") + (f"; {rec}" if rec else "")}
         if dev and not (s and s.running):
             return {"ok": False, "detail": f"{dev['description']} found, not streaming: {(s and s.error) or self.error or 'starting'}"}
         return {"ok": False, "detail": self.error}
 
+    def provides(self) -> list[dict]:
+        return PROVIDES + (PROVIDES_UART if self.values.get("uart0_rx", "off") != "off" else [])
+
     def describe(self) -> dict:
         return {"name": "analyzer", "title": "Logic analyzer", "version": VERSION, "contract": 1,
-                "description": "Decodes I2C and SPI on the board's pins next to the current (sigrok).",
-                "health": self.health(), "settings": SETTINGS, "events": EVENTS, "provides": PROVIDES, "tools": TOOLS,
+                "description": "Decodes I2C, SPI and a UART on the board's pins next to the current (sigrok).",
+                "health": self.health(), "settings": SETTINGS, "events": EVENTS, "provides": self.provides(),
+                "tools": TOOLS,
                 "instances": [{"id": "1", "backend": "sigrok", "driver": self.driver, "device": d} for d in self.devices[:1]]}
 
 
@@ -288,6 +316,7 @@ def create_app(analyzer: Analyzer | None = None, background: bool = True) -> Fas
         if background:
             threading.Thread(target=a.run, name="analyzer", daemon=True).start()
             threading.Thread(target=a.follow, name="analyzer-follow", daemon=True).start()
+            threading.Thread(target=a.read_uart, name="analyzer-uart", daemon=True).start()
         yield
         a.stop()
 
@@ -312,7 +341,7 @@ def create_app(analyzer: Analyzer | None = None, background: bool = True) -> Fas
     def status():
         return {**a.health(), "values": a.values, "devices": a.devices, "last_scan": a.last_scan,
                 "stream": a.streamer.status() if a.streamer else None, "recording": a.follower.status(),
-                "live": a.live_on(),
+                "live": a.live_on(), "uart": a.uart.status(),
                 "buffer_s": buffer_seconds(a.values["samplerate_hz"])}
 
     @app.post("/decode")

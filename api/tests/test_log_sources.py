@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from api import main
 from api import resets as reset_finder
 from api.phases import find_cycles
-from api.streams import StreamsError, check_streams, resolve_streams
+from api.streams import StreamsError, check_streams, module_streams, resolve_streams
 
 T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 
@@ -25,11 +25,23 @@ def test_resolve_streams_defaults_setting_and_board():
     assert resolve_streams({"usb": {"use": "main"}, "uart": {"use": "off"}}, None)["uart"] == {"use": "off"}
     # a module's source, by its id
     assert resolve_streams({"analyzer:uart0": {"use": "extra"}}, None)["analyzer:uart0"] == {"use": "extra"}
+    # its speed: the setting's, else the board's while it's a log (the board's TX on an analyzer pin)
+    board = {"uart_baud": 230400}
+    assert resolve_streams({"analyzer:uart0": {"use": "main"}}, board)["analyzer:uart0"] == {"use": "main", "baud": 230400}
+    assert resolve_streams({"analyzer:uart0": {"use": "main", "baud": 9600}}, board)["analyzer:uart0"]["baud"] == 9600
+    assert resolve_streams({"analyzer:uart0": {"use": "bus"}}, board)["analyzer:uart0"] == {"use": "bus"}  # a GPS
+    # no UART adapter: the analyzer's pin is the main log, the adapter's entry just stays as an extra log
+    got = resolve_streams({"analyzer:uart0": {"use": "main"}}, None)
+    assert got == {"uart": {"use": "extra"}, "usb": {"use": "off"}, "analyzer:uart0": {"use": "main"}}
+    assert module_streams(got, "analyzer") == {"uart0": {"use": "main"}}
 
 
 def test_check_streams():
     assert check_streams({"uart": {"use": "off", "junk": 1}}) == {"uart": {"use": "off"}}
-    for bad in ({"uart": {"use": "loud"}}, {"uart": "main"}, {"uart": {"use": "main"}, "usb": {"use": "main"}}):
+    assert check_streams({"analyzer:uart0": {"use": "bus", "baud": 9600}}) == {"analyzer:uart0": {"use": "bus", "baud": 9600}}
+    for bad in ({"uart": {"use": "loud"}}, {"uart": "main"}, {"uart": {"use": "main"}, "usb": {"use": "main"}},
+                {"uart": {"use": "main", "baud": 12}}, {"uart": {"use": "main", "baud": "fast"}},
+                {"uart": {"use": "main", "baud": True}}):
         with pytest.raises(StreamsError):
             check_streams(bad)
 
@@ -72,6 +84,11 @@ def test_put_streams(monkeypatch):
     assert c.put("/api/settings/streams", json={"value": {}}).status_code == 409  # only through /api/streams
     assert c.put("/api/device/streams", json={}).status_code == 409  # not around the api to capture
     assert c.post("/api/device/modules/lines", json={}).status_code == 403  # modules only, through /api/modules
+    # a module asks what its own sources are for
+    r = c.put("/api/streams", json={"streams": {"analyzer:uart0": {"use": "main"}}})
+    assert r.status_code == 200 and pushed[-1][1]["analyzer:uart0"] == {"use": "main", "baud": 230400}
+    assert c.get("/api/modules/analyzer/streams").json() == {"uart0": {"use": "main", "baud": 230400}}
+    assert c.get("/api/modules/nope/streams").status_code == 404
 
     async def busy():
         return True

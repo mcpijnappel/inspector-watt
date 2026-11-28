@@ -1,4 +1,5 @@
-"""Test signals: bit-banged I2C (SDA=D0, SCL=D1) and SPI (CLK=D2, MOSI=D3, MISO=D4, CS=D5) as raw samples (1 byte each)."""
+"""Test signals: bit-banged I2C (SDA=D0, SCL=D1), SPI (CLK=D2, MOSI=D3, MISO=D4, CS=D5) and UART (8N1, any pin) as raw
+samples (1 byte each)."""
 
 def i2c(frames, half=5, idle=50):
     sda, scl, out = 1, 1, []
@@ -30,4 +31,22 @@ def spi(transfers, half=5, idle=50):
             for i in range(7, -1, -1):
                 mosi, miso = (a >> i) & 1, (b >> i) & 1; emit(); clk = 1; emit(); clk = 0
         emit(); cs = 1; emit(idle)
+    return bytes(out)
+
+def uart(data, rate, baud, pin=6, idle=200, gaps=None, rest=0xFF):
+    """8N1 bytes on `pin`, idle high. Bit edges sit at round(k * rate / baud) from each start bit, like a real UART
+    whose clock isn't a whole number of samples. gaps: {byte index: extra idle samples before it}. rest: the other
+    pins' levels (they mustn't matter)."""
+    w = rate / baud
+    out = []
+    def emit(level, n):
+        out.extend([(rest & ~(1 << pin)) | (level << pin)] * n)
+    emit(1, idle)
+    for i, b in enumerate(data):
+        if gaps and i in gaps:
+            emit(1, gaps[i])
+        levels = [0] + [(b >> j) & 1 for j in range(8)] + [1]
+        for k, level in enumerate(levels):
+            emit(level, round((k + 1) * w) - round(k * w))
+    emit(1, idle)
     return bytes(out)
