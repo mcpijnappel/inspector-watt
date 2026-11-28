@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The board's USB console on the Live page (next to the UART log): open/close, its output, a key menu the firmware
+  // The board's USB console on the Live page (next to the main log): open/close, its output, a key menu the firmware
   // prints (as buttons), and a line to send. Closed, the board sees no USB; open, it can't deep-sleep.
   import type { Snippet } from 'svelte';
   import { fmtClock, splitLevel } from '../lib/format';
@@ -10,7 +10,7 @@
 
   $effect(() => usb.use());
 
-  const u = $derived(live.status?.usb);
+  const u = $derived(live.status?.sources.usb);
   const f = $derived(live.status?.flash);
   const flashing = $derived(!!f && ['preparing', 'waking', 'flashing'].includes(f.status));
   const menu = $derived(u?.wanted ? u.menu : null);
@@ -70,7 +70,7 @@
       <p>The port stays closed, so the board sees no USB and deep-sleeps normally. Open it to catch the debug menu on the next boot and to send commands. While it's open the board <strong>won't deep-sleep</strong>, which changes what you measure.</p>
       <dl class="facts">
         <dt>Port</dt><dd>{u.port.replace('/host-dev/', '/dev/')} · {u.present ? 'there now' : 'not there (asleep, off or unplugged)'}</dd>
-        <dt>Saved</dt><dd>not with recordings: it repeats the UART log</dd>
+        <dt>Saved</dt><dd>{u.use === 'off' ? 'not with recordings: it repeats the UART log' : `with recordings, as the ${u.use === 'main' ? 'main' : 'extra'} log`}</dd>
       </dl>
       {#if usb.error}<p class="error">{usb.error}</p>{/if}
       <div><button class="btn" type="button" disabled={usb.busy} onclick={() => usb.open()}>Open USB console</button></div>

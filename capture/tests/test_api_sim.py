@@ -58,7 +58,9 @@ def test_stream_and_live(client):
                 assert msg["bin_samples"] == 100
         assert {"ppk", "status"} <= types
 
-    assert client.get("/uart/lines").status_code == 200
+    assert client.get("/sources/uart/lines").status_code == 200
+    assert client.get("/sources/nope/lines").status_code == 404
+    assert client.get("/uart/lines").status_code == 404  # gone: no old routes
     client.post("/ppk2/stream", json={"on": False})
     assert client.get("/status").json()["ppk2"]["streaming"] is False
 
@@ -114,10 +116,10 @@ def test_power_up_skips_commands_when_already_set(client, tmp_path):
     orig = link.send
     link.send = lambda payload: (sent.append(payload), orig(payload))
     mgr = SessionManager(svc, None, tmp_path, 0)
-    rec = SessionRecorder(1, None, 0, 0, SessionConfig(voltage_mv=3700), svc.ring, svc.uart.log, -1, tmp_path, 0)
+    rec = SessionRecorder(1, None, 0, 0, SessionConfig(voltage_mv=3700), svc.ring, svc.sources, None, tmp_path, 0)
     mgr._power_up(rec, "power_on")
     assert sent == [] and rec._notes[0]["kind"] == "dut_kept"
-    rec2 = SessionRecorder(1, None, 0, 0, SessionConfig(voltage_mv=3300), svc.ring, svc.uart.log, -1, tmp_path, 0)
+    rec2 = SessionRecorder(1, None, 0, 0, SessionConfig(voltage_mv=3300), svc.ring, svc.sources, None, tmp_path, 0)
     mgr._power_up(rec2, "power_on")
     assert len(sent) == 3 and rec2._notes[0]["kind"] == "power_on"  # voltage, source mode, board on
 
@@ -174,14 +176,62 @@ def test_device_limit(client):
     assert client.put("/ppk2/device", json={}).json()["device"] is None
 
 
-def test_device_sets_the_uart_speed(client):
-    assert client.get("/status").json()["uart"]["baud"] == 115200  # until a board is on the bench
-    client.put("/ppk2/device", json={"id": 7, "name": "3V3 board", "max_mv": 3600, "uart_baud": 921600})
-    assert client.get("/status").json()["uart"]["baud"] == 921600
-    client.put("/ppk2/device", json={"id": 1, "name": "XIAO", "max_mv": 4200, "uart_baud": 115200})
-    assert client.get("/status").json()["uart"]["baud"] == 115200
-    assert client.put("/ppk2/device", json={"id": 2, "name": "x", "max_mv": 4200, "uart_baud": 7}).status_code == 422
+def test_streams_set_uses_and_speeds(client):
+    """The api says what every serial source is for (PUT /streams); the board's UART speed comes with it."""
+    st = client.get("/status").json()
+    assert st["main_log"] == "uart" and st["sources"]["uart"]["baud"] == 115200  # until the api says
+    assert st["sources"]["uart"]["use"] == "main" and st["sources"]["uart"]["label"] == "UART"
+    assert "uart" not in st and "usb" not in st  # only as sources
+    out = client.put("/streams", json={"uart": {"use": "extra", "baud": 921600}, "usb": {"use": "main"}}).json()
+    assert {s["id"]: s["use"] for s in out} == {"uart": "extra", "usb": "main"}
+    st = client.get("/status").json()
+    assert st["main_log"] == "usb" and st["sources"]["uart"]["baud"] == 921600
+    assert st["sources"]["usb"]["menu"] is None and "present" in st["sources"]["usb"]  # the console's own state
+    # one main log at most; uses and speeds are checked
+    assert client.put("/streams", json={"uart": {"use": "main"}, "usb": {"use": "main"}}).status_code == 409
+    assert client.put("/streams", json={"uart": {"use": "loud"}}).status_code == 422
+    assert client.put("/streams", json={"uart": {"use": "main", "baud": 7}}).status_code == 422
+    # not named: off
+    client.put("/streams", json={"uart": {"use": "main"}})
+    assert client.get("/status").json()["sources"]["usb"]["use"] == "off"
+    assert client.put("/sources/uart/config", json={"baud": 230400}).json()["baud"] == 230400
+    assert client.put("/sources/usb/config", json={"baud": 230400}).status_code == 409  # USB has no speed
+    assert client.put("/ppk2/device", json={"id": 1, "name": "XIAO", "max_mv": 4200, "uart_baud": 7}).status_code == 200
     assert "uart_baud" not in client.get("/settings").json()["fixed"]
+
+
+def test_no_uart_adapter():
+    """UART_PORT empty: no such source, nothing is the main log until the api picks one."""
+    cfg = Config(ppk2_port="sim://", uart_port="", usb_port="sim://", ring_seconds=10, auto_stream=False)
+    with TestClient(create_app(cfg)) as c:
+        st = c.get("/status").json()
+        assert list(st["sources"]) == ["usb"] and st["main_log"] is None
+        assert c.get("/sources/uart/lines").status_code == 404
+        # the api may still name it (the board's default): kept for a bench that has one, nothing breaks
+        assert c.put("/streams", json={"uart": {"use": "main"}, "usb": {"use": "extra"}}).status_code == 200
+        assert c.get("/status").json()["main_log"] is None
+
+
+def test_usb_kept_open_while_its_lines_are_used():
+    cfg = Config(ppk2_port="sim://", uart_port="sim://", usb_port="sim://", ring_seconds=10, auto_stream=False)
+    with TestClient(create_app(cfg)) as c:
+        usb = c.app.state.svc.usb
+        time.sleep(0.3)
+        assert not usb.connected  # the console only: closed until someone opens it
+        c.put("/streams", json={"uart": {"use": "main"}, "usb": {"use": "extra"}})
+        deadline = time.time() + 5
+        while not usb.connected:
+            assert time.time() < deadline
+            time.sleep(0.05)
+        while not c.get("/sources/usb/lines").json():
+            assert time.time() < deadline
+            time.sleep(0.05)
+        line = c.get("/sources/usb/lines").json()[0]
+        assert line["source"] == "usb" and {"seq", "wall", "sample_idx", "text"} <= set(line)
+        c.put("/streams", json={"uart": {"use": "main"}, "usb": {"use": "off"}})
+        while usb.connected:
+            assert time.time() < deadline
+            time.sleep(0.05)
 
 
 def test_lower_limit_switches_dut_off(client):
@@ -273,3 +323,52 @@ def test_module_events_on_the_timeline(client):
     assert client.get("/modules/events/live", params={"after_seq": live[-1]["seq"]}).json() == []
     assert client.post("/modules/events", json={"module": "Bad Name", "items": []}).status_code == 422
 
+
+
+def test_module_lines_on_the_same_clock_as_the_uart(client):
+    """A module's lines (POST /modules/lines, unix times) get stream indexes the way the UART's lines do: one
+    Timeline.stamp, on the PPK2's clock."""
+    svc = client.app.state.svc
+    r = client.post("/modules/lines", json={"source": "analyzer:uart0", "label": "Analyzer UART",
+                                            "lines": [{"t": time.time(), "text": "early\r\n"}]}).json()
+    assert r == {"added": 1, "untimed": 1}  # not measuring: no timeline yet
+    client.post("/ppk2/stream", json={"on": True})
+    deadline = time.time() + 5
+    while client.get("/status").json()["buffer"]["end_idx"] < 1000:
+        assert time.time() < deadline
+        time.sleep(0.05)
+    t = time.time()
+    mono = time.monotonic()
+    assert client.post("/modules/lines", json={"source": "analyzer:uart0", "lines": [
+        {"t": t - 0.2, "text": "a"}, {"t": t, "text": "b"}]}).json() == {"added": 2, "untimed": 0}
+    lines = client.get("/sources/analyzer:uart0/lines").json()
+    assert [ln["text"] for ln in lines] == ["early", "a", "b"] and lines[0]["sample_idx"] is None
+    assert all(ln["source"] == "analyzer:uart0" for ln in lines)
+    assert abs(lines[2]["sample_idx"] - lines[1]["sample_idx"] - 20_000) <= 2  # 0.2 s apart, 10 µs per sample
+    # the same moment as a UART line would get it (its reader stamps host monotonic time)
+    assert abs(lines[2]["sample_idx"] - svc.timeline.stamp(mono)) <= 100
+    st = client.get("/status").json()["sources"]["analyzer:uart0"]
+    assert st["label"] == "Analyzer UART" and st["use"] == "off" and st["lines"] == 3
+    # its use comes from the api like any source's
+    client.put("/streams", json={"uart": {"use": "main"}, "analyzer:uart0": {"use": "extra"}})
+    assert client.get("/status").json()["sources"]["analyzer:uart0"]["use"] == "extra"
+    assert client.post("/modules/lines", json={"source": "uart", "lines": []}).status_code == 422  # not a module's
+    assert client.post("/sources/analyzer:uart0/send", json={"text": "x"}).status_code == 409  # can't send
+
+
+def test_live_sends_lines_per_source(client):
+    client.put("/streams", json={"uart": {"use": "main"}, "analyzer:uart0": {"use": "extra", "label": "Pin"}})
+    with client.websocket_connect("/live?bin_us=1000") as ws:
+        client.post("/modules/lines", json={"source": "analyzer:uart0", "lines": [{"t": time.time(), "text": "hi"}]})
+        got, status = None, None
+        for _ in range(100):
+            m = ws.receive_json()
+            if m["type"] == "lines" and m["source"] == "analyzer:uart0":
+                got = m
+            if m["type"] == "status":
+                status = m
+            if got and status:
+                break
+        assert got["lines"][0]["text"] == "hi" and got["lines"][0]["source"] == "analyzer:uart0"
+        assert status["main_log"] == "uart" and status["sources"]["analyzer:uart0"]["label"] == "Pin"
+        assert "uart" not in status and "usb" not in status

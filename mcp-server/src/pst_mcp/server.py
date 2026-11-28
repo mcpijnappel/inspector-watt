@@ -20,7 +20,7 @@ from .modules import Modules
 
 INSTRUCTIONS = """\
 Inspector Watt: a Nordic PPK2 measures the current of a board (the device under test, e.g. a XIAO ESP32-C6) at
-100 kS/s while its serial (UART) log is recorded alongside. Use these tools to analyse recordings and the live
+100 kS/s while its serial log is recorded alongside. Use these tools to analyse recordings and the live
 measurement.
 
 Hardware (board power, voltage, measuring, recording, the board's USB console) only when the user has switched on
@@ -32,6 +32,10 @@ board can't deep-sleep, so close it when done. Firmware is flashed with Platform
 Units: current in A (1e-3 = 1 mA, 1e-6 = 1 µA), charge in C (3.6 C = 1 mAh), time in seconds. Times in a
 session are seconds since the session started (start_s/end_s); wall-clock times are ISO 8601.
 
+Serial logs: a session can store several, one per source (uart = the UART adapter on the board's debug pins,
+usb = the board's own USB, a module's like analyzer:uart0). One of them is the main log: phase rules, resets
+and wake reasons read it, and log tools use it unless you name a `source` (get_session lists them).
+
 Concepts:
 - session: one recording ("detail" keeps every sample; "soak" keeps 10 ms summaries plus raw data around wakes).
 - phase rules (per profile): a phase starts at the first log line matching its rule; the first rule starts a
@@ -39,7 +43,7 @@ Concepts:
   lines firmware can print at the start of each phase, in this order: Boot (ESP32's "rst:0x..", or "Booting"),
   "Measuring", "Connecting to ...", "Uploading ..." / "Sending ..." / "Publishing ...", "Going to deep sleep
   for N s"; plus "Wake source: <reason>" once per wake. When the user asks you to make their firmware work
-  with the tracker, add those lines (flush the UART before sleeping) rather than writing new rules; the guide
+  with the tracker, add those lines (flush the serial output before sleeping) rather than writing new rules; the guide
   is docs/firmware-logging.md in the Inspector Watt repository.
 - cycle types (per profile): kinds of cycles. A type begins at a phase and runs until the next begin, or until
   its end phase ("stretch", e.g. Connect + upload). "must" / "exclude" keep only cycles with / without some phases;
@@ -101,6 +105,9 @@ modules = Modules(api)
 SessionId = Annotated[int, Field(description="Session id (from list_sessions)")]
 StartS = Annotated[float | None, Field(description="Start, seconds since the session started (default: the start)")]
 EndS = Annotated[float | None, Field(description="End, seconds since the session started (default: the end)")]
+Source = Annotated[str | None, Field(pattern=r"^[a-z0-9_-]+(:[a-z0-9_-]+)?$",
+                                     description="Serial log source: uart, usb, or a module's like analyzer:uart0 "
+                                                 "(default: the main log)")]
 
 
 def iso(ts: float | None) -> str | None:
@@ -137,12 +144,12 @@ async def list_sessions(
 
 @mcp.tool()
 async def get_session(session_id: SessionId) -> dict:
-    """One session: settings (voltage, kind, battery emulation, ...), device, notes, event counts, stored data,
-    unexpected board resets (grouped by kind and the log line before them), and per cycle type how many cycles it
+    """One session: settings (voltage, kind, battery emulation, ...), device, notes, event counts, stored data, its
+    serial logs (log_sources: id, lines, which is the main log), unexpected board resets (grouped by kind and the log line before them), and per cycle type how many cycles it
     has and what woke them."""
     s = await api.get(f"/api/sessions/{session_id}")
     out = {k: s.get(k) for k in ("id", "name", "kind", "status", "started_at", "stopped_at", "duration_s", "avg_current_a",
-                                 "charge_c", "notes", "device_name", "profile_id", "config", "events", "uart_lines", "raw",
+                                 "charge_c", "notes", "device_name", "profile_id", "config", "events", "log_sources", "raw",
                                  "resets")}
     try:
         cyc = await api.get(f"/api/sessions/{session_id}/cycles")
@@ -182,11 +189,14 @@ async def search_log(
     contains: Annotated[str | None, Field(description="Case-insensitive text to look for")] = None,
     start_s: StartS = None, end_s: EndS = None,
     limit: Annotated[int, Field(ge=1, le=2000)] = 100,
+    source: Source = None,
 ) -> dict:
-    """Serial (UART) log lines of a session, in order, with their session time (t_s) and wall-clock time."""
-    lines = await api.get(f"/api/sessions/{session_id}/uart", q=contains, start_s=start_s, end_s=end_s, limit=limit + 1)
+    """Serial log lines of a session (its main log, or another source), in order, with their session time (t_s) and
+    wall-clock time."""
+    lines = await api.get(f"/api/sessions/{session_id}/lines", source=source, q=contains, start_s=start_s, end_s=end_s,
+                          limit=limit + 1)
     return {"lines": [{"t_s": round(l["t"], 4), "wall": l["wall"], "text": l["text"]} for l in lines[:limit]],
-            "more": len(lines) > limit}
+            "more": len(lines) > limit, **({"source": lines[0]["source"]} if lines else {})}
 
 
 @mcp.tool()
@@ -244,11 +254,12 @@ async def battery_life(
 # live ------------------------------------------------------------------------------------------------------------
 @mcp.tool()
 async def live_status() -> dict:
-    """Right now: PPK2 (connected, measuring, board power, voltage, limit), the device on the bench, UART, and the
-    session being recorded (if any)."""
+    """Right now: PPK2 (connected, measuring, board power, voltage, limit), the device on the bench, the serial logs
+    (each source's use: main, extra, bus or off; which one is the main log), and the session being recorded (if
+    any)."""
     st = await api.get("/api/device/status")
     p = st.get("ppk2", {})
-    u = st.get("uart", {})
+    sources = st.get("sources") or {}
     sess = st.get("session") or {}
     return {
         "time": iso(st.get("time")),
@@ -256,10 +267,12 @@ async def live_status() -> dict:
                  "voltage_mv": p.get("voltage_mv"), "mode": p.get("mode"), "limit_mv": p.get("max_voltage_mv"),
                  "error": p.get("error"), "lost_samples": (p.get("stream") or {}).get("lost")},
         "device": p.get("device"),
-        "uart": {"connected": u.get("connected"), "baud": u.get("baud"), "lines": u.get("lines"), "error": u.get("error")},
+        "serial_logs": {sid: {k: v for k, v in src.items() if k in ("label", "use", "connected", "baud", "lines", "error")}
+                        for sid, src in sources.items()},
+        "main_log": st.get("main_log"),
         "recording": sess.get("session") if sess.get("active") else None,
         "idle_power_off": st.get("idle_power_off"),
-        "usb": usb_brief(st.get("usb")),
+        "usb": usb_brief(sources.get("usb")),
         "last_flash": flash_brief(st.get("flash")),
     }
 
@@ -287,9 +300,11 @@ def flash_brief(f: dict | None) -> dict | None:
 async def live_window(
     seconds: Annotated[float, Field(gt=0, le=300, description="How far back, from now (the buffer keeps ~5 min)")] = 10,
     points: Annotated[int, Field(ge=10, le=200, description="Rows in the current profile")] = 40,
+    source: Source = None,
 ) -> dict:
     """The last N seconds of the live measurement: average / peak / charge, a coarse current profile
-    (rows of [seconds_ago, mean_a, min_a, max_a]) and the serial lines from that time."""
+    (rows of [seconds_ago, mean_a, min_a, max_a]) and the serial lines from that time (the main log, or another
+    source)."""
     st = await api.get("/api/device/status")
     buf = st.get("buffer") or {}
     period = buf.get("sample_period_s", 1e-5)
@@ -305,16 +320,17 @@ async def live_window(
     mx = w.get("max") or w.get("current") or []
     rows = [[round((end - (w["start"] + i * k)) * period, 4), mean[i], mn[i], mx[i]] for i in range(len(mean))]
     lines = []
-    n = (st.get("uart") or {}).get("lines") or 0
+    sid = source or st.get("main_log")
+    n = ((st.get("sources") or {}).get(sid) or {}).get("lines") or 0
     if n:
         end_wall = buf.get("end_wall") or st.get("time")
-        got = await api.get("/api/device/uart/lines", after_seq=max(-1, n - 1 - 500), limit=500)
+        got = await api.get(f"/api/device/sources/{sid}/lines", after_seq=max(-1, n - 1 - 500), limit=500)
         lines = [{"seconds_ago": round(end_wall - l["wall"], 3), "text": l["text"]} for l in got
                  if end_wall - l["wall"] <= (end - start) * period]
     return {"seconds": (end - start) * period, "dut_power": st.get("ppk2", {}).get("dut_power"),
             "mean_a": stats.get("mean_a"), "max_a": stats.get("max_a"), "min_a": stats.get("min_a"),
             "charge_c": stats.get("charge_c"), "lost_samples": stats.get("lost"),
-            "columns": ["seconds_ago", "mean_a", "min_a", "max_a"], "rows": rows, "log": lines}
+            "columns": ["seconds_ago", "mean_a", "min_a", "max_a"], "rows": rows, "log": lines, "log_source": sid}
 
 
 # phase rules and cycle types -----------------------------------------------------------------------------------
@@ -609,12 +625,12 @@ async def session_bus(
 async def usb_console_lines(
     last: Annotated[int, Field(ge=1, le=1000, description="How many of the newest lines")] = 100,
 ) -> dict:
-    """The newest lines from the board's own USB console (only while it was open; it repeats the UART log), and a
-    key menu the firmware is waiting on, if any."""
+    """The newest lines from the board's own USB console (only while it was open, or while its use keeps it open; it
+    usually repeats the serial log), and a key menu the firmware is waiting on, if any."""
     st = await api.get("/api/device/status")
-    u = st.get("usb") or {}
+    u = (st.get("sources") or {}).get("usb") or {}
     n = u.get("lines") or 0
-    got = await api.get("/api/device/usb/lines", after_seq=max(-1, n - 1 - last), limit=last) if n else []
+    got = await api.get("/api/device/sources/usb/lines", after_seq=max(-1, n - 1 - last), limit=last) if n else []
     return {"usb": usb_brief(u), "lines": [{"time": iso(l["wall"]), "text": l["text"]} for l in got]}
 
 
@@ -782,8 +798,8 @@ async def save_live_range(
 async def _usb_after(n_before: int, wait_s: float = 1.5) -> dict:
     await asyncio.sleep(wait_s)
     st = await _status()
-    got = await api.get("/api/device/usb/lines", after_seq=n_before - 1, limit=200)
-    return {"usb": usb_brief(st.get("usb")), "new_lines": [l["text"] for l in got]}
+    got = await api.get("/api/device/sources/usb/lines", after_seq=n_before - 1, limit=200)
+    return {"usb": usb_brief((st.get("sources") or {}).get("usb")), "new_lines": [l["text"] for l in got]}
 
 
 @_hw_tool()
@@ -794,7 +810,7 @@ async def usb_console(
     """Open or close the board's own USB console. Open: the firmware sees USB, shows its debug menu on the next boot
     and can't deep-sleep (this changes the current you measure). Close it when done."""
     async def act():
-        n = ((await _status()).get("usb") or {}).get("lines") or 0
+        n = (((await _status()).get("sources") or {}).get("usb") or {}).get("lines") or 0
         await api.hardware("POST", "/api/device/usb/open", {"on": open})
         return await _usb_after(n, 1.0)
     return await hw.run(ctx, "usb_console", {"open": open}, act)
@@ -808,7 +824,7 @@ async def usb_key(
     """Answer a key menu on the board's USB console (e.g. its debug menu): sends the key alone. Returns the lines
     that followed."""
     async def act():
-        n = ((await _status()).get("usb") or {}).get("lines") or 0
+        n = (((await _status()).get("sources") or {}).get("usb") or {}).get("lines") or 0
         await api.hardware("POST", "/api/device/usb/key", {"key": key})
         return await _usb_after(n)
     return await hw.run(ctx, "usb_key", {"key": key}, act)
@@ -821,7 +837,7 @@ async def usb_send(
 ) -> dict:
     """Send a line to the board over its USB console (it must be open). Returns the lines that followed."""
     async def act():
-        n = ((await _status()).get("usb") or {}).get("lines") or 0
-        await api.hardware("POST", "/api/device/usb/send", {"text": text, "eol": "\n"})
+        n = (((await _status()).get("sources") or {}).get("usb") or {}).get("lines") or 0
+        await api.hardware("POST", "/api/device/sources/usb/send", {"text": text, "eol": "\n"})
         return await _usb_after(n)
     return await hw.run(ctx, "usb_send", {"text": text}, act)

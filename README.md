@@ -413,7 +413,9 @@ git pull
 ./dc up -d
 ```
 (Built from source: `git pull` and `./dc up -d --build`.) To stay on a version, set `IMAGE_TAG=1.2` in
-`.env`. The api creates the database schema on the first start and applies changes when it starts. Rebuilding `capture` during a recording
+`.env`. The api creates the database schema on the first start and applies changes when it starts; back up first
+(below), since a change can drop old data (the serial logs moved to `log_lines`, and the old `uart_lines` table is
+dropped, not converted). Rebuilding `capture` during a recording
 leaves a gap of about 4 seconds in it; to update one service only: `./dc up -d --build --no-deps web`.
 
 ### Backup
@@ -486,14 +488,33 @@ docker run --rm -v "$PWD/tools":/t:ro,z -w /t python:3.13-slim python -m unittes
 ### How it fits together
 
 ```
-capture (PPK2 + UART, recorder) ──► TimescaleDB (sessions, 10 ms/1 s/1 min/1 h summaries, UART lines, events)
-        │                       └──► ./data/sessions/<id>/<kind>/*.parquet (full-rate data)
+capture (PPK2, serial sources, recorder) ──► TimescaleDB (sessions, 10 ms/1 s/1 min/1 h summaries, log lines, events)
+        │                                └──► ./data/sessions/<id>/<kind>/*.parquet (full-rate data)
         └── RAM buffer (last 5 min) ◄── api (:8000) ◄── web (:8080, Svelte + uPlot)
-                                          ▲
-                                          └── mcp (:8300, agents; via web /mcp on the network)
+                                          ▲     ▲
+                  modules (analyzer, …) ──┘     └── mcp (:8300, agents; via web /mcp on the network)
 ```
 
-The PPK2 sample index × 10 µs is the master clock; UART lines are mapped onto it (≈ 1–2 ms accuracy).
+**Hardware → signals → uses.** The hardware on the bench (the PPK2, the UART adapter, the board's own USB, a
+module such as the logic analyzer) gives signals: current, pins, serial streams and buses. Power and the clock
+always come from the PPK2: its sample index × 10 µs is the master clock, and every other signal is placed on it
+(serial lines ≈ 1–2 ms accuracy).
+
+Each serial stream is a **source** with an id (`uart` = the UART adapter, `usb` = the board's USB, a module's
+like `analyzer:uart0`) and a **use**:
+
+| Use | What happens to its lines |
+|---|---|
+| `main` | the session's log: phase rules, resets, wake reasons and the chart's markers read it; stored with recordings |
+| `extra` | stored with recordings too, as another log |
+| `bus` | decoded like I2C / SPI (planned) |
+| `off` | live only (the USB console) |
+
+The api decides the uses in one place (`api/src/api/streams.py`): the defaults (`uart` main, `usb` off), the
+`streams` setting (`PUT /api/streams`), and the board on the bench for the UART's speed. It pushes them to capture
+(`PUT /streams`), which knows nothing about boards. A session remembers which source was its main log
+(`config.main_log`). Without a UART adapter, leave `UART_PORT` empty. A module says what it provides in its
+manifest (`provides: [{kind: serial | bus | pins, id, label}]`): which event kinds are bus messages comes from there.
 
 ### Settings in `.env`
 
@@ -504,7 +525,7 @@ each board's UART speed in Settings → Devices & sensors.
 
 | Setting | Default | What |
 |---|---|---|
-| `PPK2_PORT`, `UART_PORT`, `USB_PORT` | `/host-dev/ppk2`, `/host-dev/dut-uart`, `/host-dev/dut-usb` | device paths (`sim://` = simulator) |
+| `PPK2_PORT`, `UART_PORT`, `USB_PORT` | `/host-dev/ppk2`, `/host-dev/dut-uart`, `/host-dev/dut-usb` | device paths (`sim://` = simulator); `UART_PORT=` (empty): no UART adapter |
 | `RING_SECONDS` | 300 | live buffer, about 0.5 MB RAM per second |
 | `DATA_DIR` | `./data` | full-rate files |
 | `WEB_PORT`, `WEB_BIND` | 8080, 127.0.0.1 | web UI; `0.0.0.0` = the whole network |
@@ -525,12 +546,14 @@ each board's UART speed in Settings → Devices & sensors.
 | `GET /api/sessions/{id}/trace?start_s=&end_s=&points=` | min/max/mean; source picked automatically (full-rate files, live buffer, or summaries) |
 | `GET /api/sessions/{id}/stats?start_s=&end_s=` | mean current, charge, wake statistics |
 | `GET /api/sessions/{id}/events?kind=` | wakes, gaps, restores, battery steps... |
-| `GET /api/sessions/{id}/uart?start_s=&end_s=&q=` | UART lines, with text search |
+| `GET /api/sessions/{id}/lines?source=&start_s=&end_s=&q=` | one serial log (default: the main log), with text search; the session's `log_sources` lists them |
 | `GET /api/sessions/{id}/phases` | cycles and phases; `types[].instances` are ranges into all phases in order |
 | `GET /api/sessions/{id}/cycles?type=&index=` | cycle summary per type, or one cycle |
 | `GET /api/sessions/{id}/battery?capacity_mah=&sleep_s=&without=&type=&every=` | battery life with what-ifs |
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
 | `/api/profiles`, `/api/presets`, `/api/devices`, `/api/devices/active` | phase profiles, record presets, devices |
+| `GET`, `PUT /api/streams` `{"streams": {"usb": {"use": "main"}}}` | what each serial source is for (not while recording) |
+| `POST /api/modules/{name}/events`, `.../lines` | from modules only (refused through the web port): events, and lines of a serial source they provide |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
 | `/api/device/...` | the capture API below |
 
@@ -557,24 +580,27 @@ Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells
 | POST | `/ppk2/spike-filter` `{"on": true}` | filter for range-switch spikes |
 | GET, PUT | `/settings` | idle power-off, spike filter |
 | GET | `/buffer/window?start=&end=&points=`, `/buffer/stats` | live buffer: raw, or min/max/mean bins |
-| GET | `/uart/lines?after_seq=` | recent UART lines with PPK2 sample index |
-| PUT | `/uart/config` `{"baud": 115200}` | change baud rate |
-| POST | `/uart/send` `{"text": "..."}` | send to the sensor (TX not wired yet) |
+| GET | `/sources` | the serial sources: id, label, use, lines, and their port's state |
+| PUT | `/streams` `{"uart": {"use": "main", "baud": 115200}, "usb": {"use": "off"}}` | every source's use and speed (set by the api; unnamed ones go off) |
+| GET | `/sources/{id}/lines?after_seq=` | a source's recent lines, with PPK2 sample index |
+| PUT | `/sources/{id}/config` `{"baud": 115200}` | change a port's baud rate |
+| POST | `/sources/{id}/send` `{"text": "..."}` | send a line (the UART: TX not wired yet; `usb`: the console) |
+| POST | `/modules/lines` `{"source": "analyzer:uart0", "lines": [{"t", "text"}]}` | a module's decoded lines (unix times), through the api |
 | GET | `/usb` | the sensor's own USB port: present (awake), open, boot menu |
 | POST | `/usb/open` `{"on": true}` | open/close the USB console (open = the firmware sees USB: no deep sleep) |
-| GET | `/usb/lines?after_seq=` | USB console output (not saved in sessions: it repeats the UART log) |
-| POST | `/usb/send` `{"text": "..."}`, `/usb/key` `{"key": "n"}` | send a line, or one key for a menu |
+| POST | `/usb/key` `{"key": "n"}` | one key for a menu |
 | POST | `/flash` | flash images (only through the api's `/api/flash`, which checks the token): `{family: "esp32", chip?, images: [{offset?, data_b64}], app_only?, flash_mode?, ...}` |
 | GET | `/flash`, `/flash/{id}?after=`, `/flash/jobs` | the last or a given flash job (log from line `after`), or the last few without logs |
 | POST | `/flash/{id}/answer` `{"choice": "keep"}` | keep / stop / after / cancel when a recording is running |
 | POST | `/flash/{id}/cancel`, `/flash/{id}/now` | cancel a waiting upload; stop waiting for a wake and power-cycle now |
 | GET | `/battery/chemistries` | battery emulation curves |
-| WS | `/live?bin_us=1000` | about 25 updates/s: bins, UART lines, status |
+| WS | `/live?bin_us=1000` | about 25 updates/s: bins, `{"type": "lines", "source", "lines"}` per source, status |
 | POST | `/sessions`, `/sessions/stop`, `/sessions/save-buffer`; GET `/sessions/current` | recording |
 
 ### Data
 
-- Database: sessions, summaries (10 ms, 1 s, 1 min, 1 h), UART lines, events, profiles, devices, settings.
+- Database: sessions, summaries (10 ms, 1 s, 1 min, 1 h), log lines (`log_lines`, tagged with their source),
+  events, profiles, devices, settings.
   From this machine: `psql postgresql://tracker:tracker@localhost:5432/tracker`.
 - Full-rate files: `data/sessions/<id>/<kind>/*.parquet`. Ad-hoc analysis with DuckDB:
   ```sql

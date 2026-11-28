@@ -7,6 +7,10 @@ shows its debug menu at boot and doesn't deep-sleep, and the port vanishes whene
 
 Opening keeps DTR and RTS as the kernel sets them (both on). Clearing them one after the other passes through
 RTS on + DTR off, which resets the chip.
+
+It is also a serial source (`usb`, see sources.py). With its use "off" it is the console only, open on demand. With
+any other use (a main or extra log) the port is kept open whenever the board's USB is there, so the firmware sees
+USB connected all that time.
 """
 
 from __future__ import annotations
@@ -19,7 +23,8 @@ import time
 
 import serial
 
-from .uart import LineLog, LineSplitter, decode_line
+from .lines import LineSplitter, decode_line
+from .sources import Source, SourceError, Timeline
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +38,7 @@ MENU_OPTION = re.compile(r"^\s*\[(\S{1,8})\]\s+(.+?)\s*$")
 MENU_SEPARATOR = re.compile(r"^\s*-*\s*$")
 
 
-class UsbError(RuntimeError):
+class UsbError(SourceError):
     pass
 
 
@@ -66,11 +71,12 @@ class MenuParser:
         self._building = None
 
 
-class UsbManager:
-    def __init__(self, port: str, sim_factory=None):
+class UsbManager(Source):
+    def __init__(self, port: str, sim_factory=None, timeline: Timeline | None = None, use: str = "off"):
+        super().__init__("usb", "USB", use, log_size=5000)
         self.port = port
         self.sim_factory = sim_factory  # () -> a fake serial port, for "sim://"
-        self.log = LineLog(maxlen=5000)
+        self.timeline = timeline  # None: lines without a stream index
         self.menu = MenuParser()
         self.wanted = False  # someone has the console open
         self.held = False  # flashing: the port belongs to esptool, never open it here
@@ -116,15 +122,20 @@ class UsbManager:
         self.menu.clear()
 
     def _emit(self, lines) -> None:
-        for _mono, wall, raw in lines:
+        for mono, wall, raw in lines:
             text = decode_line(raw)
-            self.log.add(wall, _mono, None, text)
+            self.log.add(wall, mono, self.timeline.stamp(mono) if self.timeline else None, text)
             self.menu.feed(text, wall)
+
+    @property
+    def keep_open(self) -> bool:
+        """Open the port whenever the board's USB is there: the console is open, or its lines are used."""
+        return self.wanted or self.use != "off"
 
     def _run(self) -> None:
         while not self._stop.is_set():
             if self._ser is None:
-                if not self.wanted or self.held or not self.present():
+                if not self.keep_open or self.held or not self.present():
                     self._stop.wait(POLL_S)
                     continue
                 try:
@@ -141,7 +152,7 @@ class UsbManager:
                     self.error = str(e)
                     self._stop.wait(POLL_S)
                 continue
-            if not self.wanted or self.held:
+            if not self.keep_open or self.held:
                 self._close()
                 log.info("Board USB closed")
                 continue
@@ -183,7 +194,7 @@ class UsbManager:
         self.menu.clear()
         return n
 
-    def status(self) -> dict:
+    def state(self) -> dict:
         return {
             "port": self.port,
             "present": self.present(),
@@ -192,6 +203,5 @@ class UsbManager:
             "held": self.held,
             "error": self.error,
             "opened_at": self.opened_at,
-            "lines": self.log.last_seq + 1,
             "menu": self.menu.menu,
         }

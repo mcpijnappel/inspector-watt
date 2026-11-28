@@ -53,10 +53,10 @@ class Store:
             return False
 
     def active_device(self) -> dict | None:
-        """The device on the bench (settings.device), with its voltage limit and UART speed. The tables come from the api's
+        """The device on the bench (settings.device), with its voltage limit. The tables come from the api's
         migrations, so this can fail until the api has started once."""
         return self._run(lambda c: c.execute(
-            "SELECT d.id, d.name, d.max_mv, d.uart_baud FROM settings s JOIN devices d ON d.id = (s.value->>'id')::bigint "
+            "SELECT d.id, d.name, d.max_mv FROM settings s JOIN devices d ON d.id = (s.value->>'id')::bigint "
             "WHERE s.key = 'device'").fetchone())
 
     def saved_settings(self) -> dict | None:
@@ -96,10 +96,10 @@ class Store:
                     cur.executemany(
                         "INSERT INTO rollup_10ms (session_id, ts, i_min, i_max, i_sum, n, logic) "
                         "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING", batch["rollups"])
-                if batch["uart"]:
+                if batch.get("lines"):
                     cur.executemany(
-                        "INSERT INTO uart_lines (session_id, ts, sample_idx, wall, text) VALUES (%s, %s, %s, %s, %s)",
-                        batch["uart"])
+                        "INSERT INTO log_lines (session_id, source, ts, sample_idx, wall, text) "
+                        "VALUES (%s, %s, %s, %s, %s, %s)", batch["lines"])
                 for ev in batch["events"]:
                     cur.execute(
                         "INSERT INTO events (session_id, kind, start_idx, end_idx, ts, end_ts, peak_a, mean_a, "

@@ -1,25 +1,27 @@
-// Live data: device status (polled), current (WebSocket, min/max/mean bins) and UART lines.
+// Live data: device status (polled), current (WebSocket, min/max/mean bins) and serial log lines (per source; the
+// main log is `lines`).
 //
-// x values are "stream seconds": PPK2 sample index × 10 µs since the stream started. UART lines carry the
+// x values are "stream seconds": PPK2 sample index × 10 µs since the stream started. Log lines carry the
 // same sample index, so lines and current share one time axis.
 //
 // Following: new bins arrive over the WebSocket and the window scrolls.
 // Paused: the view is frozen at a moment; window changes, zooming and selections fetch exact data for that
 // moment from the capture service's RAM buffer (the last 5 minutes).
 
-import { api, type BufferWindow, type RangeStats, type Status, type UartLine } from './api';
+import { api, type BufferWindow, type LogLine, type RangeStats, type Status } from './api';
 
 export const PERIOD = 1e-5;
 const POINTS = 1500; // bins across the visible window
 const MAX_LINES = 2000;
 export const BUFFER_S = 300;
 
-export type LiveLine = UartLine & { x: number | null };
+export type LiveLine = LogLine & { x: number | null };
 export type Range = { a: number; b: number }; // stream seconds
 
 type PpkMsg = { type: 'ppk'; generation: number; start: number; bin_samples: number; min: (number | null)[]; max: (number | null)[]; mean: (number | null)[] };
-type UartMsg = { type: 'uart'; lines: UartLine[] };
-type StatusMsg = { type: 'status'; ppk2: Status['ppk2']; uart: Status['uart']; usb?: Status['usb']; flash?: Status['flash'] };
+type LinesMsg = { type: 'lines'; source: string; lines: LogLine[] };
+type StatusMsg = { type: 'status'; ppk2: Status['ppk2']; sources: Status['sources']; main_log: Status['main_log']; flash?: Status['flash'] };
+const NO_LINES: LiveLine[] = [];
 
 const idx = (s: number) => Math.round(s / PERIOD);
 
@@ -30,7 +32,8 @@ class LiveStore {
   windowS = $state(loadWindow());
   /** Bumped whenever the chart arrays change (they are plain arrays for speed). */
   version = $state(0);
-  lines = $state.raw<LiveLine[]>([]);
+  /** Recent lines of every serial source, by id (the main log's since the page opened; the others' since then too). */
+  logs = $state.raw<Record<string, LiveLine[]>>({});
 
   paused = $state(false);
   /** The range shown while paused (stream seconds). */
@@ -49,13 +52,19 @@ class LiveStore {
   private ws: WebSocket | null = null;
   private epoch = 0;
   private gen = -1;
-  private uartSeq = -1;
+  private seqs: Record<string, number> = {};
   private retry = 0;
   private zoomStack: Range[] = [];
   private selToken = 0;
   private statusTimer: ReturnType<typeof setInterval> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private started = false;
+
+  /** The main log's recent lines. */
+  get lines(): LiveLine[] {
+    const main = this.status?.main_log;
+    return (main && this.logs[main]) || NO_LINES;
+  }
 
   start() {
     if (this.started) return;
@@ -252,7 +261,7 @@ class LiveStore {
       if (epoch !== this.epoch) return;
       this.wsOpen = true;
       this.retry = 0;
-      void this.catchUpUart(epoch);
+      void this.catchUpMain(epoch);
     };
     ws.onmessage = (ev) => {
       if (epoch === this.epoch) this.onMessage(JSON.parse(ev.data));
@@ -281,16 +290,20 @@ class LiveStore {
       this.appendWindow(w, true);
       if (this.paused && this.x.length) this.view = { a: this.x[0], b: this.x[this.x.length - 1] };
     }
-    const lines = await api.uartLines(Math.max(-1, st.uart.lines - 1 - 400), 400);
+    const main = st.main_log;
+    const total = (main && st.sources[main]?.lines) || 0;
+    const lines = main && total ? await api.sourceLines(main, Math.max(-1, total - 1 - 400), 400) : [];
     if (epoch !== this.epoch) return;
-    this.uartSeq = -1;
-    this.lines = [];
-    this.addLines(lines);
+    this.seqs = {};
+    this.logs = {};
+    if (main) this.addLines(main, lines);
   }
 
-  private async catchUpUart(epoch: number) {
-    const lines = await api.uartLines(this.uartSeq, 1000).catch(() => []);
-    if (epoch === this.epoch) this.addLines(lines);
+  private async catchUpMain(epoch: number) {
+    const main = this.status?.main_log;
+    if (!main) return;
+    const lines = await api.sourceLines(main, this.seqs[main] ?? -1, 1000).catch(() => []);
+    if (epoch === this.epoch) this.addLines(main, lines);
   }
 
   private appendWindow(w: BufferWindow, trim: boolean) {
@@ -308,7 +321,7 @@ class LiveStore {
     this.version++;
   }
 
-  private onMessage(m: PpkMsg | UartMsg | StatusMsg) {
+  private onMessage(m: PpkMsg | LinesMsg | StatusMsg) {
     if (m.type === 'ppk') {
       if (this.paused) return; // the frozen view doesn't move
       if (m.generation !== this.gen) {
@@ -323,10 +336,10 @@ class LiveStore {
       }
       this.trim();
       this.version++;
-    } else if (m.type === 'uart') {
-      this.addLines(m.lines);
+    } else if (m.type === 'lines') {
+      this.addLines(m.source, m.lines);
     } else if (m.type === 'status' && this.status) {
-      this.status = { ...this.status, ppk2: m.ppk2, uart: m.uart, usb: m.usb ?? this.status.usb, flash: m.flash === undefined ? this.status.flash : m.flash };
+      this.status = { ...this.status, ppk2: m.ppk2, sources: m.sources, main_log: m.main_log, flash: m.flash === undefined ? this.status.flash : m.flash };
     }
   }
 
@@ -344,13 +357,14 @@ class LiveStore {
     }
   }
 
-  private addLines(lines: UartLine[]) {
-    const fresh = lines.filter((l) => l.seq > this.uartSeq);
+  private addLines(source: string, lines: LogLine[]) {
+    const seen = this.seqs[source] ?? -1;
+    const fresh = lines.filter((l) => l.seq > seen);
     if (!fresh.length) return;
-    this.uartSeq = fresh[fresh.length - 1].seq;
+    this.seqs[source] = fresh[fresh.length - 1].seq;
     const add = fresh.map((l) => ({ ...l, x: l.sample_idx == null ? null : l.sample_idx * PERIOD }));
-    const all = this.lines.concat(add);
-    this.lines = all.length > MAX_LINES ? all.slice(all.length - MAX_LINES) : all;
+    const all = (this.logs[source] ?? NO_LINES).concat(add);
+    this.logs = { ...this.logs, [source]: all.length > MAX_LINES ? all.slice(all.length - MAX_LINES) : all };
   }
 }
 

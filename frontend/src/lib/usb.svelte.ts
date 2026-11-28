@@ -1,7 +1,7 @@
 // The board's own USB console: its lines (polled only while the console is on screen), open/close, send, menu keys.
 // Status (present, open, menu) comes with the live status poll.
 
-import { api, type UartLine } from './api';
+import { api, type LogLine } from './api';
 import { live } from './live.svelte';
 
 const MAX_LINES = 3000;
@@ -11,8 +11,9 @@ const TAB_KEY = 'pst.log.tab';
 /** Keys whose label says they wipe or reset something ask before they're sent. */
 export const risky = (label: string) => /clear|reset|erase|factory|format|wipe/i.test(label);
 
-export type ConsoleLine = UartLine & { sent?: boolean; note?: boolean };
+export type ConsoleLine = LogLine & { sent?: boolean; note?: boolean };
 
+/** 'uart': the main log's tab (the UART adapter's by default); 'usb': the board's USB console. */
 export type LogTab = 'uart' | 'usb';
 
 function loadTab(): LogTab {
@@ -37,7 +38,7 @@ class UsbConsole {
   private loaded = false;
 
   get status() {
-    return live.status?.usb;
+    return live.status?.sources.usb;
   }
 
   setTab(t: LogTab) {
@@ -66,7 +67,7 @@ class UsbConsole {
         this.seq = Math.max(-1, total - 1 - 500);
         this.loaded = true;
       }
-      const fresh = await api.usbLines(this.seq, 1000);
+      const fresh = await api.sourceLines('usb', this.seq, 1000);
       if (!fresh.length) return;
       this.seq = fresh[fresh.length - 1].seq;
       this.append(fresh);
@@ -81,7 +82,7 @@ class UsbConsole {
   }
 
   private note(text: string, sent = false) {
-    this.append([{ seq: -1, wall: Date.now() / 1000, sample_idx: null, text, note: !sent, sent }]);
+    this.append([{ source: 'usb', seq: -1, wall: Date.now() / 1000, sample_idx: null, text, note: !sent, sent }]);
   }
 
   private async run(fn: () => Promise<unknown>) {

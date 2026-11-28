@@ -49,7 +49,7 @@
   let wakeWait = $state(90);
   let lanUrl = $state(saved<string>(URL_KEY, null, ''));
 
-  const u = $derived(live.status?.usb);
+  const u = $derived(live.status?.sources.usb);
   // Opened on the tracker itself: the build PC can't use this address, so ask for the one it can.
   const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
   const url = $derived(local ? lanUrl.trim().replace(/\/+$/, '') || `http://TRACKER-ADDRESS${location.port ? `:${location.port}` : ''}` : `${location.protocol}//${location.host}`);

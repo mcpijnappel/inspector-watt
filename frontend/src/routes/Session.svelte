@@ -295,7 +295,7 @@
       const [t, st, u, bu] = await Promise.all([
         api.trace(id, a, b, POINTS),
         api.sessionStats(id, a, b).catch(() => null),
-        api.sessionUart(id, a, b, 2000).catch(() => []),
+        api.sessionLines(id, a, b, 2000).catch(() => []),
         hasBus ? api.sessionBus(id, a, b).catch(() => null) : Promise.resolve(null),
       ]);
       if (my !== token) return;
@@ -310,7 +310,7 @@
       version++;
       viewStats = st;
       linesCapped = u.length >= 2000;
-      lines = u.map((l, i) => ({ seq: i, wall: Date.parse(l.wall) / 1000, sample_idx: l.sample_idx, text: l.text, x: l.t }));
+      lines = u.map((l, i) => ({ source: l.source, seq: i, wall: Date.parse(l.wall) / 1000, sample_idx: l.sample_idx, text: l.text, x: l.t }));
     } catch (e) {
       if (my === token) error = (e as Error).message;
     } finally {
@@ -568,7 +568,7 @@
             <span class="sub bad">{resets.groups.slice(0, 3).map(resetText).join(' · ')}{resets.groups.length > 3 ? ` · +${resets.groups.length - 3} more` : ''}</span>
           </button>
         {/if}
-        <div class="sub">{rawText} · {s.uart_lines} log lines</div>
+        <div class="sub">{rawText} · {s.log_sources.find((x) => x.main)?.lines ?? 0} log lines</div>
         {#if s.modules?.analyzer}{@const u = s.modules.analyzer}<div class="sub">bus: {u.messages} messages{u.windows || u.missed ? ` · ${u.windows} stretches decoded${u.missed ? `, ${u.missed} missed` : ''}` : ''}</div>{/if}</div>
     </section>
 

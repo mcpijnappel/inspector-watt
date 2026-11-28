@@ -10,7 +10,7 @@
 
   let open = $state(false);
 
-  const u = $derived(live.status?.usb);
+  const u = $derived(live.status?.sources.usb);
   const f = $derived(live.status?.flash);
   const flashing = $derived(!!f && ['preparing', 'waking', 'flashing'].includes(f.status));
   const asking = $derived(f?.status === 'waiting_choice');

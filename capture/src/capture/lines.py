@@ -1,4 +1,5 @@
-"""Board debug UART: line splitting, timestamping and a thread-safe log of recent lines."""
+"""Serial log lines (any source: the UART adapter, the board's USB, a module): line splitting, timestamping and a
+thread-safe log of recent lines."""
 
 from __future__ import annotations
 
@@ -9,7 +10,8 @@ from dataclasses import dataclass
 
 
 @dataclass
-class UartLine:
+class LogLine:
+    source: str  # the source id ("uart", "usb", "analyzer:uart0")
     seq: int
     wall: float  # unix time of the line's first byte
     mono: float  # host monotonic time of the line's first byte
@@ -17,14 +19,14 @@ class UartLine:
     text: str
 
     def to_dict(self) -> dict:
-        return {"seq": self.seq, "wall": self.wall, "sample_idx": self.sample_idx, "text": self.text}
+        return {"source": self.source, "seq": self.seq, "wall": self.wall, "sample_idx": self.sample_idx, "text": self.text}
 
 
 class LineSplitter:
     """Splits a byte stream into lines. Each line is stamped with the time its first byte came in.
 
     One read returns many bytes at once; the read time is when the *last* byte arrived. Earlier bytes are
-    back-dated by the UART byte time (10 bits / baud), so lines in one read get their own timestamps.
+    back-dated by the byte time (a UART: 10 bits / baud), so lines in one read get their own timestamps.
     A partial line is emitted anyway after `idle_s` without new bytes, or when it reaches `max_len`."""
 
     def __init__(self, idle_s: float = 0.5, max_len: int = 4096, byte_time_s: float = 0.0):
@@ -64,10 +66,11 @@ def decode_line(raw: bytes) -> str:
 
 
 class LineLog:
-    """Bounded log of recent lines; readers poll with the last sequence number they saw."""
+    """Bounded log of one source's recent lines; readers poll with the last sequence number they saw."""
 
-    def __init__(self, maxlen: int = 20000):
-        self._lines: deque[UartLine] = deque(maxlen=maxlen)
+    def __init__(self, source: str, maxlen: int = 20000):
+        self.source = source
+        self._lines: deque[LogLine] = deque(maxlen=maxlen)
         self._next_seq = 0
         self._lock = threading.Lock()
 
@@ -75,9 +78,9 @@ class LineLog:
     def last_seq(self) -> int:
         return self._next_seq - 1
 
-    def add(self, wall: float, mono: float, sample_idx: int | None, text: str) -> UartLine:
+    def add(self, wall: float, mono: float, sample_idx: int | None, text: str) -> LogLine:
         with self._lock:
-            line = UartLine(self._next_seq, wall, mono, sample_idx, text)
+            line = LogLine(self.source, self._next_seq, wall, mono, sample_idx, text)
             self._lines.append(line)
             self._next_seq += 1
             return line
@@ -90,7 +93,7 @@ class LineLog:
                     return line.seq
             return (self._lines[0].seq - 1) if self._lines else self._next_seq - 1
 
-    def after(self, seq: int, limit: int = 1000) -> list[UartLine]:
+    def after(self, seq: int, limit: int = 1000) -> list[LogLine]:
         with self._lock:
             if not self._lines:
                 return []

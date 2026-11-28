@@ -335,7 +335,7 @@
   }
 
   async function lineTime(sid: number, c: CycleRow, text: string): Promise<number | null> {
-    const lines = await api.sessionUart(sid, c.t, c.end_t, 1, text);
+    const lines = await api.sessionLines(sid, c.t, c.end_t, 1, text);
     return lines.length ? lines[0].t - c.t : null;
   }
 

@@ -6,7 +6,7 @@ import pytest
 
 from capture.recorder import BIN, SEGMENT, RawStream, SessionConfig, SessionRecorder, merge_batches, new_batch
 from capture.ringbuffer import RingBuffer
-from capture.uart import LineLog
+from capture.sources import Source
 
 RATE = 100_000
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -19,18 +19,20 @@ def profile(seconds: float, wakes=(), sleep_a=3e-6, wake_a=4e-3) -> np.ndarray:
     return cur
 
 
-def run(cur: np.ndarray, cfg: SessionConfig, tmp_path, s0: int = 0, chunk: int = 50_000, uart=None,
-        ring_s: int = 300) -> tuple[SessionRecorder, dict]:
+def run(cur: np.ndarray, cfg: SessionConfig, tmp_path, s0: int = 0, chunk: int = 50_000, sources=None,
+        ring_s: int = 300, on_tick=None) -> tuple[SessionRecorder, dict]:
     ring = RingBuffer(ring_s * RATE)
     if s0:
         ring.skip(s0)
-    log = uart or LineLog()
-    rec = SessionRecorder(1, T0, s0, s0, cfg, ring, log, -1, tmp_path, min_free_bytes=0)
+    sources = sources if sources is not None else {"uart": Source("uart", "UART", "main")}
+    rec = SessionRecorder(1, T0, s0, s0, cfg, ring, sources, {k: -1 for k in sources}, tmp_path, min_free_bytes=0)
     out = new_batch()
     for i in range(0, len(cur), chunk):
         part = cur[i : i + chunk]
         ring.append(part, np.zeros(len(part), np.uint8))
         out = merge_batches(out, rec.tick())
+        if on_tick:
+            on_tick(i)
     out = merge_batches(out, rec.tick(final=True))
     return rec, out
 
@@ -99,19 +101,78 @@ def test_nan_bins_are_skipped_and_dont_end_wakes(tmp_path):
     assert len([e for e in out["events"] if e["kind"] == "wake"]) == 1
 
 
-def test_uart_lines_on_session_timeline(tmp_path):
-    log = LineLog()
-    log.add(1000.0, 0.0, 5_000_000 + 12_345, "hello")
-    log.add(1001.0, 0.0, None, "no stream")
-    _, out = run(profile(1), SessionConfig(kind="soak"), tmp_path, s0=5_000_000, uart=log)
-    (a, b) = out["uart"]
-    assert a[2] == 12_345 and (a[1] - T0).total_seconds() == pytest.approx(0.12345)
-    assert b[2] is None and b[1] == datetime.fromtimestamp(1001.0, timezone.utc)
+def test_log_lines_on_session_timeline(tmp_path):
+    uart = Source("uart", "UART", "main")
+    uart.log.add(1000.0, 0.0, 5_000_000 + 12_345, "hello")
+    uart.log.add(1001.0, 0.0, None, "no stream")
+    _, out = run(profile(1), SessionConfig(kind="soak"), tmp_path, s0=5_000_000, sources={"uart": uart})
+    (a, b) = out["lines"]
+    assert a[0] == 1 and a[1] == "uart" and a[5] == "hello"  # (session, source, ts, sample_idx, wall, text)
+    assert a[3] == 12_345 and (a[2] - T0).total_seconds() == pytest.approx(0.12345)
+    assert b[3] is None and b[2] == datetime.fromtimestamp(1001.0, timezone.utc)
+
+
+def test_two_sources_recorded_and_tagged(tmp_path):
+    """Every source whose use is main or extra is stored, each line tagged with its source; off is live only."""
+    uart, usb, pin = Source("uart", "UART", "main"), Source("usb", "USB", "extra"), Source("analyzer:uart0", "Pin", "off")
+    for i, src in enumerate((uart, usb, pin)):
+        src.log.add(1000.0, 0.0, 10_000 * (i + 1), f"{src.id} line")
+    sources = {"uart": uart, "usb": usb, "analyzer:uart0": pin}
+    later = Source("analyzer:spi", "Late", "extra")
+
+    def more(i):
+        if i == 50_000:  # while recording: a new line on each, and a source that only appears now
+            for src in (uart, usb, pin):
+                src.log.add(1001.0, 0.0, 60_000, f"{src.id} later")
+            later.log.add(1001.0, 0.0, 70_000, "late source")
+            sources[later.id] = later
+            usb.set_use("off")  # its use changes: what comes after is no longer stored
+
+    _, out = run(profile(1), SessionConfig(kind="soak"), tmp_path, sources=sources, on_tick=more)
+    got = [(x[1], x[5]) for x in out["lines"]]
+    assert ("uart", "uart line") in got and ("usb", "usb line") in got and ("uart", "uart later") in got
+    assert ("analyzer:spi", "late source") in got
+    assert not any(src == "analyzer:uart0" for src, _ in got)  # off: not stored
+    assert ("usb", "usb later") not in got
+
+
+def test_main_log_is_chosen_by_streams(tmp_path):
+    """The session's main log is whichever source the api made main (PUT /streams), kept in its config."""
+    from capture.config import Config
+    from capture.service import CaptureService
+    from capture.sessions import SessionManager
+
+    class Store:
+        def __init__(self):
+            self.created = []
+
+        def ping(self):
+            return True
+
+        def create_session(self, name, kind, started_at, config, notes):
+            self.created.append(config)
+            return len(self.created)
+
+    svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", usb_port="sim://", ring_seconds=2))
+    mgr = SessionManager(svc, Store(), tmp_path, 0)
+    mgr._wait_for_stream = lambda timeout_s=5.0: None
+    svc.clock.observe(1000.0, 0)
+    svc.ring.append(np.zeros(1000, np.float32), np.zeros(1000, np.uint8))
+    mgr.start_session("a", SessionConfig(kind="soak"))
+    assert mgr.store.created[-1]["main_log"] == "uart"  # by default
+    mgr.active = None
+    svc.apply_streams({"uart": {"use": "extra"}, "usb": {"use": "main"}}, save=False)
+    mgr.start_session("b", SessionConfig(kind="soak"))
+    assert mgr.store.created[-1]["main_log"] == "usb"
+    mgr.active = None
+    svc.apply_streams({"uart": {"use": "off"}, "usb": {"use": "off"}}, save=False)
+    mgr.start_session("c", SessionConfig(kind="soak"))
+    assert mgr.store.created[-1]["main_log"] is None
 
 
 def test_falling_behind_ring_gives_gap(tmp_path):
     ring = RingBuffer(2 * RATE)
-    rec = SessionRecorder(1, T0, 0, 0, SessionConfig(kind="detail"), ring, LineLog(), -1, tmp_path, 0)
+    rec = SessionRecorder(1, T0, 0, 0, SessionConfig(kind="detail"), ring, {}, None, tmp_path, 0)
     ring.append(profile(5), np.zeros(5 * RATE, np.uint8))  # 5 s arrive, buffer holds only 2 s
     batch = rec.tick()
     (gap,) = [e for e in batch["events"] if e["kind"] == "gap"]

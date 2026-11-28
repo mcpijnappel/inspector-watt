@@ -3,29 +3,30 @@
 A module sends its events with the computer's clock time (unix seconds): it runs in its own container on the same
 machine, so that's the same clock. Here they get the PPK2 stream index (the timeline every chart and recording
 uses). During a recording they're stored with it (events.module = "analyzer:1"); the latest ones are also kept in
-memory for the Live page, recording or not.
+memory for the Live page, recording or not. Lines a module decodes (a UART on one of the analyzer's pins) are a
+serial source instead (sources.ExternalSource, POST /modules/lines). Both are placed with the same Timeline.stamp as
+the UART's own lines.
 """
 
 from __future__ import annotations
 
 import threading
-import time
 from collections import deque
 
 LIVE_KEEP = 5000  # module events kept in memory for Live
 
 
 class ModuleEvents:
-    def __init__(self, clock, sessions=None):
-        self.clock = clock  # ClockSync: host monotonic time -> stream index
+    def __init__(self, timeline, sessions=None):
+        self.timeline = timeline  # sources.Timeline: a moment -> stream index
         self.sessions = sessions  # SessionManager or None (no database)
         self._live: deque[dict] = deque(maxlen=LIVE_KEEP)
         self._seq = 0
         self._lock = threading.Lock()
 
     def index_at_wall(self, t: float) -> int | None:
-        """Stream index of a unix time (on this machine's clock), or None while the PPK2 clock isn't known."""
-        return self.clock.index_at(time.monotonic() - (time.time() - t))
+        """Stream index of a unix time (on this machine's clock), or None while the PPK2 isn't measuring."""
+        return self.timeline.stamp(wall=t)
 
     def add(self, module: str, items: list[dict], to_live: bool = True, record: bool = True) -> dict:
         """items: [{kind, t, end_t?, data?}] -> stored in the running recording (if any; record) and kept for Live

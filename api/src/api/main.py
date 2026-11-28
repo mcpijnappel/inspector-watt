@@ -28,6 +28,7 @@ from .migrate import migrate
 from .resources import Resources
 from . import ota
 from . import resets as reset_finder
+from . import streams as stream_uses
 from .agents import AgentAccess
 from .phases import (compile_wake, cycle_json, find_cycles, match_counts, mix_current, mix_parts, phase_rows, phase_stats, sleep_rule, snap_time,
                      type_instances, type_kind, type_summary, type_views)
@@ -63,8 +64,10 @@ async def lifespan(app: FastAPI):
         except OSError as e:
             log.warning("no Arduino OTA endpoint: UDP %d: %s", OTA_PORT, e)
     sampler = asyncio.create_task(resources.run())
+    streams_push = asyncio.create_task(push_streams_when_up())
     yield
     sampler.cancel()
+    streams_push.cancel()
     if ota_transport:
         ota_transport.close()
     await pool.close()
@@ -137,9 +140,9 @@ async def health():
 
 
 # Which modules a session used (modules/<name>/: the logic analyzer decoded its bus): per module, how many of its
-# events (bus messages), and the stretches it decoded or missed.
+# events are bus messages (the bus kinds the modules provide: %(bus_kinds)s), and the stretches it decoded or missed.
 MODULES_USED = """(SELECT jsonb_object_agg(m, jsonb_build_object('messages', n, 'windows', w, 'missed', x)) FROM (
-                     SELECT split_part(e.module, ':', 1) AS m, count(*) FILTER (WHERE e.kind <> 'bus_window') AS n,
+                     SELECT split_part(e.module, ':', 1) AS m, count(*) FILTER (WHERE e.kind = ANY(%(bus_kinds)s)) AS n,
                             count(*) FILTER (WHERE e.kind = 'bus_window' AND NOT e.data ? 'missed') AS w,
                             count(*) FILTER (WHERE e.kind = 'bus_window' AND e.data ? 'missed') AS x
                      FROM events e WHERE e.session_id = s.id AND e.module IS NOT NULL GROUP BY 1) u) AS modules"""
@@ -151,44 +154,88 @@ async def list_sessions():
         SELECT s.*, d.name AS device_name, {MODULES_USED},
                (SELECT count(*) FROM events e WHERE e.session_id = s.id AND e.kind = 'wake') AS wakes,
                (SELECT coalesce(sum(bytes), 0)::bigint FROM raw_segments r WHERE r.session_id = s.id) AS raw_bytes
-        FROM sessions s LEFT JOIN devices d ON d.id = s.device_id ORDER BY s.id DESC""")
+        FROM sessions s LEFT JOIN devices d ON d.id = s.device_id ORDER BY s.id DESC""",
+        {"bus_kinds": (await bus_sources())[1]})
     return [summarize(r) for r in rows]
 
 
 @app.get("/api/sessions/{sid}")
 async def session_detail(sid: int):
     s = await get_session(sid)
-    s["modules"] = (await q_one(f"SELECT {MODULES_USED} FROM sessions s WHERE s.id = %s", (sid,)))["modules"]
+    s["modules"] = (await q_one(f"SELECT {MODULES_USED} FROM sessions s WHERE s.id = %(sid)s",
+                                {"sid": sid, "bus_kinds": (await bus_sources())[1]}))["modules"]
     s["events"] = {r["kind"]: r["n"] for r in await q_all(
         "SELECT kind, count(*) AS n FROM events WHERE session_id = %s GROUP BY kind", (sid,))}
     s["raw"] = {r["kind"]: {"files": r["files"], "bytes": r["bytes"], "seconds": r["samples"] * SAMPLE_PERIOD_S}
                 for r in await q_all(
         "SELECT kind, count(*) AS files, sum(bytes)::bigint AS bytes, sum(n_samples)::bigint AS samples FROM raw_segments "
         "WHERE session_id = %s GROUP BY kind", (sid,))}
-    s["uart_lines"] = (await q_one("SELECT count(*) AS n FROM uart_lines WHERE session_id = %s", (sid,)))["n"]
-    s["resets"] = reset_finder.summary(await session_resets(s, s["uart_lines"]))
+    s["log_sources"] = await log_sources(s)
+    main = next((x for x in s["log_sources"] if x["main"]), None)
+    s["resets"] = reset_finder.summary(await session_resets(s, main["lines"] if main else 0))
     return s
+
+
+# serial logs (any source: the UART adapter, the board's USB, a module's; see streams.py) ------------------------
+SOURCE_LABELS = {"uart": "UART", "usb": "USB"}  # ours; a module's come from its provides
+
+
+def main_log(s: dict) -> str | None:
+    """The session's main log (phases, resets, wake reasons): the source that was main when it started."""
+    return (s.get("config") or {}).get("main_log")
+
+
+async def log_sources(s: dict) -> list[dict]:
+    """The serial logs stored with a session: [{id, label, lines, main}], the main log first."""
+    counts = await q_all("SELECT source, count(*) AS n FROM log_lines WHERE session_id = %s GROUP BY source", (s["id"],))
+    main = main_log(s)
+    labels = {f"{p['module']}:{p['id']}": p["label"] for p in await module_api.provides("serial")} if any(
+        ":" in r["source"] for r in counts) else {}
+    out = [{"id": r["source"], "label": SOURCE_LABELS.get(r["source"]) or labels.get(r["source"]) or r["source"],
+            "lines": r["n"], "main": r["source"] == main} for r in counts]
+    if main and not any(x["main"] for x in out):
+        out.append({"id": main, "label": SOURCE_LABELS.get(main) or labels.get(main) or main, "lines": 0, "main": True})
+    return sorted(out, key=lambda x: (not x["main"], x["id"]))
+
+
+async def session_lines(s: dict, source: str | None = None, *, start_s: float | None = None,
+                        end_s: float | None = None, through_s: float | None = None, q: str | None = None,
+                        limit: int | None = None) -> list[dict]:
+    """One serial log of a session (default: its main log), in order: [{t, sample_idx, wall, text, source}], t in
+    session seconds. start_s <= t < end_s (or <= through_s); q: lines containing it (any case)."""
+    src = source or main_log(s)
+    if src is None:
+        return []
+    t0 = s["started_at"]
+    b = end_s if end_s is not None else through_s
+    return await q_all(f"""SELECT extract(epoch FROM ts - %(t0)s)::float8 AS t, sample_idx, wall, text, source FROM log_lines
+                           WHERE session_id = %(sid)s AND source = %(src)s
+                             AND (%(a)s::timestamptz IS NULL OR ts >= %(a)s)
+                             AND (%(b)s::timestamptz IS NULL OR ts {'<' if end_s is not None else '<='} %(b)s)
+                             AND (%(q)s::text IS NULL OR text ILIKE '%%' || %(q)s || '%%')
+                           ORDER BY ts LIMIT %(limit)s""",
+                       {"t0": t0, "sid": s["id"], "src": src, "q": q, "limit": limit,
+                        "a": None if start_s is None else t0 + timedelta(seconds=start_s),
+                        "b": None if b is None else t0 + timedelta(seconds=b)})
 
 
 _reset_cache: dict[tuple[int, int], list[dict]] = {}
 
 
 async def session_resets(s: dict, n_lines: int | None = None) -> list[dict]:
-    """Unexpected board resets in a session (see resets.py). Cached until the session has more log lines."""
+    """Unexpected board resets in a session (see resets.py), from its main log. Cached until it has more lines."""
     if n_lines is None:
-        n_lines = (await q_one("SELECT count(*) AS n FROM uart_lines WHERE session_id = %s", (s["id"],)))["n"]
+        n_lines = (await q_one("SELECT count(*) AS n FROM log_lines WHERE session_id = %s AND source = %s",
+                               (s["id"], main_log(s))))["n"]
     key = (s["id"], n_lines)
     if key in _reset_cache:
         return _reset_cache[key]
     # Only the resets that aren't deep-sleep wakes, with the 10 s before each, not the whole log.
-    rst = await q_all("SELECT ts FROM uart_lines WHERE session_id = %s AND text LIKE '%%rst:0x%%' "
-                      "AND text NOT ILIKE '%%SLEEP%%' ORDER BY ts", (s["id"],))
+    rst = [r for r in await session_lines(s, q="rst:0x") if "rst:0x" in r["text"] and "sleep" not in r["text"].lower()]
     lines: list[tuple[float, str]] = []
     seen: set[float] = set()
     for r in rst:
-        for x in await q_all("SELECT extract(epoch FROM ts - %s)::float8 AS t, text FROM uart_lines WHERE session_id = %s "
-                             "AND ts BETWEEN %s AND %s ORDER BY ts",
-                             (s["started_at"], s["id"], r["ts"] - timedelta(seconds=reset_finder.LOOK_BACK_S), r["ts"])):
+        for x in await session_lines(s, start_s=r["t"] - reset_finder.LOOK_BACK_S, through_s=r["t"]):
             if x["t"] not in seen:
                 seen.add(x["t"])
                 lines.append((x["t"], x["text"]))
@@ -227,7 +274,7 @@ async def delete_session(sid: int):
     async with pool.connection() as conn:
         async with conn.transaction():
             await conn.execute("DELETE FROM rollup_10ms WHERE session_id = %s", (sid,))
-            await conn.execute("DELETE FROM uart_lines WHERE session_id = %s", (sid,))
+            await conn.execute("DELETE FROM log_lines WHERE session_id = %s", (sid,))  # every source
             await conn.execute("DELETE FROM sessions WHERE id = %s", (sid,))  # cascades events + raw_segments
     shutil.rmtree(DATA_DIR / "sessions" / str(sid), ignore_errors=True)
     return {"deleted": sid}
@@ -362,21 +409,26 @@ async def events(sid: int, kind: str | None = None, start_s: float | None = None
     return rows
 
 
-BUS_MODULE = "analyzer:%"  # modules whose events are bus messages
-BUS_KINDS = ("i2c", "spi")
+async def bus_sources() -> tuple[list[str], list[str]]:
+    """The modules that decode buses and the bus kinds (their events' kind: i2c, spi), from the modules' provides."""
+    bus = await module_api.provides("bus")
+    return sorted({p["module"] for p in bus}), sorted({p["id"] for p in bus})
 
 
 async def bus_rows(sid: int, a_idx: int, b_idx: int, limit: int) -> tuple[list[dict], list[dict]]:
     """A session's bus messages that start in [a_idx, b_idx) (session sample indexes, at most limit + 1) and the
     decoded windows that overlap it."""
+    mods, kinds = await bus_sources()
+    if not kinds:
+        return [], []
     msgs = await q_all("""SELECT id AS seq, module, kind, start_idx, end_idx, data FROM events
-                          WHERE session_id = %(sid)s AND module LIKE %(m)s AND kind = ANY(%(kinds)s)
+                          WHERE session_id = %(sid)s AND split_part(module, ':', 1) = ANY(%(mods)s) AND kind = ANY(%(kinds)s)
                             AND start_idx >= %(a)s AND start_idx < %(b)s ORDER BY start_idx LIMIT %(n)s""",
-                       {"sid": sid, "m": BUS_MODULE, "kinds": list(BUS_KINDS), "a": a_idx, "b": b_idx, "n": limit + 1})
+                       {"sid": sid, "mods": mods, "kinds": kinds, "a": a_idx, "b": b_idx, "n": limit + 1})
     wins = await q_all("""SELECT start_idx, end_idx, data FROM events
-                          WHERE session_id = %(sid)s AND module LIKE %(m)s AND kind = 'bus_window'
+                          WHERE session_id = %(sid)s AND split_part(module, ':', 1) = ANY(%(mods)s) AND kind = 'bus_window'
                             AND start_idx < %(b)s AND coalesce(end_idx, start_idx) > %(a)s ORDER BY start_idx""",
-                       {"sid": sid, "m": BUS_MODULE, "a": a_idx, "b": b_idx})
+                       {"sid": sid, "mods": mods, "a": a_idx, "b": b_idx})
     return msgs, [{"start_idx": w["start_idx"], "end_idx": w["end_idx"], "messages": w["data"].get("messages", 0),
                    **({"missed": w["data"]["missed"]} if w["data"].get("missed") else {})} for w in wins]
 
@@ -430,18 +482,13 @@ async def session_bus_named(sid: int, start_s: float | None = None, end_s: float
             "messages": shown[:limit], "shown": min(limit, len(shown)), "more": len(shown) > limit or len(raw) > 20000}
 
 
-@app.get("/api/sessions/{sid}/uart")
-async def uart(sid: int, start_s: float | None = None, end_s: float | None = None, q: str | None = None,
-               limit: int = Query(1000, le=20000)):
+@app.get("/api/sessions/{sid}/lines")
+async def lines(sid: int, source: str | None = None, start_s: float | None = None, end_s: float | None = None,
+                q: str | None = None, limit: int = Query(1000, le=20000)):
+    """One serial log of the session (source: its id, see log_sources in the session; default: the main log)."""
     s = await get_session(sid)
-    t0 = s["started_at"]
-    a, b = start_s or 0.0, end_s if end_s is not None else s["duration_s"] + 1
-    return await q_all("""SELECT extract(epoch FROM ts - %(t0)s)::float8 AS t, sample_idx, wall, text FROM uart_lines
-                          WHERE session_id = %(sid)s AND ts >= %(a)s AND ts < %(b)s
-                            AND (%(q)s::text IS NULL OR text ILIKE '%%' || %(q)s || '%%')
-                          ORDER BY ts LIMIT %(limit)s""",
-                       {"t0": t0, "sid": sid, "q": q, "limit": limit,
-                        "a": t0 + timedelta(seconds=a), "b": t0 + timedelta(seconds=b)})
+    return await session_lines(s, source, start_s=start_s or 0.0,
+                               end_s=end_s if end_s is not None else s["duration_s"] + 1, q=q, limit=limit)
 
 
 # presets and last settings (record menu) ------------------------------------------------------------------
@@ -643,10 +690,9 @@ async def session_profile(s: dict, profile_id: int | None) -> dict | None:
                        "ORDER BY s.id DESC NULLS LAST, p.id LIMIT 1")
 
 
-async def session_lines(s: dict) -> list[tuple[float, str]]:
-    rows = await q_all("SELECT extract(epoch FROM ts - %s)::float8 AS t, text FROM uart_lines WHERE session_id = %s "
-                       "ORDER BY ts", (s["started_at"], s["id"]))
-    return [(r["t"], r["text"]) for r in rows]
+async def main_lines(s: dict) -> list[tuple[float, str]]:
+    """The whole main log as (t, text), what the phase rules read."""
+    return [(r["t"], r["text"]) for r in await session_lines(s)]
 
 
 _phase_cache: dict[tuple, tuple[dict, list]] = {}
@@ -668,7 +714,7 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
     if key in _phase_cache:
         return _phase_cache[key]
     rules = prof["rules"]
-    cycles = find_cycles(await session_lines(s), rules, s["duration_s"], compile_wake(prof.get("wake_pattern")))
+    cycles = find_cycles(await main_lines(s), rules, s["duration_s"], compile_wake(prof.get("wake_pattern")))
     # Snap boundaries of rules that ask for it onto the nearest current step (raw data).
     async with pool.connection() as conn:
         for c in cycles:
@@ -715,7 +761,7 @@ async def test_rules(sid: int, body: RulesTestIn):
     """How many cycles each rule matches in this session (no charge calculation; for the rule editor)."""
     s = await get_session(sid)
     rules = check_rules(body.rules)
-    return match_counts(await session_lines(s), rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)))
+    return match_counts(await main_lines(s), rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)))
 
 
 async def session_views(sid: int) -> tuple[dict, list, list[dict]]:
@@ -748,10 +794,7 @@ async def session_cycles(sid: int, type: str | None = None, index: int | None = 
         raise HTTPException(404, f"{v['name'] or 'All wakes'} has {len(v['insts'])} cycles (index from 0)")
     x = v["insts"][index]
     s = await get_session(sid)
-    lines = await q_all("""SELECT extract(epoch FROM ts - %(t0)s)::float8 AS t, text FROM uart_lines
-                           WHERE session_id = %(sid)s AND ts >= %(a)s AND ts < %(b)s ORDER BY ts LIMIT 300""",
-                        {"t0": s["started_at"], "sid": sid, "a": s["started_at"] + timedelta(seconds=x.t0),
-                         "b": s["started_at"] + timedelta(seconds=x.t1)})
+    lines = [{"t": r["t"], "text": r["text"]} for r in await session_lines(s, start_s=x.t0, end_s=x.t1, limit=300)]
     return {
         "session_id": sid, "type": v["name"] or "All wakes", "index": index, "start_s": x.t0, "end_s": x.t1,
         "duration_s": x.dur, "charge_c": x.charge, "mean_a": x.charge / x.dur if x.dur > 0 else None,
@@ -849,15 +892,80 @@ async def active_device() -> dict | None:
 
 
 async def push_device(dev: dict | None) -> dict:
-    """Tell capture which device is on the bench, so it enforces its voltage limit and runs the UART at its speed."""
-    body = {"id": dev["id"], "name": dev["name"], "max_mv": dev["max_mv"], "uart_baud": dev["uart_baud"]} if dev else {}
+    """Tell capture which device is on the bench, so it enforces its voltage limit, and what its serial streams are
+    for (the UART at its speed)."""
+    body = {"id": dev["id"], "name": dev["name"], "max_mv": dev["max_mv"]} if dev else {}
     try:
         r = await capture.put("/ppk2/device", json=body)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"capture service unreachable: {e}") from e
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text)
+    await push_streams(dev=dev)
     return r.json()
+
+
+# serial streams: what each is for (streams.py) -------------------------------------------------------------
+CURRENT = object()  # resolved_streams(): the saved one / the one on the bench
+
+
+async def resolved_streams(dev=CURRENT, saved=CURRENT) -> dict:
+    return stream_uses.resolve_streams(await get_setting_value("streams") if saved is CURRENT else saved,
+                                       await active_device() if dev is CURRENT else dev)
+
+
+async def push_streams(dev=CURRENT, saved=CURRENT) -> list[dict]:
+    """Tell capture what every serial source is for (PUT /streams), as resolve_streams() says (dev / saved: about
+    to become the board on the bench / the setting)."""
+    try:
+        r = await capture.put("/streams", json=await resolved_streams(dev, saved))
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text)
+    return r.json()
+
+
+async def push_streams_when_up() -> None:
+    """At startup: capture starts after the api (it waits for the migrations), so tell it once it answers. It keeps
+    the last uses itself across its own restarts."""
+    for _ in range(120):
+        try:
+            await push_streams()
+            return
+        except Exception:
+            await asyncio.sleep(2)
+    log.warning("could not tell capture the stream uses")
+
+
+class StreamsIn(BaseModel):
+    streams: dict[str, dict] = Field(max_length=20)
+
+
+@app.get("/api/streams")
+async def get_streams():
+    """What every serial source is for: the saved setting, what it resolves to with the board on the bench, and the
+    sources capture has now (with their use)."""
+    return {"saved": await get_setting_value("streams") or {}, "resolved": await resolved_streams(),
+            "sources": await capture_get("/sources")}
+
+
+@app.put("/api/streams")
+async def put_streams(body: StreamsIn):
+    """{streams: {source id: {use: main | extra | bus | off}}} over the defaults (uart main, usb off). Not while
+    recording: a recording keeps the main log it started with."""
+    if await recording():
+        raise HTTPException(409, "a session is recording: stop it before changing what the streams are for")
+    for sid in body.streams:
+        if not re.match(stream_uses.SOURCE_ID, sid):
+            raise HTTPException(422, f"not a source id: {sid!r}")
+    try:
+        saved = stream_uses.check_streams(body.streams)
+    except stream_uses.StreamsError as e:
+        raise HTTPException(422, str(e)) from e
+    await push_streams(saved=saved)  # first capture: if it refuses, nothing changes
+    await save_setting("streams", saved)
+    return await get_streams()
 
 
 async def recording() -> bool:
@@ -1010,7 +1118,8 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"device": "/api/devices/active", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/token"}
+OWN_ENDPOINT = {"device": "/api/devices/active", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/token",
+                "streams": "/api/streams"}
 
 
 @app.put("/api/settings/{key}")
@@ -1335,10 +1444,14 @@ async def stop_session(request: Request):
 
 @app.api_route("/api/device/{path:path}", methods=["GET", "POST", "PUT"])
 async def device(path: str, request: Request):
-    """Everything the capture service offers: status, ppk2/*, uart/*, usb/*, buffer/*, sessions/current.
+    """Everything the capture service offers: status, ppk2/*, sources/*, usb/*, buffer/*, sessions/current.
     Flashing only through /api/flash, which checks the token."""
     if path.startswith("flash") and request.method != "GET":
         raise HTTPException(403, "flash through /api/flash")
+    if path == "streams":
+        raise HTTPException(409, "use /api/streams")
+    if path.startswith("modules/") and request.method != "GET":
+        raise HTTPException(403, "modules send through /api/modules")
     return await forward(request, "/" + path)
 
 
@@ -1467,6 +1580,6 @@ async def forward(request: Request, path: str) -> Response:
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
 from . import modules  # noqa: E402 (needs the helpers above)
 
-modules.setup(app, capture, get_setting_value, save_setting)
+module_api = modules.setup(app, capture, get_setting_value, save_setting)
 # through lambdas, so tests can swap the database functions
 chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)

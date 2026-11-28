@@ -22,8 +22,8 @@
   const st = $derived(live.status);
   const p = $derived(st?.ppk2);
   const s = $derived(p?.stream);
-  const u = $derived(st?.uart);
-  const usb = $derived(st?.usb);
+  const u = $derived(st?.sources.uart);
+  const usb = $derived(st?.sources.usb);
   const fl = $derived(st?.flash);
   const buf = $derived(st?.buffer);
   const n = (v: number | null | undefined, d = 0) => (v == null ? '–' : v.toLocaleString(undefined, { maximumFractionDigits: d }));

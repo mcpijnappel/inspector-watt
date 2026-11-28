@@ -1,13 +1,18 @@
 """Modules (modules/<name>/ in the repo): optional extras with their own containers, like the logic analyzer.
 
 Each module's main container answers GET /module with what it is: its settings (the web UI draws the form from
-them), the event types it makes and how to draw them, its MCP tools and its health. Everything else goes through
-here, so the same gates apply as for the rest of the API:
+them), the event types it makes and how to draw them, its MCP tools, its health, and the signals it provides:
+`provides: [{kind: serial | bus | pins, id, label}]` (the analyzer: buses i2c and spi). What counts as a bus message,
+and which modules decode buses, comes from these, not from a list here; the last ones a module gave are kept, so its
+recordings still show while its container is off. Everything else goes through here, so the same gates apply as for
+the rest of the API:
 
 - GET  /api/modules                         the known modules: installed or not, health, settings and their values
 - GET  /api/modules/<name>/settings         saved values (the module reads them when it starts)
 - PUT  /api/modules/<name>/settings         change, check against the module's description, save, pass on
 - POST /api/modules/<name>/events           from the module only (nginx refuses it from outside): onto the timeline
+- POST /api/modules/<name>/lines            from the module only (nginx refuses it): lines of a serial source it
+                                            provides (a UART it decodes), into capture's source "<name>:<id>"
 - GET  /api/modules/<name>/events/live      its latest events (Live page), recording or not
 - GET  /api/modules/<name>/recording        the running recording and its wakes (unix times), for a module that
                                             works around wakes (the analyzer decodes the bus there)
@@ -30,6 +35,12 @@ TITLES = {"analyzer": "Logic analyzer"}  # shown before the module is installed 
 DESCRIBE_TTL_S = 5.0
 MISSING_TTL_S = 30.0  # not installed: look again less often (a missing container can take a while to fail)
 SETTING_TYPES = ("choice", "number", "bool", "text")
+PROVIDE_KINDS = ("serial", "bus", "pins")
+
+
+class LinesIn(BaseModel):
+    source: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_-]+$")  # its id in the module's provides
+    lines: list[dict] = Field(max_length=2000)  # [{t: unix time, text}]
 
 
 class EventsIn(BaseModel):
@@ -68,10 +79,27 @@ def check_settings(described: list[dict], values: dict) -> dict:
     return out
 
 
-def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -> None:
+def check_provides(items) -> list[dict]:
+    """A module's `provides`, the entries this api knows (kind serial | bus | pins, an id)."""
+    out = []
+    for p in items if isinstance(items, list) else []:
+        if isinstance(p, dict) and p.get("kind") in PROVIDE_KINDS and isinstance(p.get("id"), str) and p["id"]:
+            out.append({"kind": p["kind"], "id": p["id"], "label": str(p.get("label") or p["id"])})
+    return out
+
+
+class Modules:
+    """What the rest of the api asks about modules."""
+
+    def __init__(self, provides):
+        self.provides = provides  # async (kind=None) -> [{kind, id, label, module}]
+
+
+def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -> Modules:
     """Add the module routes to the api (get_setting / save_setting: the settings table)."""
     client = httpx.AsyncClient(timeout=10)
     cache: dict[str, tuple[float, dict | None, str | None]] = {}
+    seen: dict[str, list[dict]] = {}  # the last provides of each module (also kept in settings)
 
     async def describe(name: str, fresh: bool = False) -> tuple[dict | None, str | None]:
         """The module's description, or None and why not (not installed: its container doesn't answer)."""
@@ -87,7 +115,34 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -
         except (httpx.HTTPError, ValueError) as e:
             d, err = None, f"not answering: {type(e).__name__} {e}".strip()
         cache[name] = (time.monotonic(), d, err)
+        if d is not None:
+            await remember(name, check_provides(d.get("provides")))
         return d, err
+
+    async def remember(name: str, items: list[dict]) -> None:
+        if seen.get(name) == items:
+            return
+        seen[name] = items
+        try:
+            if await get_setting(f"module.{name}.provides") != items:
+                await save_setting(f"module.{name}.provides", items)
+        except Exception:  # no database (tests): kept in memory only
+            pass
+
+    async def provides(kind: str | None = None) -> list[dict]:
+        """Every module's signals ({kind, id, label, module}): as it describes itself now, or as it last did."""
+        out = []
+        for name in KNOWN:
+            d, _ = await describe(name)
+            if d is None and name not in seen:
+                try:
+                    seen[name] = check_provides(await get_setting(f"module.{name}.provides"))
+                except Exception:
+                    seen[name] = []
+            for p in seen.get(name, []):
+                if kind is None or p["kind"] == kind:
+                    out.append({**p, "module": name})
+        return out
 
     def known(name: str) -> str:
         if name not in KNOWN:
@@ -145,6 +200,24 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -
             raise HTTPException(502, f"capture service unreachable: {e}") from e
         return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
+    @app.post("/api/modules/{name}/lines")
+    async def module_lines(name: str, body: LinesIn):
+        """Lines of a serial source the module provides (a UART it decodes): capture adds them to its log, on the
+        PPK2 timeline; with use main or extra they're stored with the recording."""
+        known(name)
+        d, err = await describe(name)
+        if d is None:
+            raise HTTPException(409, f"module {name} isn't running ({err})")
+        src = next((p for p in check_provides(d.get("provides")) if p["kind"] == "serial" and p["id"] == body.source), None)
+        if src is None:
+            raise HTTPException(422, f"module {name} provides no serial source {body.source!r}")
+        try:
+            r = await capture.post("/modules/lines", json={"source": f"{name}:{body.source}", "label": src["label"],
+                                                           "lines": body.lines}, timeout=20)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"capture service unreachable: {e}") from e
+        return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+
     @app.get("/api/modules/{name}/events/live")
     async def module_events_live(name: str, request: Request):
         known(name)
@@ -175,3 +248,5 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting) -
         except httpx.HTTPError as e:
             raise HTTPException(502, f"module {name} unreachable: {e}") from e
         return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+
+    return Modules(provides)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 
 import serial
 
@@ -15,13 +17,12 @@ from .config import Config
 from .ppk2 import SAMPLE_RATE_HZ, VDD_MAX_MV, VDD_MIN_MV, Calibration, Decoder, PowerMode, PPK2Link
 from .ringbuffer import RingBuffer
 from .sim import SimPPK2Serial, SimUartSerial, SimUsbDevice
-from .uart import LineLog, LineSplitter, decode_line
+from .sources import ExternalSource, SerialPortSource, Source, SourceError, Timeline, check_use
 from .usb import UsbManager
 
 log = logging.getLogger(__name__)
 
 READ_SIZE = 65536
-DEFAULT_UART_BAUD = 115200  # the UART's speed until the board on the bench sets its own
 READ_TIMEOUT_S = 0.05
 RETRY_S = 1.0
 STALL_S = 2.0  # streaming but no data for this long: the PPK2 hung; reconnect
@@ -378,118 +379,29 @@ class PPK2Manager:
         }
 
 
-class UartManager:
-    def __init__(self, cfg: Config, clock: ClockSync, ppk2: PPK2Manager):
-        self.cfg = cfg
-        self.clock = clock
-        self.ppk2 = ppk2
-        self.port = cfg.uart_port
-        self.baud = DEFAULT_UART_BAUD  # until the board on the bench says (CaptureService.set_device)
-        self.log = LineLog()
-        self.connected = False
-        self.error: str | None = None
-        self.bytes_read = 0
-        self._ser = None
-        self._lock = threading.Lock()
-        self._splitter = LineSplitter(byte_time_s=10 / self.baud)  # 8N1 = 10 bits per byte
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="uart", daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=3)
-        self._close()
-
-    def _open(self):
-        if self.port.startswith("sim://"):
-            return SimUartSerial(self.baud, timeout=READ_TIMEOUT_S)
-        return serial.Serial(self.port, self.baud, timeout=READ_TIMEOUT_S, exclusive=True)
-
-    def _close(self) -> None:
-        with self._lock:
-            if self._ser is not None:
-                try:
-                    self._ser.close()
-                except Exception:
-                    pass
-            self._ser = None
-            self.connected = False
-
-    def _emit(self, lines) -> None:
-        for mono, wall, raw in lines:
-            idx = self.clock.index_at(mono) if self.ppk2.streaming else None
-            self.log.add(wall, mono, idx, decode_line(raw))
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            if self._ser is None:
-                try:
-                    ser = self._open()
-                    with self._lock:
-                        self._ser = ser
-                        self.connected = True
-                        self.error = None
-                    log.info("UART connected on %s @ %d baud", self.port, self.baud)
-                except Exception as e:
-                    if self.error != str(e):
-                        log.warning("UART not available: %s", e)
-                    self.error = str(e)
-                    self._stop.wait(RETRY_S)
-                continue
-            try:
-                # Block for the first byte only, then take whatever else is waiting: returns right after data
-                # arrives instead of after the full timeout, which keeps timestamps tight.
-                data = self._ser.read(1)
-                if data and self._ser.in_waiting:
-                    data += self._ser.read(self._ser.in_waiting)
-            except (serial.SerialException, OSError) as e:
-                log.warning("UART disconnected: %s", e)
-                self.error = f"disconnected: {e}"
-                self._close()
-                continue
-            now = time.monotonic()
-            if data:
-                self.bytes_read += len(data)
-                self._emit(self._splitter.feed(data, now, time.time()))
-            self._emit(self._splitter.flush_stale(now))
-
-    def set_baud(self, baud: int) -> None:
-        if not 300 <= baud <= 12_000_000:
-            raise DeviceError("baud rate out of range")
-        with self._lock:
-            self.baud = baud
-            self._splitter.byte_time_s = 10 / baud
-            if self._ser is not None:
-                self._ser.baudrate = baud
-
-    def send(self, text: str, eol: str = "\n") -> int:
-        with self._lock:
-            if self._ser is None:
-                raise DeviceError(f"UART not connected ({self.error or 'connecting'})")
-            return self._ser.write((text + eol).encode())
-
-    def status(self) -> dict:
-        return {
-            "port": self.port,
-            "connected": self.connected,
-            "error": self.error,
-            "baud": self.baud,
-            "bytes_read": self.bytes_read,
-            "lines": self.log.last_seq + 1,
-        }
-
-
 class CaptureService:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.ring = RingBuffer(cfg.ring_seconds * SAMPLE_RATE_HZ)
         self.clock = ClockSync()
         self.ppk2 = PPK2Manager(cfg, self.ring, self.clock)
-        self.uart = UartManager(cfg, self.clock, self.ppk2)
-        self.usb = UsbManager(cfg.usb_port, SimUsbDevice() if cfg.usb_port.startswith("sim://") else None)
+        self.timeline = Timeline(self.clock, lambda: self.ppk2.streaming)
+        # The serial sources (sources.py), by id. Their uses come from the api (PUT /streams); until it says, the UART
+        # is the main log and the board's USB is the console only.
+        self.sources: dict[str, Source] = {}
+        if cfg.uart_port:  # no UART adapter on this bench: no such source
+            sim = cfg.uart_port.startswith("sim://")
+            self.sources["uart"] = SerialPortSource(
+                "uart", "UART", cfg.uart_port, self.timeline, use="main",
+                opener=(lambda baud: SimUartSerial(baud, timeout=READ_TIMEOUT_S)) if sim else None)
+        # The board's USB: always there for flashing; a source when it has a port.
+        self.usb = UsbManager(cfg.usb_port, SimUsbDevice() if cfg.usb_port.startswith("sim://") else None, self.timeline)
+        if cfg.usb_port:
+            self.sources["usb"] = self.usb
+        self.streams: dict[str, dict] = {}  # the last uses the api set (PUT /streams), also for sources not here yet
+        self._streams_file = Path(cfg.data_dir) / "streams.json"
+        self._sources_lock = threading.Lock()
+        self._load_streams()
 
         self.idle = IdlePowerOff(self.ppk2, cfg.idle_power_off_s)
         # Firmware uploads to a sleeping board: wait for its next wake (power-cycle after wake_wait_s), always wait
@@ -498,11 +410,77 @@ class CaptureService:
         self.flash_wake_wait_s = 90.0
 
     def set_device(self, device: dict | None) -> None:
-        """The board on the bench: its voltage limit (PPK2) and the speed its debug UART runs at."""
+        """The board on the bench: its voltage limit (PPK2)."""
         self.ppk2.set_device({k: device[k] for k in ("id", "name", "max_mv")} if device and device.get("max_mv") else None)
-        if device and device.get("uart_baud") and device["uart_baud"] != self.uart.baud:
-            self.uart.set_baud(int(device["uart_baud"]))
-            log.info("UART at %d baud for '%s'", self.uart.baud, device.get("name"))
+
+    # serial sources --------------------------------------------------------------------------------------
+    @property
+    def main_log(self) -> str | None:
+        """The id of the source whose use is the main log, or None."""
+        return next((sid for sid, s in self.sources.items() if s.use == "main"), None)
+
+    def source(self, sid: str) -> Source:
+        s = self.sources.get(sid)
+        if s is None:
+            raise SourceError(f"no source {sid!r} (sources: {', '.join(self.sources) or 'none'})")
+        return s
+
+    def apply_streams(self, streams: dict[str, dict], save: bool = True) -> None:
+        """The use (and speed) of every serial source, from the api: {id: {use, baud?, label?}}. Sources it doesn't
+        name are off. A module's source ("analyzer:uart0") is made here if it doesn't exist yet; one of ours that
+        this bench doesn't have (no UART adapter) is kept for when it does."""
+        uses = {sid: check_use((v or {}).get("use", "off")) for sid, v in streams.items()}
+        if sum(u == "main" for u in uses.values()) > 1:
+            raise SourceError("only one source can be the main log")
+        with self._sources_lock:
+            for sid, v in streams.items():
+                if sid not in self.sources and ":" in sid:
+                    self.sources[sid] = ExternalSource(sid, (v or {}).get("label") or sid, self.timeline)
+            for sid, src in self.sources.items():
+                src.set_use(uses.get(sid, "off"))
+                baud = (streams.get(sid) or {}).get("baud")
+                if baud and hasattr(src, "baud"):
+                    src.set_baud(int(baud))
+            self.streams = {sid: dict(v or {}) for sid, v in streams.items()}
+        if save:
+            self._save_streams()
+
+    def external(self, sid: str, label: str | None = None) -> ExternalSource:
+        """A module's source, made on its first lines (its use as the api last said, else off)."""
+        with self._sources_lock:
+            src = self.sources.get(sid)
+            if src is None:
+                want = self.streams.get(sid) or {}
+                src = self.sources[sid] = ExternalSource(sid, want.get("label") or label or sid, self.timeline,
+                                                         want.get("use", "off"))
+            elif not isinstance(src, ExternalSource):
+                raise SourceError(f"{sid!r} is not a module's source")
+            return src
+
+    def _save_streams(self) -> None:
+        """Kept in DATA_DIR, so a restart (or a recording resumed after one) has them before the api says again."""
+        if not self._streams_file.parent.is_dir():
+            return
+        try:
+            tmp = self._streams_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.streams))
+            tmp.replace(self._streams_file)
+        except OSError as e:
+            log.warning("could not keep the stream uses: %s", e)
+
+    def _load_streams(self) -> None:
+        try:
+            saved = json.loads(self._streams_file.read_text())
+        except (OSError, ValueError):
+            return
+        try:
+            self.apply_streams(saved, save=False)
+            log.info("stream uses: %s", saved)
+        except (SourceError, AttributeError, TypeError) as e:
+            log.warning("saved stream uses ignored: %s", e)
+
+    def streams_status(self) -> dict:
+        return {sid: s.status() for sid, s in list(self.sources.items())}
 
     def settings(self) -> dict:
         """Settings: the ones that can change while running, then the ones from the environment (.env).
@@ -519,7 +497,7 @@ class CaptureService:
             "fixed": {
                 "ring_seconds": self.cfg.ring_seconds,
                 "ppk2_port": self.cfg.ppk2_port,
-                "uart_port": self.cfg.uart_port,
+                "uart_port": self.cfg.uart_port,  # "": no UART adapter
                 "usb_port": self.cfg.usb_port,
             },
         }
@@ -547,15 +525,19 @@ class CaptureService:
 
     def start(self) -> None:
         self.ppk2.start()
-        self.uart.start()
-        self.usb.start()
+        for src in list(self.sources.values()):
+            src.start()
+        if self.usb.id not in self.sources:
+            self.usb.start()  # no port: still there for flashing (it never opens)
         self.idle.start()
 
     def stop(self) -> None:
         self.idle.stop()
         self.ppk2.stop()
-        self.uart.stop()
-        self.usb.stop()
+        for src in list(self.sources.values()):
+            src.stop()
+        if self.usb.id not in self.sources:
+            self.usb.stop()
 
 
 class IdlePowerOff:

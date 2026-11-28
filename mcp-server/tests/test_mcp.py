@@ -26,22 +26,27 @@ def fake_api(calls):
             return httpx.Response(200, json=SESSIONS)
         if p == "/api/sessions/2/battery":
             return httpx.Response(200, json={"measured": {"days": 18.8}, "params": req.url.params.get_list("without")})
-        if p == "/api/sessions/2/uart":
-            return httpx.Response(200, json=[{"t": 1.5, "wall": "2026-11-01T10:00:01Z", "text": f"line {i}", "sample_idx": 1} for i in range(3)])
+        if p == "/api/sessions/2/lines":
+            src = req.url.params.get("source") or "uart"
+            return httpx.Response(200, json=[{"t": 1.5, "wall": "2026-11-01T10:00:01Z", "text": f"line {i}", "sample_idx": 1,
+                                              "source": src} for i in range(3)])
         if p == "/api/sessions/2/phases/test":
             return httpx.Response(200, json={"cycles": 141, "found": [141, 36]})
         if p == "/api/device/status":
             return httpx.Response(200, json={"time": 1000.0, "ppk2": {"streaming": True, "dut_power": True},
-                                             "uart": {"lines": 3}, "buffer": {"start_idx": 0, "end_idx": 2_000_000,
+                                             "sources": {"uart": {"label": "UART", "use": "main", "lines": 3, "port": "/dev/x"},
+                                                         "usb": {"label": "USB", "use": "off", "lines": 0, "present": True}},
+                                             "main_log": "uart", "buffer": {"start_idx": 0, "end_idx": 2_000_000,
                                                                               "end_wall": 1000.0, "sample_period_s": 1e-5}})
         if p == "/api/device/buffer/stats":
             return httpx.Response(200, json={"mean_a": 0.002, "max_a": 0.05, "min_a": 1e-6, "charge_c": 0.02, "lost": 0})
         if p == "/api/device/buffer/window":
             return httpx.Response(200, json={"start": 1_000_000, "bin_samples": 250_000, "mean": [1e-3] * 4, "min": [0] * 4, "max": [2e-3] * 4})
-        if p == "/api/device/uart/lines":
+        if p == "/api/device/sources/uart/lines":
             return httpx.Response(200, json=[{"seq": i, "wall": w, "text": f"l{i}"} for i, w in enumerate([980.0, 995.0, 999.5])])
         if p == "/api/modules":
-            return httpx.Response(200, json=[{"name": "analyzer", "installed": STATE["analyzer"]}])
+            return httpx.Response(200, json=[{"name": "analyzer", "installed": STATE["analyzer"],
+                                              "module": {"provides": [{"kind": "bus", "id": "i2c"}]}}])
         if p == "/api/mcp/auth":
             return httpx.Response(200, json={"lan": False, "token": None, "hardware": STATE["hardware"]})
         if p == "/api/agents/requests" and req.method == "POST":
@@ -114,7 +119,8 @@ def test_list_sessions_filters(calls):
 def test_search_log_and_battery_params(calls):
     r = run(server.search_log(2, contains="line", limit=2))
     assert len(r["lines"]) == 2 and r["more"] is True and r["lines"][0]["t_s"] == 1.5
-    assert calls[-1][2]["q"] == "line" and calls[-1][2]["limit"] == "3"
+    assert calls[-1][2]["q"] == "line" and calls[-1][2]["limit"] == "3" and "source" not in calls[-1][2]  # main log
+    assert run(server.search_log(2, source="usb"))["source"] == "usb" and calls[-1][2]["source"] == "usb"
     b = run(server.battery_life(2, 1000, without_phases=["WiFi connect", "Poll"]))
     assert b["params"] == ["WiFi connect", "Poll"]  # repeated query parameter
     assert "sleep_s" not in calls[-1][2]  # unset what-ifs aren't sent
@@ -127,6 +133,20 @@ def test_live_window(calls):
     assert [l["text"] for l in r["log"]] == ["l1", "l2"]  # the line 20 s ago is outside the window
     stats_call = next(c for c in calls if c[1] == "/api/device/buffer/stats")
     assert stats_call[2] == {"start": "1000000", "end": "2000000"}
+    assert r["log_source"] == "uart"  # the main log
+
+
+def test_live_status_names_the_serial_logs(calls):
+    r = run(server.live_status())
+    assert r["main_log"] == "uart" and r["serial_logs"]["uart"] == {"label": "UART", "use": "main", "lines": 3}
+    assert r["usb"]["present"] is True and "uart" not in r
+
+
+def test_bus_modules_come_from_the_manifests():
+    assert modules.decodes_buses({"installed": True, "module": {"provides": [{"kind": "bus", "id": "i2c"}]}})
+    assert not modules.decodes_buses({"installed": False, "module": {"provides": [{"kind": "bus", "id": "i2c"}]}})
+    assert not modules.decodes_buses({"installed": True, "module": {"provides": [{"kind": "serial", "id": "uart0"}]}})
+    assert not modules.decodes_buses({"name": "analyzer", "installed": True, "module": None})
 
 
 def test_rules_and_errors(calls):
@@ -145,6 +165,7 @@ def test_only_safe_writes():
                  ("DELETE", "/api/profiles/1"), ("POST", "/api/device/sessions/save-buffer"),
                  ("POST", "/api/flash"), ("GET", "/api/flash/settings"), ("POST", "/api/flash/1/answer"),
                  ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"),
+                 ("POST", "/api/device/sources/usb/send"), ("PUT", "/api/streams"), ("POST", "/api/modules/analyzer/lines"),
                  ("POST", "/api/agents/requests/1/answer"), ("POST", "/api/agents/revoke"), ("PUT", "/api/mcp"),
                  ("POST", "/api/flash/token"), ("POST", "/api/mcp/tokens"), ("DELETE", "/api/mcp/tokens/1"),
                  ("POST", "/api/mcp/tokens/1/renew"), ("PUT", "/api/measurement"),

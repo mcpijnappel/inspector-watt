@@ -31,6 +31,22 @@ jobs:
       - run: docker build --target test -t test-${{ strategy.job-index }} ${{ matrix.service }}
       - run: docker run --rm test-${{ strategy.job-index }}
 
+  # The api's migrations build the whole schema on an empty database (the stock TimescaleDB image)
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: timescale/timescaledb:2.30.2-pg18
+        env:
+          POSTGRES_PASSWORD: t
+          TIMESCALEDB_TELEMETRY: "off"
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --target test -t test-migrations api
+      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres test-migrations pytest -q tests/test_migrations.py
+
   # tools/pst_flash.py runs on the user's machine: test it on the oldest and newest Python it supports
   tools:
     runs-on: ubuntu-latest
@@ -58,7 +74,7 @@ jobs:
       - run: npm run build
 
   images:
-    needs: [test, tools, frontend]
+    needs: [test, migrations, tools, frontend]
     # Only the public repository publishes; the private one (same files) just runs the tests.
     if: >-
       github.repository == 'mcpijnappel/inspector-watt' && github.event_name == 'push' &&
