@@ -507,14 +507,23 @@ like `analyzer:uart0`) and a **use**:
 |---|---|
 | `main` | the session's log: phase rules, resets, wake reasons and the chart's markers read it; stored with recordings |
 | `extra` | stored with recordings too, as another log |
-| `bus` | decoded like I2C / SPI (planned) |
+| `bus` | messages like I2C / SPI ones (the analyzer's UART: one per newline or quiet gap, a GPS's NMEA sentences) |
 | `off` | live only (the USB console) |
 
 The api decides the uses in one place (`api/src/api/streams.py`): the defaults (`uart` main, `usb` off), the
-`streams` setting (`PUT /api/streams`), and the board on the bench for the UART's speed. It pushes them to capture
-(`PUT /streams`), which knows nothing about boards. A session remembers which source was its main log
-(`config.main_log`). Without a UART adapter, leave `UART_PORT` empty. A module says what it provides in its
-manifest (`provides: [{kind: serial | bus | pins, id, label}]`): which event kinds are bus messages comes from there.
+`streams` setting (`PUT /api/streams`: a use and, for a UART, optionally a `baud`), and the board on the bench for
+the speeds (the UART adapter's, and a module's source used as a log: the board's TX on an analyzer pin is the same
+line). It pushes them to capture (`PUT /streams`), which knows nothing about boards; a module asks for its own
+(`GET /api/modules/{name}/streams`). A session remembers which source was its main log (`config.main_log`). A
+module says what it provides in its manifest (`provides: [{kind: serial | bus | pins, id, label}]`): which event
+kinds are bus messages, and which module sources may send lines, comes from there.
+
+**Without a UART adapter** (saves a USB port): leave `UART_PORT` empty, wire the board's TX (and GND) to a logic
+analyzer channel, pick it as *UART (board's TX)* in Settings → Modules → Logic analyzer → Wiring, and make it the
+main log: `PUT /api/streams` `{"streams": {"analyzer:uart0": {"use": "main"}}}`. It runs at the board's UART speed
+(Settings → Devices & sensors). Its lines are the live log and the session's log like the adapter's were: phases,
+resets and markers read them. A sensor on a UART (a GPS) is `{"use": "bus", "baud": 9600}` instead. Picking the
+use in the web UI comes with projects.
 
 ### Settings in `.env`
 
@@ -552,7 +561,8 @@ each board's UART speed in Settings → Devices & sensors.
 | `GET /api/sessions/{id}/battery?capacity_mah=&sleep_s=&without=&type=&every=` | battery life with what-ifs |
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
 | `/api/profiles`, `/api/presets`, `/api/devices`, `/api/devices/active` | phase profiles, record presets, devices |
-| `GET`, `PUT /api/streams` `{"streams": {"usb": {"use": "main"}}}` | what each serial source is for (not while recording) |
+| `GET`, `PUT /api/streams` `{"streams": {"analyzer:uart0": {"use": "main"}}}` | what each serial source is for, and a UART's `baud` (not while recording) |
+| `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |
 | `POST /api/modules/{name}/events`, `.../lines` | from modules only (refused through the web port): events, and lines of a serial source they provide |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
 | `/api/device/...` | the capture API below |

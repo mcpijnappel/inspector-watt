@@ -455,6 +455,8 @@ class CaptureService:
                                                          want.get("use", "off"))
             elif not isinstance(src, ExternalSource):
                 raise SourceError(f"{sid!r} is not a module's source")
+            elif label and src.label == sid:  # made by PUT /streams before the module said what it calls it
+                src.label = label
             return src
 
     def _save_streams(self) -> None:

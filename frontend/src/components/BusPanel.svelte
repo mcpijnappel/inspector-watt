@@ -47,6 +47,7 @@
   const wiring = $derived([
     v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C on ${v.i2c_sda}/${v.i2c_scl}` : null,
     v.spi_clk !== 'off' ? `SPI on ${[v.spi_clk, v.spi_mosi, v.spi_miso, v.spi_cs].filter((p) => p !== 'off').join('/')}` : null,
+    v.uart0_rx && v.uart0_rx !== 'off' ? `UART on ${v.uart0_rx}` : null,
   ].filter(Boolean).join(' · ') || 'no bus wired up');
 
   const msPerIdx = $derived(source ? source.msPerIdx : (live.status?.buffer?.sample_period_s ?? 1e-5) * 1000);
@@ -64,8 +65,8 @@
     .filter((k) => !stats.has(k) && !(k.startsWith('m:') && switches.has(Number(k.split(':')[1]))))
     .map((k) => { const [p, a] = k.split(':'); return [k, { n: 0, ok: false, addr: k === 'spi' ? null : Number(a), port: p === 'm' || k === 'spi' ? null : p, missing: true }]; }) : []);
   const allStats = $derived<[string, Stat][]>([...stats, ...expected]);
-  const mainChips = $derived(allStats.filter(([k]) => k.startsWith('m:') || k === 'spi').sort((a, b) => b[1].n - a[1].n));
-  const portChips = $derived(allStats.filter(([k]) => !k.startsWith('m:') && k !== 'spi').sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })));
+  const mainChips = $derived(allStats.filter(([k]) => k.startsWith('m:') || k === 'spi' || k === 'uart').sort((a, b) => b[1].n - a[1].n));
+  const portChips = $derived(allStats.filter(([k]) => !k.startsWith('m:') && k !== 'spi' && k !== 'uart').sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })));
 
   $effect(() => {
     void rows.length;
@@ -154,6 +155,7 @@
   {:else if it.kind === 'set'}{@render named(it.reg, k.name)}<span class="op">←</span><span class="w">{hx(it.w)}</span>
   {:else if it.kind === 'cmd'}{@render named(it.w, k.name)}<span class="op">→</span>{#if k.values.length}<span class="val">{k.values.join(' · ')}</span><span class="rx">{hx(it.r)}</span>{:else}{hx(it.r)}{/if}
   {:else if it.kind === 'write'}{#if k.name}<span class="rn">{k.name}</span><span class="rx">{hx(it.w)}</span>{:else}write <span class="w">{hx(it.w)}</span>{/if}
+  {:else if it.kind === 'uart'}<span class="w">{it.text}</span>
   {:else if it.kind === 'spi'}{#if it.mosi?.length}MOSI <span class="w">{hx(it.mosi)}</span>{/if}{#if it.mosi?.length && it.miso?.length}<span class="sep">·</span>{/if}{#if it.miso?.length}MISO {hx(it.miso)}{/if}
   {:else}read {hx(it.r)}{/if}
 {/snippet}

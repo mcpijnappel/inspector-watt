@@ -28,7 +28,7 @@ export function namer(chips: Chips, switches: Set<number>): Namer {
     key.startsWith('?:') ? library.get(shared(chips, addr, (c) => c.type)) : library.get(chips[key]?.type);
   const nameOf = (key: string, addr: number | null) =>
     chips[key]?.name || (key.startsWith('?:') ? shared(chips, addr, (c) => c.name) : undefined) || typeOf(key, addr)?.name ||
-    (key.startsWith('m:') && switches.has(addr ?? -1) ? 'I2C switch' : key === 'spi' ? 'SPI' : ax(addr ?? 0));
+    (key.startsWith('m:') && switches.has(addr ?? -1) ? 'I2C switch' : key === 'spi' ? 'SPI' : key === 'uart' ? 'UART' : ax(addr ?? 0));
   function known(it: Item): { name?: string; values: string[] } {
     // the chip's table for the bus this message was on
     const t = onBus(typeOf(it.key, it.addr), it.key === 'spi' ? 'spi' : 'i2c');
@@ -59,6 +59,7 @@ export function namer(chips: Chips, switches: Set<number>): Namer {
       case 'set': return `sets ${k.name ?? hx(it.reg)} ← ${hx(it.w)}`;
       case 'cmd': return `${k.name ?? 'command ' + hx(it.w)} → ${res(it.r)}`;
       case 'write': return k.name ?? `write ${hx(it.w)}`;
+      case 'uart': return it.text ?? '';
       case 'spi': return [it.mosi?.length ? `MOSI ${hx(it.mosi)}` : '', it.miso?.length ? `MISO ${hx(it.miso)}` : ''].filter(Boolean).join(' · ');
       default: return `read ${hx(it.r)}`;
     }
