@@ -17,6 +17,7 @@
 
   const st = $derived(live.status);
   const p = $derived(st?.ppk2);
+  const uart = $derived(st?.sources.uart); // the UART adapter, when this bench has one
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const nav = [
     { href: '#/live', name: 'live', label: 'Live' },
@@ -59,9 +60,11 @@
         <span class="dot" class:ok={p.connected && p.streaming} class:bad={!p.connected}></span>
         PPK2 · {p.connected ? (p.streaming ? `${Math.round((p.stream.rate_sps ?? 0) / 1000)} kS/s` : 'idle') : 'offline'}
       </span>
-      <span class="chip" title={st?.uart.error ?? ''}>
-        <span class="dot" class:ok={st?.uart.connected} class:bad={!st?.uart.connected}></span>UART · {st?.uart.baud}
-      </span>
+      {#if uart}
+        <span class="chip" title={uart.error ?? ''}>
+          <span class="dot" class:ok={uart.connected} class:bad={!uart.connected}></span>UART · {uart.baud}
+        </span>
+      {/if}
       <UsbChip />
       <div class="anchor">
         <button class="chip power" type="button" aria-expanded={deviceOpen} onclick={() => (deviceOpen = !deviceOpen)}

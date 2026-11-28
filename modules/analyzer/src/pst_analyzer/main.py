@@ -69,6 +69,12 @@ EVENTS = [
     # a stretch of a recording that was decoded (data: messages, or missed: why it couldn't be)
     {"kind": "bus_window", "label": "Bus decoded", "draw": "spans", "color": "violet"},
 ]
+# The signals it gives the tracker: the buses it decodes (their events' kind is the id). The tracker reads what counts
+# as a bus message from here.
+PROVIDES = [
+    {"kind": "bus", "id": "i2c", "label": "I2C"},
+    {"kind": "bus", "id": "spi", "label": "SPI"},
+]
 TOOLS = [
     {"name": "status", "description": "Is the analyzer there and streaming, its sample rate and wiring.", "hardware": False},
     {"name": "decode", "description": "Decode I2C / SPI in the last seconds of the analyzer's buffer.", "hardware": False},
@@ -270,7 +276,7 @@ class Analyzer:
     def describe(self) -> dict:
         return {"name": "analyzer", "title": "Logic analyzer", "version": VERSION, "contract": 1,
                 "description": "Decodes I2C and SPI on the board's pins next to the current (sigrok).",
-                "health": self.health(), "settings": SETTINGS, "events": EVENTS, "tools": TOOLS,
+                "health": self.health(), "settings": SETTINGS, "events": EVENTS, "provides": PROVIDES, "tools": TOOLS,
                 "instances": [{"id": "1", "backend": "sigrok", "driver": self.driver, "device": d} for d in self.devices[:1]]}
 
 

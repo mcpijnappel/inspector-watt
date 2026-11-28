@@ -2,7 +2,7 @@ import numpy as np
 
 from capture.clocksync import ClockSync
 from capture.ringbuffer import RingBuffer, bin_stats, to_json_list
-from capture.uart import LineLog, LineSplitter
+from capture.lines import LineLog, LineSplitter
 
 
 def test_ring_wraps_and_reads_by_absolute_index():
@@ -53,10 +53,11 @@ def test_line_splitter_timestamps_first_byte_and_flushes_partial():
 
 
 def test_line_log_after():
-    log = LineLog(maxlen=3)
+    log = LineLog("uart", maxlen=3)
     for i in range(5):
         log.add(0, 0, None, f"l{i}")
     assert [ln.text for ln in log.after(-1)] == ["l2", "l3", "l4"]
+    assert {ln.source for ln in log.after(-1)} == {"uart"} and log.after(3)[0].to_dict()["source"] == "uart"
     assert [ln.text for ln in log.after(3)] == ["l4"]
     assert log.after(4) == []
 

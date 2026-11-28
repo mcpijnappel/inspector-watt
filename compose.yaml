@@ -47,7 +47,7 @@ services:
     user: "${UID:-1000}:${GID:-1000}"  # files in ./data belong to you; device ACLs are granted to this uid
     environment:
       PPK2_PORT: ${PPK2_PORT:-/host-dev/ppk2}
-      UART_PORT: ${UART_PORT:-/host-dev/dut-uart}
+      UART_PORT: ${UART_PORT-/host-dev/dut-uart}  # empty (UART_PORT=): no UART adapter on this bench
       USB_PORT: ${USB_PORT:-/host-dev/dut-usb}  # the board's own USB (console + flashing); opened only on demand
       RING_SECONDS: ${RING_SECONDS:-300}
       DATABASE_URL: *database-url

@@ -78,8 +78,8 @@
       loading = true;
       try {
         const [la, lb] = await Promise.all([
-          api.sessionUart(a, Math.max(0, ca.t + v.a), ca.t + v.b, LIMIT),
-          api.sessionUart(b, Math.max(0, cb.t + v.a - off), cb.t + v.b - off, LIMIT),
+          api.sessionLines(a, Math.max(0, ca.t + v.a), ca.t + v.b, LIMIT),
+          api.sessionLines(b, Math.max(0, cb.t + v.a - off), cb.t + v.b - off, LIMIT),
         ]);
         if (t !== token) return;
         truncated = la.length >= LIMIT || lb.length >= LIMIT;

@@ -32,7 +32,12 @@ export type Ppk2Status = {
   };
 };
 
-export type UartStatus = { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number; lines: number };
+/** What a serial source is for: the main log (phases, resets, markers), an extra log, a bus, or live only. */
+export type SourceUse = 'main' | 'extra' | 'bus' | 'off';
+/** One serial source (the UART adapter, the board's USB, a module's), as capture has it now. */
+export type SourceStatus = { id: string; kind: 'serial'; label: string; use: SourceUse; lines: number };
+/** A serial port read all the time (the UART adapter). */
+export type SerialPortStatus = SourceStatus & { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number };
 
 export type ActiveSession = {
   id: number;
@@ -57,8 +62,8 @@ export type ActiveSession = {
 
 export type SessionStatus = { active: boolean; db_ok: boolean; error: string | null; session?: ActiveSession };
 
-/** The board's own USB port (console + flashing). Closed unless someone opens the console. */
-export type UsbStatus = {
+/** The board's own USB port (console + flashing). Closed unless someone opens the console (or its use keeps it open). */
+export type UsbStatus = SourceStatus & {
   port: string;
   /** The port exists: the board is awake (it disappears in deep sleep). */
   present: boolean;
@@ -69,7 +74,6 @@ export type UsbStatus = {
   held: boolean;
   error: string | null;
   opened_at: number | null;
-  lines: number;
   /** A key menu the firmware printed (e.g. its debug menu), waiting for a key. */
   menu: { title: string; options: { key: string; label: string }[]; at: number; prompt: string } | null;
 };
@@ -115,8 +119,10 @@ export type FlashJob = {
 
 export type Status = {
   ppk2: Ppk2Status;
-  uart: UartStatus;
-  usb?: UsbStatus;
+  /** The serial sources by id: `uart` (the UART adapter, if this bench has one), `usb` (the board's own), modules'. */
+  sources: Record<string, SourceStatus> & { uart?: SerialPortStatus; usb?: UsbStatus };
+  /** The id of the source that is the main log, or null. */
+  main_log: string | null;
   /** The running or last flash job, without its log. */
   flash?: FlashJob | null;
   buffer: { generation: number; start_idx: number; end_idx: number; end_wall: number | null; sample_period_s: number; capacity: number };
@@ -179,7 +185,7 @@ export type BatteryStatus = BatteryForm & { voltage_mv: number; soc: number | nu
 
 export type Preset = { id: number; name: string; config: Partial<SessionForm> };
 
-export type UartLine = { seq: number; wall: number; sample_idx: number | null; text: string };
+export type LogLine = { source: string; seq: number; wall: number; sample_idx: number | null; text: string };
 
 export type BufferWindow = {
   generation: number;
@@ -254,7 +260,8 @@ export type ResetGroup = {
 export type SessionDetail = SessionSummary & {
   events: Record<string, number>;
   raw: Record<string, { files: number; bytes: number; seconds: number }>;
-  uart_lines: number;
+  /** The serial logs stored with it, the main log first. */
+  log_sources: { id: string; label: string; lines: number; main: boolean }[];
   resets: { count: number; groups: ResetGroup[] };
 };
 
@@ -297,7 +304,7 @@ export type SessionEvent = {
   data: Record<string, unknown>;
 };
 
-export type SessionUartLine = { t: number; sample_idx: number | null; wall: string; text: string };
+export type SessionLogLine = { t: number; sample_idx: number | null; wall: string; text: string; source: string };
 
 export type Rule = { name: string; color: string; match: 'contains' | 'regex'; pattern: string; snap: boolean };
 /** A cycle type: begins at a phase, optionally ends at one (before it or including it), must have / may not have
@@ -507,11 +514,11 @@ export const api = {
   setDut: (on: boolean) => req<Ppk2Status>('POST', '/api/device/ppk2/dut', { on }),
   setStream: (on: boolean) => req<Ppk2Status>('POST', '/api/device/ppk2/stream', { on }),
   chemistries: () => req<Chemistry[]>('GET', '/api/device/battery/chemistries'),
-  setBaud: (baud: number) => req<UartStatus>('PUT', '/api/device/uart/config', { baud }),
+  setBaud: (source: string, baud: number) => req<SerialPortStatus>('PUT', `/api/device/sources/${source}/config`, { baud }),
   window: (start: number, end: number, points: number) =>
     req<BufferWindow>('GET', `/api/device/buffer/window?start=${start}&end=${end}&points=${points}`),
-  uartLines: (afterSeq: number, limit: number) =>
-    req<UartLine[]>('GET', `/api/device/uart/lines?after_seq=${afterSeq}&limit=${limit}`),
+  sourceLines: (source: string, afterSeq: number, limit = 1000) =>
+    req<LogLine[]>('GET', `/api/device/sources/${source}/lines?after_seq=${afterSeq}&limit=${limit}`),
   rangeStats: (start: number, end: number) => req<RangeStats>('GET', `/api/device/buffer/stats?start=${start}&end=${end}`),
   saveBuffer: (name: string, start_idx: number, end_idx: number, notes = '') =>
     req<{ saved: number; duration_s: number }>('POST', '/api/device/sessions/save-buffer', { name, start_idx, end_idx, notes }),
@@ -531,8 +538,9 @@ export const api = {
   sessionStats: (id: number, start?: number, end?: number) =>
     req<SessionStats>('GET', `/api/sessions/${id}/stats${start == null ? '' : `?start_s=${start}&end_s=${end}`}`),
   events: (id: number, kind?: string) => req<SessionEvent[]>('GET', `/api/sessions/${id}/events?limit=20000${kind ? `&kind=${kind}` : ''}`),
-  sessionUart: (id: number, start: number, end: number, limit = 2000, q = '') =>
-    req<SessionUartLine[]>('GET', `/api/sessions/${id}/uart?start_s=${start}&end_s=${end}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
+  /** One serial log of a session; source: its id (default: the main log). */
+  sessionLines: (id: number, start: number, end: number, limit = 2000, q = '', source?: string) =>
+    req<SessionLogLine[]>('GET', `/api/sessions/${id}/lines?start_s=${start}&end_s=${end}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}${source ? `&source=${encodeURIComponent(source)}` : ''}`),
 
   phases: (id: number, profileId?: number) => req<PhasesResult>('GET', `/api/sessions/${id}/phases${profileId ? `?profile_id=${profileId}` : ''}`),
   battery: (id: number, w: BatteryWhatIf = {}, signal?: AbortSignal) => {
@@ -604,8 +612,7 @@ export const api = {
 
   usb: () => req<UsbStatus>('GET', '/api/device/usb'),
   usbOpen: (on: boolean) => req<UsbStatus>('POST', '/api/device/usb/open', { on }),
-  usbLines: (afterSeq: number, limit = 1000) => req<UartLine[]>('GET', `/api/device/usb/lines?after_seq=${afterSeq}&limit=${limit}`),
-  usbSend: (text: string) => req<{ sent_bytes: number }>('POST', '/api/device/usb/send', { text, eol: '\n' }),
+  usbSend: (text: string) => req<{ sent_bytes: number }>('POST', '/api/device/sources/usb/send', { text, eol: '\n' }),
   usbKey: (key: string) => req<{ sent_bytes: number }>('POST', '/api/device/usb/key', { key }),
   flashJob: (id: number, after = 0) => req<FlashJob>('GET', `/api/flash/${id}?after=${after}`),
   flashJobs: () => req<FlashJob[]>('GET', '/api/flash/jobs'),

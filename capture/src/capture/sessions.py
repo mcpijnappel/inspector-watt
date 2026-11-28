@@ -24,6 +24,7 @@ from . import battery
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .recorder import BIN, SessionConfig, SessionRecorder, merge_batches, new_batch
 from .service import CaptureService, DeviceError
+from .sources import SourceError
 from .store import Store, StoreUnavailable
 
 log = logging.getLogger(__name__)
@@ -166,8 +167,12 @@ class SessionManager:
                 cfg.dut_power = True
             if cfg.voltage_mv and cfg.voltage_mv > self.svc.ppk2.max_mv:
                 raise SessionError(f"{cfg.voltage_mv} mV is above the limit ({self.svc.ppk2.max_mv} mV)")
-            if cfg.uart_baud:
-                self.svc.uart.set_baud(cfg.uart_baud)
+            if cfg.uart_baud and "uart" in self.svc.sources:
+                try:
+                    self.svc.sources["uart"].set_baud(cfg.uart_baud)
+                except SourceError as e:
+                    raise SessionError(str(e)) from e
+            cfg.main_log = self.svc.main_log
             try:
                 self._wait_for_stream()
             except DeviceError as e:
@@ -197,13 +202,14 @@ class SessionManager:
             end = start + (end - start) // BIN * BIN
             if end - start < BIN:
                 raise SessionError("range is too short or no longer in the live buffer")
-            cfg = SessionConfig(kind="detail")
+            cfg = SessionConfig(kind="detail", main_log=self.svc.main_log)
             started_at = self._wall_of(start)
             sid = self.store.create_session(name, "detail", started_at, {**cfg.to_dict(), "saved_from_buffer": True},
                                             notes)
-            rec = SessionRecorder(sid, started_at, start, start, cfg, ring, self.svc.uart.log,
-                                  self.svc.uart.log.seq_before(start), self.data_dir, self.min_free_bytes, 0.0,
-                                  self.mantissa_bits)
+            sources = self.svc.sources
+            rec = SessionRecorder(sid, started_at, start, start, cfg, ring, sources,
+                                  {k: src.log.seq_before(start) for k, src in list(sources.items())}, self.data_dir,
+                                  self.min_free_bytes, 0.0, self.mantissa_bits)
             rec.stop_at = end
             batch = new_batch()
             while rec.cursor < end:
@@ -300,9 +306,8 @@ class SessionManager:
 
     def _recorder(self, sid: int, started_at: datetime, s0: int, first_idx: int, cfg: SessionConfig,
                   charge_c: float = 0.0) -> SessionRecorder:
-        return SessionRecorder(sid, started_at, s0, first_idx, cfg, self.svc.ring, self.svc.uart.log,
-                               self.svc.uart.log.last_seq, self.data_dir, self.min_free_bytes, charge_c,
-                               self.mantissa_bits)
+        return SessionRecorder(sid, started_at, s0, first_idx, cfg, self.svc.ring, self.svc.sources, None,
+                               self.data_dir, self.min_free_bytes, charge_c, self.mantissa_bits)
 
     def _wanted_mv(self, rec: SessionRecorder) -> int | None:
         """The voltage the session wants now: fixed, or where the emulated battery is."""
@@ -425,7 +430,7 @@ class SessionManager:
             self._stop_evt.wait(TICK_S)
 
     def _load_device(self) -> None:
-        """At startup: the device on the bench (voltage limit, UART speed), and saved settings (idle power-off, spike
+        """At startup: the device on the bench (voltage limit), and saved settings (idle power-off, spike
         filter); the api sets them and keeps them in the database."""
         try:
             d = self.store.active_device()
@@ -439,7 +444,7 @@ class SessionManager:
         self._device_loaded = True
         if d and self.svc.ppk2.device is None:  # the api may have pushed it already
             self.svc.set_device(dict(d))
-            log.info("device '%s' (limit %d mV, UART %s baud)", d["name"], d["max_mv"], d.get("uart_baud"))
+            log.info("device '%s' (limit %d mV)", d["name"], d["max_mv"])
 
     def _try_recover(self) -> bool:
         """At startup: continue a session that was running when the service stopped."""
@@ -485,7 +490,7 @@ class SessionManager:
         if a is None:
             return True
         p = self._pending
-        if not (p["rollups"] or p["uart"] or p["events"] or p["segments"] or p["progress"]):
+        if not (p["rollups"] or p["lines"] or p["events"] or p["segments"] or p["progress"]):
             return True
         try:
             self.store.write_batch(a.id, p)

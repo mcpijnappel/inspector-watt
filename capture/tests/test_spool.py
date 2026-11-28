@@ -97,24 +97,22 @@ class RecordingStore(FakeStore):
 
 def test_save_range_from_live_buffer(tmp_path):
     import numpy as np
-    from capture.uart import LineLog
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=10))
     store = RecordingStore()
     mgr = SessionManager(svc, store, tmp_path, 0)
     svc.clock.observe(1000.0, 0)  # pretend the stream started
     svc.ring.append(np.full(500_000, 2e-3, np.float32), np.zeros(500_000, np.uint8))  # 5 s
-    svc.uart.log = LineLog()
     for idx, text in [(50_000, "before"), (150_000, "inside 1"), (250_000, "inside 2"), (450_000, "after")]:
-        svc.uart.log.add(0, 0, idx, text)
+        svc.sources["uart"].log.add(0, 0, idx, text)
     out = mgr.save_range("kept", 100_000, 400_000)
     assert out["saved"] == 42 and abs(out["duration_s"] - 3.0) < 1e-9
     assert store.finished == [(42, "stopped")]
     sid, batch = store.written[0]
     assert len(batch["rollups"]) == 300
-    assert [u[4] for u in batch["uart"]] == ["inside 1", "inside 2"]
-    assert batch["uart"][0][2] == 50_000  # session sample index
+    assert [u[5] for u in batch["lines"]] == ["inside 1", "inside 2"]
+    assert batch["lines"][0][1] == "uart" and batch["lines"][0][3] == 50_000  # source, session sample index
     assert sum(s["n_samples"] for s in batch["segments"]) == 300_000
-    assert store.created[0][2]["saved_from_buffer"] is True
+    assert store.created[0][2]["saved_from_buffer"] is True and store.created[0][2]["main_log"] == "uart"
 
 
 def test_wake_feed_for_modules(tmp_path):

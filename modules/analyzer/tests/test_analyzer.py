@@ -161,6 +161,15 @@ def test_settings_restart_the_stream_and_check_wiring():
     assert c.post("/decode", json={"seconds": 1}).status_code == 409
 
 
+def test_it_provides_its_buses():
+    """The tracker learns from the manifest which event kinds are bus messages (no list of its own)."""
+    c, _a = module(sigrok.parse_scan(FX2), b"")
+    provides = c.get("/module").json()["provides"]
+    assert [(p["kind"], p["id"]) for p in provides] == [("bus", "i2c"), ("bus", "spi")]
+    kinds = {e["kind"] for e in c.get("/module").json()["events"]}
+    assert {p["id"] for p in provides} <= kinds  # each bus is an event kind it makes
+
+
 def test_a_broken_stream_scans_again():
     # The analyzer re-enumerated on USB (new address): sigrok keeps failing on the old one until we scan again
     devices = [{"driver": "fx2lafw", "conn": "3.30", "description": "FX2", "channels": []}]

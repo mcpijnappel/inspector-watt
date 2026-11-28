@@ -1,0 +1,189 @@
+"""Serial logs from any source: what each stream is for (streams.py), and a session's logs (session_lines)."""
+
+import asyncio
+import re
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from api import main
+from api import resets as reset_finder
+from api.phases import find_cycles
+from api.streams import StreamsError, check_streams, resolve_streams
+
+T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+
+
+def test_resolve_streams_defaults_setting_and_board():
+    assert resolve_streams(None, None) == {"uart": {"use": "main"}, "usb": {"use": "off"}}
+    # the board's UART speed comes along for the UART
+    assert resolve_streams({}, {"uart_baud": 921600})["uart"] == {"use": "main", "baud": 921600}
+    # the setting picks another main log: the default one stays stored, as an extra log
+    got = resolve_streams({"usb": {"use": "main"}}, {"uart_baud": 115200})
+    assert got == {"uart": {"use": "extra", "baud": 115200}, "usb": {"use": "main"}}
+    assert resolve_streams({"usb": {"use": "main"}, "uart": {"use": "off"}}, None)["uart"] == {"use": "off"}
+    # a module's source, by its id
+    assert resolve_streams({"analyzer:uart0": {"use": "extra"}}, None)["analyzer:uart0"] == {"use": "extra"}
+
+
+def test_check_streams():
+    assert check_streams({"uart": {"use": "off", "junk": 1}}) == {"uart": {"use": "off"}}
+    for bad in ({"uart": {"use": "loud"}}, {"uart": "main"}, {"uart": {"use": "main"}, "usb": {"use": "main"}}):
+        with pytest.raises(StreamsError):
+            check_streams(bad)
+
+
+def test_put_streams(monkeypatch):
+    saved, pushed = {}, []
+
+    async def recording():
+        return False
+
+    async def get_setting_value(key):
+        return saved.get(key)
+
+    async def save_setting(key, value):
+        saved[key] = value
+        return value
+
+    async def active_device():
+        return {"id": 1, "uart_baud": 230400}
+
+    class Capture:
+        async def put(self, path, json):
+            pushed.append((path, json))
+            return type("R", (), {"status_code": 200, "json": lambda self: []})()
+
+    async def capture_get(path, **params):
+        return []
+
+    for name, fn in [("recording", recording), ("get_setting_value", get_setting_value), ("save_setting", save_setting),
+                     ("active_device", active_device), ("capture_get", capture_get)]:
+        monkeypatch.setattr(main, name, fn)
+    monkeypatch.setattr(main, "capture", Capture())
+    c = TestClient(main.app)
+    r = c.put("/api/streams", json={"streams": {"usb": {"use": "main"}}})
+    assert r.status_code == 200 and saved["streams"] == {"usb": {"use": "main"}}
+    assert pushed[-1] == ("/streams", {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}})
+    assert r.json()["resolved"]["usb"] == {"use": "main"}
+    assert c.put("/api/streams", json={"streams": {"uart": {"use": "main"}, "usb": {"use": "main"}}}).status_code == 422
+    assert c.put("/api/streams", json={"streams": {"Bad Id": {"use": "off"}}}).status_code == 422
+    assert c.put("/api/settings/streams", json={"value": {}}).status_code == 409  # only through /api/streams
+    assert c.put("/api/device/streams", json={}).status_code == 409  # not around the api to capture
+    assert c.post("/api/device/modules/lines", json={}).status_code == 403  # modules only, through /api/modules
+
+    async def busy():
+        return True
+
+    monkeypatch.setattr(main, "recording", busy)
+    assert c.put("/api/streams", json={"streams": {}}).status_code == 409
+
+
+class FakeLines:
+    """log_lines in memory, answering the queries session_lines makes."""
+
+    def __init__(self, rows):
+        self.rows = rows  # (source, t, text)
+        self.queries = []
+
+    async def q_all(self, sql, params=None):
+        self.queries.append(sql)
+        assert "uart_lines" not in sql
+        if "log_lines" not in sql:
+            return []  # events: no power-ons or flashes here
+        if "GROUP BY source" in sql:
+            n = {}
+            for src, _t, _x in self.rows:
+                n[src] = n.get(src, 0) + 1
+            return [{"source": k, "n": v} for k, v in n.items()]
+        p = params
+        a = None if p["a"] is None else (p["a"] - T0).total_seconds()
+        b = None if p["b"] is None else (p["b"] - T0).total_seconds()
+        upto = re.search(r"ts (<=?) %\(b\)s", sql).group(1)
+        out = [{"t": t, "sample_idx": round(t * 1e5), "wall": T0 + timedelta(seconds=t), "text": x, "source": src}
+               for src, t, x in sorted(self.rows, key=lambda r: r[1])
+               if src == p["src"] and (a is None or t >= a)
+               and (b is None or (t <= b if upto == "<=" else t < b))
+               and (p["q"] is None or p["q"].lower() in x.lower())]
+        return out[: p["limit"]] if p["limit"] is not None else out
+
+    async def q_one(self, sql, params=None):
+        return {"n": sum(1 for src, _t, _x in self.rows if src == params[1])}
+
+
+LOG = [
+    ("uart", 1.0, "boot"), ("uart", 5.0, "Guru Meditation Error: Core 0 panic'ed"),
+    ("uart", 6.0, "rst:0xc (SW_CPU_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)"),
+    ("uart", 20.0, "rst:0x5 (DSLEEP),boot:0x8"),  # a deep-sleep wake: not a reset
+    ("usb", 5.5, "rst:0x1 (POWERON),boot:0x8"),  # in another log: not the main one
+    ("usb", 7.0, "usb line"),
+]
+
+
+def session(main_log="uart"):
+    return {"id": 3, "started_at": T0, "duration_s": 30.0, "config": {"main_log": main_log}}
+
+
+def test_session_lines_reads_one_source(monkeypatch):
+    db = FakeLines(LOG)
+    monkeypatch.setattr(main, "q_all", db.q_all)
+    lines = asyncio.run(main.session_lines(session()))
+    assert [x["text"] for x in lines][:1] == ["boot"] and {x["source"] for x in lines} == {"uart"}
+    assert [x["text"] for x in asyncio.run(main.session_lines(session(), "usb"))] == [LOG[4][2], "usb line"]
+    assert asyncio.run(main.session_lines(session("usb")))[-1]["text"] == "usb line"  # the main log by default
+    assert asyncio.run(main.session_lines(session(None))) == []  # no main log: nothing
+    # the end is exclusive, through_s inclusive
+    assert [x["t"] for x in asyncio.run(main.session_lines(session(), start_s=1.0, end_s=6.0))] == [1.0, 5.0]
+    assert [x["t"] for x in asyncio.run(main.session_lines(session(), start_s=5.0, through_s=6.0))] == [5.0, 6.0]
+
+
+def test_resets_and_phases_read_the_main_log_unchanged(monkeypatch):
+    """Resets and phase rules get the main log's (t, text) as before: same results as the algorithms on it."""
+    db = FakeLines(LOG)
+    monkeypatch.setattr(main, "q_all", db.q_all)
+    monkeypatch.setattr(main, "q_one", db.q_one)
+    main._reset_cache.clear()
+    uart = [(t, x) for src, t, x in LOG if src == "uart"]
+    got = asyncio.run(main.session_resets(session()))
+    # what the reset finder makes of the lines up to 10 s before each non-sleep reset, power-ons and flashes aside
+    window = [(t, x) for t, x in uart if 6.0 - reset_finder.LOOK_BACK_S <= t <= 6.0]
+    assert got == reset_finder.find_resets(window, [], [])
+    assert len(got) == 1 and got[0]["t"] == 6.0  # the USB log's POWERON doesn't count
+    rules = [{"name": "Boot", "match": "contains", "pattern": "boot"}]
+    assert asyncio.run(main.main_lines(session())) == uart
+    a, b = find_cycles(asyncio.run(main.main_lines(session())), rules, 30.0), find_cycles(uart, rules, 30.0)
+    assert [c.t for c in a] == [c.t for c in b] and len(a) > 1
+
+
+def test_session_detail_lists_its_logs(monkeypatch):
+    db = FakeLines(LOG)
+
+    async def get_session(sid):
+        return {**session(), "n_samples": 0}
+
+    async def q_all(sql, params=None):
+        if "log_lines" in sql:
+            return await db.q_all(sql, params)
+        return []
+
+    async def q_one(sql, params=None):
+        if "log_lines" in sql:
+            return await db.q_one(sql, params)
+        return {"modules": None}
+
+    async def provides(kind=None):
+        return []
+
+    monkeypatch.setattr(main, "get_session", get_session)
+    monkeypatch.setattr(main, "q_all", q_all)
+    monkeypatch.setattr(main, "q_one", q_one)
+    monkeypatch.setattr(main.module_api, "provides", provides)
+    main._reset_cache.clear()
+    s = TestClient(main.app).get("/api/sessions/3").json()
+    assert s["log_sources"] == [{"id": "uart", "label": "UART", "lines": 4, "main": True},
+                                {"id": "usb", "label": "USB", "lines": 2, "main": False}]
+    assert "uart_lines" not in s and s["resets"]["count"] == 1
+    r = TestClient(main.app).get("/api/sessions/3/lines", params={"source": "usb", "q": "usb"}).json()
+    assert [x["text"] for x in r] == ["usb line"] and r[0]["source"] == "usb"
+    assert TestClient(main.app).get("/api/sessions/3/uart").status_code == 404  # gone: no old routes

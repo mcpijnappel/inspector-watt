@@ -69,15 +69,19 @@ def test_endpoint_reads_the_sessions_board(monkeypatch):
                     {"start_idx": 60_000, "end_idx": 70_000, "data": {"messages": 0, "missed": "unplugged"}}]
         if "chip_types" in sql:
             return [{"n": k, "name": v["name"], "body": v} for k, v in LIB.items()]
-        assert "module IS NULL" not in sql and params["kinds"] == ["i2c", "spi"]
+        assert "module IS NULL" not in sql and params["kinds"] == ["i2c", "spi"] and params["mods"] == ["analyzer"]
         return [r for r in rows if params["a"] <= r["start_idx"] < params["b"]][: params["n"]]
 
     async def q_one(sql, params=None):
         return {"bus_chips": CHIPS}
 
+    async def bus_sources():  # from the modules' provides (the analyzer: buses i2c, spi)
+        return ["analyzer"], ["i2c", "spi"]
+
     monkeypatch.setattr(main, "get_session", get_session)
     monkeypatch.setattr(main, "q_all", q_all)
     monkeypatch.setattr(main, "q_one", q_one)
+    monkeypatch.setattr(main, "bus_sources", bus_sources)
     c = TestClient(main.app)
     raw = c.get("/api/sessions/3/bus", params={"start_s": 0, "end_s": 1}).json()
     assert [m["seq"] for m in raw["messages"]] == [1, 2] and raw["windows"][1]["missed"] == "unplugged"

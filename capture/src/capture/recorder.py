@@ -4,7 +4,8 @@ Every tick it takes the new samples from the ring buffer and produces:
 - 10 ms summaries (min/max/sum/count/logic) for the database,
 - wake events (mean current above a threshold, ended after `hold_s` below it),
 - raw Parquet segments: always for detail sessions; around each wake (+ optional rolling buffer) for soak,
-- UART lines mapped onto the session timeline.
+- the lines of every serial source whose use is main or extra, mapped onto the session timeline and tagged with the
+  source.
 
 The recorder works in stream indices (ring buffer positions); session index = stream index - s0.
 It never talks to the database itself: tick() returns a batch, the session manager writes it.
@@ -25,7 +26,7 @@ import numpy as np
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .rawstore import write_segment
 from .ringbuffer import RingBuffer
-from .uart import LineLog
+from .sources import STORED_USES, Source
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +46,8 @@ class SessionConfig:
     post_s: float = 0.5  # raw data kept after a wake (soak)
     raw_buffer_hours: float = 0.0  # soak: also keep continuous raw for the last N hours
     auto_restore: bool = True  # after a PPK2 dropout: restore voltage + board power
-    uart_baud: int | None = None
+    uart_baud: int | None = None  # the UART adapter's speed for this recording (None: the board's)
+    main_log: str | None = None  # id of the source that was the main log when it started (set by the session manager)
     max_duration_s: float | None = None  # stop the session by itself after this long
     battery: dict | None = None  # battery emulation (battery.BatteryConfig as a dict); None = fixed voltage
 
@@ -58,13 +60,13 @@ class SessionConfig:
 
 
 def new_batch() -> dict:
-    return {"rollups": [], "uart": [], "events": [], "segments": [], "progress": None}
+    return {"rollups": [], "lines": [], "events": [], "segments": [], "progress": None}
 
 
 def merge_batches(a: dict, b: dict) -> dict:
     return {
         "rollups": a["rollups"] + b["rollups"],
-        "uart": a["uart"] + b["uart"],
+        "lines": a["lines"] + b["lines"],
         "events": a["events"] + b["events"],
         "segments": a["segments"] + b["segments"],
         "progress": b["progress"] if b["progress"] is not None else a["progress"],
@@ -133,8 +135,10 @@ class RecorderState:
 
 class SessionRecorder:
     def __init__(self, session_id: int, started_at: datetime, s0: int, first_idx: int, cfg: SessionConfig,
-                 ring: RingBuffer, uart_log: LineLog, uart_seq: int, data_dir: Path,
+                 ring: RingBuffer, sources: dict[str, Source], cursors: dict[str, int] | None, data_dir: Path,
                  min_free_bytes: int = 10 * 2**30, charge_c: float = 0.0, mantissa_bits: int = 23):
+        """sources: the capture service's serial sources (the live dict: one can appear while recording). cursors:
+        per source, the last line already taken (default: none of the lines so far)."""
         assert (first_idx - s0) % BIN == 0, "bins must be aligned to the session start"
         self.session_id = session_id
         self.started_at = started_at
@@ -142,8 +146,8 @@ class SessionRecorder:
         self.cursor = first_idx
         self.cfg = cfg
         self.ring = ring
-        self.uart_log = uart_log
-        self.uart_seq = uart_seq
+        self.sources = sources
+        self.cursors = {sid: (cursors or {}).get(sid, src.log.last_seq) for sid, src in list(sources.items())}
         self.data_dir = data_dir
         self.min_free_bytes = min_free_bytes
         self.mantissa_bits = mantissa_bits
@@ -233,7 +237,7 @@ class SessionRecorder:
                 self._event_raw.close(self.cursor)
 
         self._write_raw(batch, final)
-        self._collect_uart(batch)
+        self._collect_lines(batch)
         with self._notes_lock:
             notes, self._notes = self._notes, []
         for n in notes:
@@ -329,17 +333,24 @@ class SessionRecorder:
                 self.state.segments += 1
                 self.state.raw_bytes += size
 
-    def _collect_uart(self, batch: dict) -> None:
-        lines = self.uart_log.after(self.uart_seq, 5000)
-        if self.stop_at is not None:  # fixed range: only the lines that belong to it
-            lines = [ln for ln in lines if ln.sample_idx is not None and self.s0 <= ln.sample_idx < self.stop_at]
-        for ln in lines:
-            wall = datetime.fromtimestamp(ln.wall, timezone.utc)
-            if ln.sample_idx is not None:
-                si = ln.sample_idx - self.s0
-                ts = self.ts(ln.sample_idx)
-            else:
-                si, ts = None, wall
-            batch["uart"].append((self.session_id, ts, si, wall, ln.text))
-        if lines:
-            self.uart_seq = lines[-1].seq
+    def _collect_lines(self, batch: dict) -> None:
+        for sid, src in list(self.sources.items()):
+            if sid not in self.cursors:
+                self.cursors[sid] = -1  # appeared while recording: all its lines are new
+            if src.use not in STORED_USES:
+                self.cursors[sid] = src.log.last_seq  # live only: skip what came meanwhile
+                continue
+            lines = src.log.after(self.cursors[sid], 5000)
+            if not lines:
+                continue
+            self.cursors[sid] = lines[-1].seq
+            if self.stop_at is not None:  # fixed range: only the lines that belong to it
+                lines = [ln for ln in lines if ln.sample_idx is not None and self.s0 <= ln.sample_idx < self.stop_at]
+            for ln in lines:
+                wall = datetime.fromtimestamp(ln.wall, timezone.utc)
+                if ln.sample_idx is not None:
+                    si = ln.sample_idx - self.s0
+                    ts = self.ts(ln.sample_idx)
+                else:
+                    si, ts = None, wall
+                batch["lines"].append((self.session_id, sid, ts, si, wall, ln.text))
