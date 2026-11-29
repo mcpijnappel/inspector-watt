@@ -118,7 +118,7 @@ python pst_flash.py build/blink.uf2`);
   // esp32c6 -> ESP32-C6, rp2040 -> RP2040
   const chipName = (c: string) => c.toUpperCase().replace(/^(ESP32)(\w+)$/, '$1-$2');
 
-  // Same words as the USB chip in the top bar.
+  // Same words as the board USB in the bench chip (lib/instruments.ts).
   const usbState = $derived(!u ? 'no port configured' : u.held ? 'flashing' : u.wanted ? (u.present ? 'console open' : 'console open · asleep') : u.present ? 'closed' : 'asleep');
   const policy = $derived(whenAsleep === 'wait' ? `wait ${wakeWait} s, then power-cycle` : whenAsleep === 'always' ? 'wait for its next wake' : 'power-cycle right away');
 

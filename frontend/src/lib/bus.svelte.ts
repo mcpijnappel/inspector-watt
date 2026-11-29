@@ -58,6 +58,8 @@ class Bus {
   analyzer = $state<ModuleInfo | null>(null);
   /** The module list was asked for at least once (until then analyzer null says nothing). */
   modulesKnown = $state(false);
+  /** Every known module, installed or not (the bench chip's instruments). */
+  modules = $state.raw<ModuleInfo[]>([]);
   events = $state.raw<BusEvent[]>([]);
   busy = $state(false);
   error = $state('');
@@ -79,19 +81,21 @@ class Bus {
   private watchers = 0;
   private stopWatch: (() => void) | undefined;
 
-  /** Look for the module now and then while a page needs it (the Live page for the Bus panel, Settings for the sensor
-   * library); more often while it has no analyzer to read, so plugging one in shows within seconds. */
+  /** Look for the module now and then while a page needs it (the top bar's bench chip, the Live page for the Bus
+   * panel, Settings for the sensor library); more often while one isn't fine, so plugging it in shows within seconds. */
   watch() {
     if (this.watchers++ === 0) {
       let stop = false;
       const load = async () => {
         try {
           const mods = await api.modules();
+          this.modules = mods;
           this.analyzer = mods.find((m) => m.name === 'analyzer' && m.installed) ?? null;
         } catch { /* the api's own banner shows errors */ }
         this.modulesKnown = true;
         if (stop) return;
-        const waiting = this.analyzer != null && this.analyzer.values?.enabled !== false && !this.analyzer.module?.health?.ok;
+        // installed and on but not fine, or there but not answering
+        const waiting = this.modules.some((m) => (m.installed ? m.values?.enabled !== false && !m.module?.health?.ok : !!m.error && m.error !== 'not installed'));
         this.modTimer = setTimeout(load, waiting ? WAITING_EVERY_MS : MODULES_EVERY_MS);
       };
       void load();
