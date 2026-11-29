@@ -263,18 +263,18 @@
   .sel { width: auto; min-width: 0; padding-right: 24px; }
   .sel.main { color: var(--ok); font-weight: 600; }
   .logs td { vertical-align: middle; }
-  .logs td b { display: block; font-size: 13px; }
-  .id { display: block; font-size: 11.5px; }
+  .logs td b { display: block; font-size: var(--fs-body); }
+  .id { display: block; font-size: var(--fs-small); }
   .from { color: var(--muted); min-width: 140px; }
   .nowrap { white-space: nowrap; }
-  .fixed { display: inline-block; padding: 4px 10px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); }
+  .fixed { display: inline-block; padding: 4px 10px; border: 1px dashed var(--line); border-radius: var(--r-control); color: var(--muted); }
   .absent b { color: var(--muted); }
-  .now { font-size: 11.5px; padding: 2px 7px; border-radius: 4px; background: var(--panel2); color: var(--muted); white-space: nowrap; }
+  .now { font-size: var(--fs-small); padding: 2px 7px; border-radius: var(--r-tag); background: var(--raised); color: var(--muted); white-space: nowrap; }
   .now.ok { color: var(--ok); background: var(--ok-bg); }
   .now.warn { color: var(--warn); background: var(--warn-bg); }
-  .lvl { font-size: 10.5px; color: var(--faint); background: var(--panel2); border-radius: 4px; padding: 0 5px; margin-left: 4px; font-weight: 600; }
+  .lvl { font-size: var(--fs-caption); color: var(--faint); background: var(--raised); border-radius: var(--r-tag); padding: 0 5px; margin-left: 4px; font-weight: 600; }
   .lvl.own { color: var(--accent); background: var(--sel); }
-  .bench { font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: 4px; padding: 1px 5px; letter-spacing: 0.04em; }
+  .bench { font-size: var(--fs-caption); font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: var(--r-tag); padding: 1px 5px; letter-spacing: 0.04em; }
   .faint { color: var(--faint); }
   .mono { font-family: var(--mono); }
   /* phones: a row per source becomes a small card (name and state, where it comes from, use and speed) */

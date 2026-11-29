@@ -34,10 +34,10 @@
 <style>
   .anchor { position: relative; }
   .chip.warn { border-color: var(--warn); color: var(--warn); }
-  .menu { right: 0; top: calc(100% + 6px); width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+  .menu { right: 0; top: calc(100% + 6px); width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: var(--fs-body); }
   .hd { font-weight: 600; }
   .grant { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .small { font-size: 12px; }
+  .small { font-size: var(--fs-small); }
   p { margin: 0; }
   a { text-decoration: none; }
 </style>

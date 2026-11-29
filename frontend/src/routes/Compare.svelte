@@ -7,6 +7,7 @@
   import CompareChart from '../components/CompareChart.svelte';
   import CompareLog from '../components/CompareLog.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import { otherColor } from '../lib/palette';
   import type { BusEvent } from '../lib/bus.svelte';
   import type { Chips } from '../lib/busfold';
   import { library } from '../lib/chips.svelte';
@@ -21,7 +22,6 @@
   type Side = { sid: number | null; cycle: number | null };
   type Key = 'a' | 'b';
   const STEPS: [number, string][] = [[1e-5, '10 µs'], [1e-3, '1 ms'], [1e-2, '10 ms'], [0.1, '100 ms']];
-  const GREY = '#8b949e';
   const KEYS: Key[] = ['a', 'b'];
 
   // state ----------------------------------------------------------------------------------------------------
@@ -486,7 +486,7 @@
       const a = phaseVals(resA, cycA, name);
       const b = phaseVals(resB, cycB, name);
       const delta = a.charge != null && b.charge != null ? b.charge - a.charge : null;
-      const color = rulesA.find((r) => r.name === name)?.color ?? rulesB.find((r) => r.name === name)?.color ?? GREY;
+      const color = rulesA.find((r) => r.name === name)?.color ?? rulesB.find((r) => r.name === name)?.color ?? otherColor();
       return { name, color, a, b, delta, big: delta != null && Math.abs(delta) >= bigAt, main: false };
     }).filter((r) => !typeKey || r.a.dur != null || r.b.dur != null); // a type: only its own phases
     const total = (totB.charge ?? 0) - (totA.charge ?? 0);
@@ -520,7 +520,7 @@
   // chart decorations ----------------------------------------------------------------------------------------
   function strips(c: CycleRow | null, r: PhasesResult | undefined, off: number): ChartBand[] {
     if (!c || !r) return [];
-    return c.phases.map((p) => ({ a: p[1] - c.t + off, b: p[2] - c.t + off, color: r.profile?.rules[p[0]]?.color ?? GREY }));
+    return c.phases.map((p) => ({ a: p[1] - c.t + off, b: p[2] - c.t + off, color: r.profile?.rules[p[0]]?.color ?? otherColor() }));
   }
   const stripsA = $derived(strips(cycA, resA, 0));
   const stripsB = $derived(strips(cycB, resB, d));
@@ -700,56 +700,56 @@
 <style>
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
-  h1 { margin: 0; font-size: 22px; font-weight: 700; }
+  h1 { margin: 0; font-size: var(--fs-title); }
   .pickers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 2px 6px 2px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+  .pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 2px 6px 2px 12px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); }
   .pick select { max-width: 260px; min-height: 32px; border: 0; background: transparent; color: var(--text); }
-  .cyc { font-size: 13px; white-space: nowrap; }
-  .typesel { min-height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 10px; font: inherit; font-weight: 600; max-width: 240px; }
-  .inn { font-size: 11px; }
-  .times { font-weight: 400; font-size: 12px; }
+  .cyc { font-size: var(--fs-body); white-space: nowrap; }
+  .typesel { min-height: 40px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 10px; font: inherit; font-weight: 600; max-width: 240px; }
+  .inn { font-size: var(--fs-caption); }
+  .times { font-weight: 400; font-size: var(--fs-small); }
   .warn { color: var(--warn); }
   .sw { display: inline-block; width: 14px; height: 3px; flex: 0 0 auto; vertical-align: middle; margin-right: 4px; }
-  .sw.a { background: var(--cmp-a); }
-  .sw.b { background: var(--cmp-b); }
-  .banner { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }
+  .sw.a { background: var(--current); }
+  .sw.b { background: var(--accent); }
+  .banner { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--line); background: var(--panel); }
   .banner.bad { border-color: var(--rec); color: var(--rec); background: var(--rec-bg); }
   .result { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 14px 16px; }
-  .lbl { font-size: 12px; color: var(--muted); }
-  .big { font-size: 20px; font-weight: 600; }
+  .lbl { font-size: var(--fs-small); color: var(--muted); }
+  .big { font-size: var(--fs-number); font-weight: 600; }
   .sentence { flex: 1 1 320px; margin: 0; line-height: 1.5; }
-  .alignsel { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-  .alignsel select, .linein { min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
+  .alignsel { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-body); color: var(--muted); }
+  .alignsel select, .linein { min-height: 34px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
   .linein { width: 220px; }
   .thr, form:has(.linein) { display: inline-flex; align-items: center; gap: 6px; }
   .thr .input-unit { width: 110px; min-height: 34px; }
-  .tune { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 14px 0; padding: 8px 10px; border-radius: 10px; background: var(--panel2); font-size: 13px; }
+  .tune { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 14px 0; padding: 8px 10px; border-radius: var(--r-panel); background: var(--raised); font-size: var(--fs-body); }
   .strong { font-weight: 600; }
-  .offset { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; min-width: 120px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-weight: 600; }
-  .small { font-size: 12px; }
-  .note { margin: 8px 14px 0; font-size: 13px; color: var(--warn); }
+  .offset { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; min-width: 120px; padding: 0 10px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); font-weight: 600; }
+  .small { font-size: var(--fs-small); }
+  .note { margin: 8px 14px 0; font-size: var(--fs-body); color: var(--warn); }
   .chartwrap { padding: 8px 12px 0 4px; transition: opacity 0.15s; }
   .chartwrap.busy { opacity: 0.7; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 6px 16px 12px; font-size: 12px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 6px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
   .lanetog { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .lanetog input { margin: 0; accent-color: var(--accent); }
   .tablewrap { overflow-x: auto; }
   table { width: 100%; min-width: 600px; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 12px 8px; }
+  th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 12px 8px; }
   th:first-child, td:first-child { padding-left: 16px; }
   th:last-child, td:last-child { padding-right: 16px; }
-  td { padding: 9px 8px; border-top: 1px solid var(--line); font-size: 13px; }
+  td { padding: 9px 8px; border-top: 1px solid var(--line); font-size: var(--fs-body); }
   .num { text-align: right; white-space: nowrap; }
   .name { font-family: var(--font); font-weight: 600; }
-  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; }
-  tr.main { background: var(--hl); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); margin-right: 8px; }
+  tr.main { background: var(--sel); }
   tr.picked td { background: var(--sel); }
   .rowpick { border: 0; background: none; padding: 0; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; text-align: left; display: inline-flex; align-items: center; }
   .rowpick:hover { text-decoration: underline; }
   .delta { color: var(--muted); }
   .delta.sig { font-weight: 700; }
-  .delta.less { color: var(--less); }
-  .delta.more { color: var(--more); }
+  .delta.less { color: var(--accent); }
+  .delta.more { color: var(--current); }
   tr.total td { border-top-width: 2px; font-weight: 700; }
   tr.total .delta { color: var(--text); }
   @media (max-width: 720px) {

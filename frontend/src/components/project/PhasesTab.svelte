@@ -70,8 +70,8 @@
   .row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
   .row .field { min-width: 240px; }
   select.input { min-height: 38px; }
-  .phases { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+  .phases { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: var(--fs-body); }
   .ph { display: inline-flex; align-items: center; gap: 6px; }
-  .sw { width: 10px; height: 10px; border-radius: 3px; }
-  .faint { color: var(--faint); font-size: 12px; }
+  .sw { width: 10px; height: 10px; border-radius: var(--r-tag); }
+  .faint { color: var(--faint); font-size: var(--fs-small); }
 </style>

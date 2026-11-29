@@ -3,10 +3,8 @@
 How Inspector Watt looks and why. Read this before you change the frontend or draw a mockup.
 The tokens live in `frontend/src/app.css`. This file says what they mean and how to use them.
 
-> **Status, 2026-11-29.** The brand direction below was agreed with the user. The code does not use it yet.
-> Today `app.css` still has the older GitHub-like palette and 16 font sizes. The switch is planned as its own branch
-> (see [Moving the code over](#moving-the-code-over)). Until then, new code uses the existing token names.
-> Map them with the table at the end.
+> **Status.** The brand below was agreed on 2026-11-29 and is in `app.css` since issue #62. Token names in CSS:
+> colours as listed, type sizes `--fs-*`, corners `--r-*`, fonts `--font`, `--display`, `--mono`.
 
 ## The brand
 
@@ -65,11 +63,13 @@ Pick them in order, and use `--cat-6` (grey) for "other".
 | | 1 | 2 | 3 | 4 | 5 | 6 |
 |---|---|---|---|---|---|---|
 | Dark | `#4fc3d0` | `#8fd17a` | `#e48ac6` | `#d9c04a` | `#9fb4c8` | `#a4a4a9` |
-| Light | `#08808f` | `#3f7d1a` | `#b0398a` | `#7a6a00` | `#56708a` | `#6b6b72` |
+| Light | `#067784` | `#3f7d1a` | `#b0398a` | `#7a6a00` | `#56708a` | `#6b6b72` |
 
 ### Mixed colours
 
-Soft backgrounds are not separate choices. Mix them from the base colour:
+Soft backgrounds are not separate choices: they are the base colour mixed down. In `app.css` they are written out as
+`rgba()` tokens (`--rec-bg`, `--ok-bg`, `--warn-bg`, `--firmware-bg`, `--current-band`, `--sel`, `--grid`, plus
+`--backdrop` behind dialogs and `--shadow`):
 
 | Use | Mix |
 |---|---|
@@ -79,9 +79,14 @@ Soft backgrounds are not separate choices. Mix them from the base colour:
 | Chart grid | `--line` at 70 % |
 | Phase wash on the chart | the category colour at 12 % (dark), 9 % (light) |
 
-In CSS use `color-mix(in srgb, var(--ok) 12%, transparent)`. Charts read tokens from JavaScript
-(`css('--current')`) and give them to a canvas, so the tokens a chart reads must be plain colours. Work out
-the mixed ones in `app.css` as `rgba()` values, or mix them in the chart code.
+Charts read tokens from JavaScript (`css('--current')`) and give them to a canvas, so every token must be a plain
+colour, never `color-mix()` or `var()`. In component CSS a one-off soft background may use
+`color-mix(in srgb, var(--cat-1) 12%, transparent)`.
+
+**Category colours in code:** `lib/palette.ts`. `catColor(i)` gives the current theme's colour (for canvases; it follows
+theme changes), and `otherColor()` gives the grey. A colour that is *saved* (a phase rule's colour) can't follow the
+theme, so new rules get one of `SAVED_COLORS`, the light theme's category colours, which read on both themes.
+Colours saved before stay as they are.
 
 ### Rules
 
@@ -199,32 +204,8 @@ Shared classes live in `app.css`. Use them before you write a new style.
 - Numbers always come with their unit and a space: `1.84 mA`, `3.70 V`, `41 d`.
 - No private firmware or product names in the UI, the docs or screenshots. The repo is public.
 
-## Moving the code over
+## Token names before #62
 
-This is planned as its own branch, after the navigation branch is merged. It is not started yet.
-
-1. **Tokens in `app.css`:** put in the new values. Rename `--panel2` → `--raised`, `--trace` → `--current`, `--flash` → `--firmware`.
-   Merge `--cmp-a`/`--more` into `--current`, merge `--cmp-b`/`--less` into `--accent`, and drop `--hl` (use `--sel`).
-   Add `--cat-1…6`, the `--fs-*` scale and the radius tokens. Keep the mixed colours (`--trace-fill`, `--sel`, `--*-bg`, `--grid`) as plain `rgba()` so the charts can read them.
-2. **One category list:** replace `CHIP_COLORS` (`lib/lanes.ts`), `PALETTE` (`RulesEditor.svelte`) and `COLORS`
-   (`CycleTypesEditor.svelte`) with the category tokens. Saved colours in the database stay as they are; only new picks use the new list.
-   Move the soak badge off its raw purple.
-3. **Fonts:** ship Inter, Space Grotesk and JetBrains Mono as variable font files (the `@fontsource-variable/*` packages) and load them in `main.ts`.
-4. **Font sizes:** replace the 16 sizes with the 6 scale tokens, and the 13 radii with the 5 above.
-5. **Logo and favicon:** the mark stays. Use the new colours in `docs/img/logo.svg`, the favicon in `index.html` and the
-   top bar, and set the wordmark in Space Grotesk.
-6. **Touch targets:** add the `pointer: coarse` rule for 44 px.
-7. **Check:** both themes on Live, Session, Compare, Projects and Settings, at desktop and phone width, and update the README screenshots.
-
-### Old names to new names
-
-| Today | New |
-|---|---|
-| `--panel2` | `--raised` |
-| `--trace` | `--current` |
-| `--trace-fill` | current band mix (keep the name) |
-| `--flash`, `--flash-bg` | `--firmware`, `--firmware-bg` |
-| `--cmp-a`, `--more` | `--current` |
-| `--cmp-b`, `--less` | `--accent` |
-| `--hl` | `--sel` |
-| `--grid`, `--sel`, `--ok-bg`, `--warn-bg`, `--rec-bg` | mixed colours (keep the names) |
+For older branches and notes: `--panel2` is now `--raised`, `--trace` → `--current`, `--trace-fill` → `--current-band`,
+`--flash`/`--flash-bg` → `--firmware`/`--firmware-bg`. `--cmp-a` and `--more` became `--current`, `--cmp-b` and
+`--less` became `--accent`, and `--hl` became `--sel`.

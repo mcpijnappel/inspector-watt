@@ -259,14 +259,14 @@
   .sep { width: 1px; align-self: stretch; background: var(--line); }
   .anchor { position: relative; }
   .power { gap: 8px; font-weight: 600; min-width: 150px; justify-content: center; }
-  .power.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .power.on { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
   .volts { display: flex; align-items: center; gap: 6px; }
   .volts .input-unit { width: 92px; min-height: 36px; }
   .input-unit.bad { border-color: var(--rec); }
-  .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: 13px; white-space: nowrap; }
-  .note { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; }
-  .note.warn { padding: 8px 10px; border-radius: 8px; background: var(--rec-bg); }
-  .note:not(.warn):not(.faint):not(.error) { padding: 6px 10px; border-radius: 8px; background: var(--panel2); }
+  .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: var(--r-pill); background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: var(--fs-body); white-space: nowrap; }
+  .note { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-body); }
+  .note.warn { padding: 8px 10px; border-radius: var(--r-control); background: var(--rec-bg); }
+  .note:not(.warn):not(.faint):not(.error) { padding: 6px 10px; border-radius: var(--r-control); background: var(--raised); }
   .spacer { flex: 1 1 auto; }
   @media (max-width: 720px) {
     .sep { display: none; }

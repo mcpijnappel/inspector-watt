@@ -440,22 +440,22 @@ python pst_flash.py build/blink.uf2`);
   .top { padding-bottom: 12px; }
   .state { font-weight: 500; }
   .pick { display: flex; flex-direction: column; gap: 6px; max-width: 460px; }
-  .pick select { min-height: 38px; font-size: 14px; font-weight: 600; }
+  .pick select { min-height: 38px; font-size: var(--fs-body); font-weight: 600; }
   .envhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
   .all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .tabs { display: flex; flex-wrap: wrap; gap: 4px 18px; border-bottom: 1px solid var(--line); margin-top: -2px; }
-  .tabs button { padding: 6px 0 7px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .tabs button { padding: 6px 0 7px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font-size: var(--fs-body); cursor: pointer; }
   .tabs button:hover { color: var(--text); }
   .tabs button[aria-pressed='true'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
   .seg { flex-wrap: wrap; }
   .plain { font-family: var(--font); }
   .benchline { margin: -4px 0 0; }
-  .seg.tiny button { padding: 3px 9px; font-size: 12px; }
-  .addr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg); }
-  .addr .input { min-height: 30px; width: 240px; max-width: 100%; font-family: var(--mono); font-size: 12px; }
+  .seg.tiny button { padding: 3px 9px; font-size: var(--fs-small); }
+  .addr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--r-control); background: var(--warn-bg); }
+  .addr .input { min-height: 30px; width: 240px; max-width: 100%; font-family: var(--mono); font-size: var(--fs-small); }
   .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; counter-reset: step; }
   .steps > li { position: relative; padding-left: 34px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .steps > li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: -2px; width: 22px; height: 22px; border-radius: 50%; background: var(--panel2); color: var(--muted); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+  .steps > li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: -2px; width: 22px; height: 22px; border-radius: 50%; background: var(--raised); color: var(--muted); display: grid; place-items: center; font-size: var(--fs-small); font-weight: 600; }
   .dl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .warnline { color: var(--warn); }
   .small .mono { white-space: nowrap; }
@@ -463,10 +463,10 @@ python pst_flash.py build/blink.uf2`);
   td.note { min-width: 180px; }
   .opts td { white-space: nowrap; }
   .choices { display: flex; flex-direction: column; gap: 10px; }
-  .choice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: 13px; cursor: pointer; }
+  .choice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: var(--fs-body); cursor: pointer; }
   .choice input[type='radio'] { width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: var(--accent); }
   .nowrap { white-space: nowrap; }
-  .secs { width: 70px; min-height: 28px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 12px; }
+  .secs { width: 70px; min-height: 28px; padding: 0 6px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); color: var(--text); font-family: var(--mono); font-size: var(--fs-small); }
   @media (max-width: 640px) {
     th.note, td.note { display: none; }
     .steps > li { padding-left: 30px; }

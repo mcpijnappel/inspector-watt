@@ -103,23 +103,23 @@
   .keep { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
   .keep .txt { flex: 1; min-width: min(240px, 100%); display: flex; flex-direction: column; gap: 3px; }
   .nums { display: flex; flex-wrap: wrap; gap: 14px 36px; }
-  .label { font-size: 12px; color: var(--muted); }
-  .big { font-size: 22px; font-weight: 700; }
-  .sub { font-size: 12px; color: var(--faint); }
-  .bar { position: relative; display: flex; height: 12px; border-radius: 6px; background: var(--panel2); overflow: hidden; }
+  .label { font-size: var(--fs-small); color: var(--muted); }
+  .big { font-size: var(--fs-number); font-weight: 700; }
+  .sub { font-size: var(--fs-small); color: var(--faint); }
+  .bar { position: relative; display: flex; height: 12px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; }
   .bar .used { background: var(--faint); opacity: 0.45; }
-  .bar .raw { background: var(--trace); }
+  .bar .raw { background: var(--current); }
   .bar .limit { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--rec); }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
-  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); }
   .sw.used { background: var(--faint); opacity: 0.45; }
-  .sw.raw { background: var(--trace); }
+  .sw.raw { background: var(--current); }
   .sw.limit { width: 3px; background: var(--rec); }
   .wrap { overflow-x: auto; }
   table { width: 100%; min-width: 540px; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px; }
-  td { padding: 7px 8px; border-top: 1px solid var(--line); font-size: 13px; }
+  th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 8px; }
+  td { padding: 7px 8px; border-top: 1px solid var(--line); font-size: var(--fs-body); }
   th:first-child, td:first-child { padding-left: 16px; }
   th:last-child, td:last-child { padding-right: 16px; }
   .num { text-align: right; white-space: nowrap; }

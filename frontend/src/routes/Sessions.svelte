@@ -169,38 +169,38 @@
 <style>
   .page { max-width: 1680px; margin: 0 auto; padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-  h1 { margin: 0 8px 0 0; font-size: 22px; }
-  .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 38px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: var(--panel); }
+  h1 { margin: 0 8px 0 0; font-size: var(--fs-title); }
+  .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 38px; border: 1px solid var(--line); border-radius: var(--r-control); color: var(--muted); background: var(--panel); }
   .search input { width: 220px; border: 0; background: transparent; outline: none; }
   a[aria-disabled='true'] { opacity: 0.55; pointer-events: none; }
-  .banner.bad { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
+  .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .tablewrap { overflow-x: auto; }
   table { width: 100%; min-width: 1200px; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 12px 8px; }
-  td { padding: 10px 8px; border-top: 1px solid var(--line); vertical-align: middle; font-size: 13px; }
+  th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 12px 8px; }
+  td { padding: 10px 8px; border-top: 1px solid var(--line); vertical-align: middle; font-size: var(--fs-body); }
   th:first-child, td:first-child { padding-left: 16px; }
   .num { text-align: right; }
   .strong { font-weight: 600; }
   .sel { width: 32px; }
   .sel input { width: 18px; height: 18px; accent-color: var(--accent); }
   .spark { width: 220px; }
-  .name { font-weight: 600; color: var(--text); text-decoration: none; font-size: 14px; }
+  .name { font-weight: 600; color: var(--text); text-decoration: none; font-size: var(--fs-body); }
   .name:hover { text-decoration: underline; }
-  .notes { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .notes { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
   .board { white-space: nowrap; }
   .board .ctl { font-weight: 500; }
   .faint { color: var(--faint); }
-  .devsel { min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-left: 6px; }
+  .devsel { min-height: 34px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill); font-size: var(--fs-small); font-weight: 600; margin-left: 6px; }
   td > .badge { margin-left: 0; }
-  .badge.detail { color: var(--accent); background: var(--sel); }
-  .badge.soak { color: #a371f7; background: rgba(163, 113, 247, 0.14); }
+  .badge.detail { color: var(--cat-5); background: color-mix(in srgb, var(--cat-5) 12%, transparent); }
+  .badge.soak { color: var(--cat-1); background: color-mix(in srgb, var(--cat-1) 12%, transparent); }
   .badge.rec { color: var(--rec); background: var(--rec-bg); }
-  .badge.warn { color: var(--warn); background: rgba(227, 179, 65, 0.14); }
-  .badge.mod { color: var(--flash); background: var(--flash-bg); font-weight: 500; }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); }
+  .badge.mod { color: var(--muted); background: var(--raised); font-weight: 500; }
   .act { width: 1%; white-space: nowrap; text-align: right; padding-right: 16px; }
-  .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+  .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); }
   :global(.btn.danger) { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
   .empty { text-align: center; color: var(--faint); padding: 28px; }
-  .foot { font-size: 12px; }
+  .foot { font-size: var(--fs-small); }
 </style>

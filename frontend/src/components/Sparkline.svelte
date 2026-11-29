@@ -46,5 +46,5 @@
 
 <style>
   svg { display: block; width: 100%; height: 34px; }
-  path { fill: var(--trace-fill); stroke: var(--trace); stroke-width: 1; }
+  path { fill: var(--current-band); stroke: var(--current); stroke-width: 1; }
 </style>

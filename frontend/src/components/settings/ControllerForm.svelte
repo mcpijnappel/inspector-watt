@@ -380,20 +380,20 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 12px; }
+  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 12px; }
   .dialog { width: min(1040px, 100%); max-height: 92vh; display: flex; flex-direction: column; box-shadow: var(--shadow); }
-  .panel-head h2 { font-size: 16px; }
+  .panel-head h2 { font-size: var(--fs-heading); }
   .body { overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
   .body > * { flex-shrink: 0; }
   .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--line); }
   .msgs { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; }
-  .msgs .error { font-size: 12.5px; }
+  .msgs .error { font-size: var(--fs-body); }
   .msgs.none { display: none; }
-  .warnmsg { font-size: 13px; }
+  .warnmsg { font-size: var(--fs-body); }
   .btn.danger { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 14px; }
   .f { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .f > span { font-size: 11.5px; color: var(--faint); }
+  .f > span { font-size: var(--fs-small); color: var(--faint); }
   .f.wide { grid-column: 1 / -1; }
   .f.wide2 { grid-column: span 2; }
   .copyfrom { max-width: 320px; }
@@ -403,25 +403,25 @@
   .jsonbar p { flex: 1; }
   .file { position: relative; overflow: hidden; }
   .file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-  .json { min-height: 440px; padding: 10px; font-family: var(--mono); font-size: 12px; white-space: pre; resize: vertical; }
+  .json { min-height: 440px; padding: 10px; font-family: var(--mono); font-size: var(--fs-small); white-space: pre; resize: vertical; }
   .mono { font-family: var(--mono); }
   .sect { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; border-top: 1px solid var(--line); padding-top: 10px; }
-  .sect h3 { margin: 0; font-size: 14px; }
-  .rtbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  .rtbl th { text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px; padding: 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .sect h3 { margin: 0; font-size: var(--fs-heading); }
+  .rtbl { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
+  .rtbl th { text-align: left; font-weight: 500; color: var(--faint); font-size: var(--fs-small); padding: 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   .rtbl td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  .rtbl .input { min-height: 30px; padding: 0 7px; font-size: 12.5px; width: 100%; box-sizing: border-box; }
+  .rtbl .input { min-height: 30px; padding: 0 7px; font-size: var(--fs-body); width: 100%; box-sizing: border-box; }
   .rtbl .c-s { width: 120px; }
   .rtbl .c-g { width: 110px; }
   .rtbl .c-n { width: 82px; }
   .rtbl .c-c { width: 56px; text-align: center; }
   .rtbl .c-d { width: 150px; }
   .rtbl .c-act { width: 1%; white-space: nowrap; }
-  .defs summary { cursor: pointer; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .defpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; padding: 6px 0; font-size: 12px; }
+  .defs summary { cursor: pointer; font-size: var(--fs-small); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .defpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; padding: 6px 0; font-size: var(--fs-small); }
   .defpick label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
-  .iconbtn { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 14px; padding: 2px 5px; border-radius: 4px; }
-  .iconbtn:hover { color: var(--text); background: var(--panel2); }
+  .iconbtn { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: var(--fs-body); padding: 2px 5px; border-radius: var(--r-tag); }
+  .iconbtn:hover { color: var(--text); background: var(--raised); }
   @media (max-width: 760px) {
     .backdrop { padding: 0; }
     .dialog { max-height: 100vh; height: 100%; border-radius: 0; }

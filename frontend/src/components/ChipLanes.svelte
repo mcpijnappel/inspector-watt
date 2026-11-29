@@ -95,8 +95,8 @@
         ctx.fillText(t, x0, mid);
       }
       if (r.side) {
-        ctx.font = `10px ${css('--mono') || 'monospace'}`;
-        ctx.fillStyle = css(r.side === 'a' ? '--trace' : '--faint');
+        ctx.font = `11px ${css('--mono') || 'monospace'}`;
+        ctx.fillStyle = css(r.side === 'a' ? '--current' : '--faint');
         ctx.fillText(r.side.toUpperCase(), s.left - 13, mid);
       }
       for (const m of r.marks) {
@@ -172,14 +172,14 @@
 <style>
   .lanes { position: relative; padding-top: 2px; }
   canvas { display: block; width: 100%; }
-  .tip { position: absolute; z-index: 3; pointer-events: none; max-width: 300px; background: var(--panel2); border: 1px solid var(--line);
-    border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: var(--shadow); line-height: 1.45; }
-  .tip .mono { font-size: 11.5px; overflow-wrap: anywhere; }
-  .foot { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 3px 0 2px 72px; font-size: 11.5px; color: var(--faint); align-items: center; }
+  .tip { position: absolute; z-index: 3; pointer-events: none; max-width: 300px; background: var(--raised); border: 1px solid var(--line);
+    border-radius: var(--r-control); padding: 6px 9px; font-size: var(--fs-small); box-shadow: var(--shadow); line-height: 1.45; }
+  .tip .mono { font-size: var(--fs-small); overflow-wrap: anywhere; }
+  .foot { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 3px 0 2px 72px; font-size: var(--fs-small); color: var(--faint); align-items: center; }
   .foot span { display: inline-flex; gap: 5px; align-items: center; }
-  .sq { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
-  .chip { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 1px 4px; border-radius: 4px; font: inherit; display: inline-flex; align-items: center; }
-  .chip:hover { background: var(--panel2); color: var(--text); }
+  .sq { display: inline-block; width: 9px; height: 9px; border-radius: var(--r-tag); margin-right: 5px; vertical-align: -1px; }
+  .chip { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 1px 4px; border-radius: var(--r-tag); font: inherit; display: inline-flex; align-items: center; }
+  .chip:hover { background: var(--raised); color: var(--text); }
   .chip.pinned { color: var(--text); font-weight: 600; }
   .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .hatch { width: 12px; height: 9px; background: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 4px); opacity: 0.6; }

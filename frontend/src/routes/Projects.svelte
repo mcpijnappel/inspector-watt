@@ -74,23 +74,23 @@
   .page { max-width: 1180px; margin: 0 auto; padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
   .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  h1 { margin: 0; font-size: 22px; }
-  .muted { margin: 0; font-size: 13px; }
+  h1 { margin: 0; font-size: var(--fs-title); }
+  .muted { margin: 0; font-size: var(--fs-body); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
   .card { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; color: var(--text); text-decoration: none; }
   .card:hover { border-color: var(--accent); }
   .card.on { border-color: var(--ok); }
   .top { display: flex; align-items: center; gap: 8px; }
-  h2 { margin: 0; font-size: 16px; }
-  .notes { margin: 0; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  h2 { margin: 0; font-size: var(--fs-heading); }
+  .notes { margin: 0; font-size: var(--fs-body); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .revs { display: flex; gap: 4px; flex-wrap: wrap; }
-  .rev { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--panel2); color: var(--muted); }
+  .rev { font-size: var(--fs-small); padding: 1px 7px; border-radius: var(--r-pill); background: var(--raised); color: var(--muted); }
   .rev.cur { background: var(--sel); color: var(--accent); font-weight: 600; }
   .rev.retired { color: var(--faint); }
-  .ctls { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .ctls { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-body); }
   .ctl b { font-weight: 600; }
-  .foot { font-size: 12px; margin-top: auto; }
-  .bench { font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: 4px; padding: 1px 5px; letter-spacing: 0.04em; }
+  .foot { font-size: var(--fs-small); margin-top: auto; }
+  .bench { font-size: var(--fs-caption); font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: var(--r-tag); padding: 1px 5px; letter-spacing: 0.04em; }
   .bench.small { margin-left: 6px; }
   @media (max-width: 720px) { .page { padding: 12px; } }
 </style>

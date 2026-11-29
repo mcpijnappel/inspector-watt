@@ -43,7 +43,7 @@
 
 <header class="bar">
   <a class="brand" href="#/live">
-    <svg width="24" height="24" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="27" cy="27" r="18" stroke="var(--text)" stroke-width="5.5"></circle><line x1="40" y1="40" x2="55" y2="55" stroke="var(--text)" stroke-width="7.5"></line><path d="M13 28h5l3-9 4 16 3-12 3 5h7" stroke="var(--trace)" stroke-width="3.5"></path></svg>
+    <svg width="24" height="24" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="27" cy="27" r="18" stroke="var(--text)" stroke-width="5.5"></circle><line x1="40" y1="40" x2="55" y2="55" stroke="var(--text)" stroke-width="7.5"></line><path d="M13 28h5l3-9 4 16 3-12 3 5h7" stroke="var(--current)" stroke-width="3.5"></path></svg>
     <span>Inspector Watt</span>
   </a>
   <nav aria-label="Main">
@@ -104,18 +104,18 @@
 
 <style>
   .bar { position: sticky; top: 0; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--text); text-decoration: none; }
+  .brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 600; font-size: var(--fs-heading); color: var(--text); text-decoration: none; }
   nav { display: flex; gap: 4px; }
-  nav a { padding: 8px 12px; border-radius: 6px; color: var(--muted); text-decoration: none; font-weight: 500; }
-  nav a.active { background: var(--panel2); color: var(--text); font-weight: 600; }
+  nav a { padding: 8px 12px; border-radius: var(--r-control); color: var(--muted); text-decoration: none; font-weight: 500; }
+  nav a.active { background: var(--raised); color: var(--text); font-weight: 600; }
   .devices, .rec { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .power { color: var(--text); }
   .anchor { position: relative; }
   .dname { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: 13px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: var(--r-pill); background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: var(--fs-body); max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .full { flex-basis: 100%; }
   .gear { color: var(--text); text-decoration: none; }
-  .gear.active { background: var(--panel2); }
+  .gear.active { background: var(--raised); }
   @media (max-width: 720px) {
     .bar { padding: 10px 12px; }
     .brand span { display: none; }

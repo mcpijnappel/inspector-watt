@@ -412,25 +412,25 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 12px; }
+  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 12px; }
   .dialog { width: min(1000px, 100%); max-height: 92vh; display: flex; flex-direction: column; box-shadow: var(--shadow); }
-  .panel-head h2 { font-size: 16px; }
+  .panel-head h2 { font-size: var(--fs-heading); }
   .body { overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
   .body > * { flex-shrink: 0; } /* the body scrolls; the register table must not shrink into its own scroll box */
   .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--line); }
   .msgs { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; }
-  .msgs .error { font-size: 12.5px; }
+  .msgs .error { font-size: var(--fs-body); }
   .msgs.none { display: none; }
-  .warnmsg { font-size: 13px; }
+  .warnmsg { font-size: var(--fs-body); }
   .btn.danger { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 14px; }
   .f { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .f > span { font-size: 11.5px; color: var(--faint); }
+  .f > span { font-size: var(--fs-small); color: var(--faint); }
   .f.wide { grid-column: 1 / -1; }
   .f.wide2 { grid-column: span 2; }
   .input.bad { border-color: var(--rec); }
   .tagpick { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tagbtn { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+  .tagbtn { font: inherit; font-size: var(--fs-small); padding: 3px 10px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
   .tagbtn:hover { border-color: var(--faint); }
   .tagbtn[aria-pressed='true'] { background: var(--sel); border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .notes { min-height: 54px; padding: 8px 10px; resize: vertical; }
@@ -438,23 +438,23 @@
   .jsonbar p { flex: 1; }
   .file { position: relative; overflow: hidden; }
   .file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-  .json { min-height: 420px; padding: 10px; font-family: var(--mono); font-size: 12px; white-space: pre; resize: vertical; }
+  .json { min-height: 420px; padding: 10px; font-family: var(--mono); font-size: var(--fs-small); white-space: pre; resize: vertical; }
   .mono { font-family: var(--mono); }
   .tabs { display: flex; align-items: flex-end; gap: 4px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  .tabs .t { padding: 4px 0 6px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .tabs .t { padding: 4px 0 6px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font-size: var(--fs-body); cursor: pointer; }
   .tabs .t[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
   .tabs .btn { margin-bottom: 4px; }
   .addrs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 38px; }
-  .pill { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 2px 2px 2px 8px; border-radius: 999px; background: var(--panel2); }
-  .pill button { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 5px; }
+  .pill { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-small); padding: 2px 2px 2px 8px; border-radius: var(--r-pill); background: var(--raised); }
+  .pill button { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: var(--fs-body); line-height: 1; padding: 0 5px; }
   .pill button:hover { color: var(--text); }
   .addr { width: 84px; min-height: 30px; }
-  .more summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .more summary { cursor: pointer; font-size: var(--fs-body); color: var(--muted); }
   .more[open] { display: flex; flex-direction: column; gap: 8px; }
-  .rtbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  .rtbl th { text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px; padding: 4px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .rtbl { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
+  .rtbl th { text-align: left; font-weight: 500; color: var(--faint); font-size: var(--fs-small); padding: 4px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   .rtbl td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  .rtbl .input { min-height: 30px; padding: 0 7px; font-size: 12.5px; }
+  .rtbl .input { min-height: 30px; padding: 0 7px; font-size: var(--fs-body); }
   .rtbl .c-grip { width: 18px; }
   .rtbl .c-addr { width: 82px; }
   .rtbl .c-name { width: 150px; }
@@ -462,29 +462,29 @@
   .rtbl .c-n { width: 70px; }
   .rtbl .c-open, .rtbl .c-act { white-space: nowrap; width: 1%; }
   .rtbl td:nth-child(6) { min-width: 160px; }
-  tr.openrow td { background: var(--panel2); }
+  tr.openrow td { background: var(--raised); }
   tr.dragging td { opacity: 0.5; }
   .grip { color: var(--faint); cursor: grab; user-select: none; letter-spacing: -2px; padding: 0 2px; }
-  .iconbtn { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 14px; padding: 2px 5px; border-radius: 4px; }
-  .iconbtn:hover:not(:disabled) { color: var(--text); background: var(--panel2); }
+  .iconbtn { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: var(--fs-body); padding: 2px 5px; border-radius: var(--r-tag); }
+  .iconbtn:hover:not(:disabled) { color: var(--text); background: var(--raised); }
   .iconbtn:disabled { opacity: 0.35; cursor: default; }
-  .linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; font-size: 12px; }
+  .linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; font-size: var(--fs-small); }
   .empty { color: var(--faint); padding: 10px 6px; }
   .sub { display: flex; flex-direction: column; gap: 10px; padding: 8px 2px 10px; }
-  .samp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--muted); }
+  .samp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-small); color: var(--muted); }
   .samp .input { width: 230px; min-height: 30px; }
   .reading { display: grid; grid-template-columns: 140px 80px minmax(200px, 1fr) minmax(180px, 240px) 26px; gap: 6px 8px; align-items: start; }
-  .res { font-size: 12px; padding: 5px 8px; border-radius: 7px; min-height: 30px; display: flex; flex-direction: column; gap: 1px; }
+  .res { font-size: var(--fs-small); padding: 5px 8px; border-radius: var(--r-control); min-height: 30px; display: flex; flex-direction: column; gap: 1px; }
   .res.ok { background: var(--ok-bg); color: var(--ok); }
   .res.bad { background: var(--rec-bg); color: var(--rec); }
   .rm { margin-top: 20px; }
   .subfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .rowbar { display: flex; gap: 8px; flex-wrap: wrap; }
-  .hint-line { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .hint-line { margin: 0; font-size: var(--fs-body); color: var(--muted); }
   .hint-line.warn { color: var(--warn); }
   .faint { color: var(--faint); }
-  .small { font-size: 11.5px; }
-  code { font-family: var(--mono); font-size: 11.5px; }
+  .small { font-size: var(--fs-small); }
+  code { font-family: var(--mono); font-size: var(--fs-small); }
   @media (max-width: 700px) {
     .backdrop { padding: 0; }
     .dialog { max-height: 100vh; height: 100%; border-radius: 0; }

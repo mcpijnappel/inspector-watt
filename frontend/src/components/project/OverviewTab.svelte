@@ -98,18 +98,18 @@
 <style>
   .phead { display: flex; align-items: center; gap: 10px; padding: 12px 16px 4px; flex-wrap: wrap; }
   .phead0 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-  h3 { margin: 0; font-size: 15px; }
+  h3 { margin: 0; font-size: var(--fs-heading); }
   .cap { display: flex; align-items: center; gap: 6px; }
-  .sm { min-height: 30px; padding: 0 8px; font-size: 12.5px; width: auto; }
+  .sm { min-height: 30px; padding: 0 8px; font-size: var(--fs-body); width: auto; }
   .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
-  .part { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; padding: 4px 0; }
+  .part { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-body); padding: 4px 0; }
   .part + .part { border-top: 1px solid var(--line); }
   .part b { min-width: 90px; }
   .ok { color: var(--ok); }
   .warn { color: var(--warn); }
   .vals { font-variant-numeric: tabular-nums; }
-  .wbox { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 6px 8px; font-size: 12.5px; }
-  .bench { margin-left: 6px; font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: 4px; padding: 1px 5px; letter-spacing: 0.04em; }
+  .wbox { background: var(--warn-bg); color: var(--warn); border-radius: var(--r-control); padding: 6px 8px; font-size: var(--fs-body); }
+  .bench { margin-left: 6px; font-size: var(--fs-caption); font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: var(--r-tag); padding: 1px 5px; letter-spacing: 0.04em; }
   .faint { color: var(--faint); }
   .who { white-space: nowrap; }
 </style>

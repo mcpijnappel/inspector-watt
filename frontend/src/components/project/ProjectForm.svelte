@@ -67,5 +67,5 @@
   textarea.input { resize: vertical; font: inherit; padding: 8px 10px; }
   select.input { min-height: 38px; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-  .hint { margin: 0; font-size: 12px; color: var(--muted); }
+  .hint { margin: 0; font-size: var(--fs-small); color: var(--muted); }
 </style>

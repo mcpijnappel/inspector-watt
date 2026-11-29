@@ -194,13 +194,13 @@
 
 <style>
   .page { max-width: 1180px; margin: 0 auto; padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
-  .crumbs { font-size: 13px; margin-bottom: -10px; }
+  .crumbs { font-size: var(--fs-body); margin-bottom: -10px; }
   .crumbs a { color: var(--muted); text-decoration: none; }
   .crumbs a:hover { color: var(--text); text-decoration: underline; }
   .head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
   .txt { flex: 1; min-width: min(280px, 100%); display: flex; flex-direction: column; gap: 4px; }
-  h1 { margin: 0; font-size: 22px; }
-  .muted { margin: 0; font-size: 13px; }
+  h1 { margin: 0; font-size: var(--fs-title); }
+  .muted { margin: 0; font-size: var(--fs-body); }
   .anchor { position: relative; }
   .dot.rec { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 6px; }
   .revbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -208,7 +208,7 @@
   .newrev { max-width: 520px; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; }
   .tabs { display: flex; gap: 4px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; overflow-x: auto; }
-  .tabs a { padding: 6px 0 8px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); font-size: 14px; text-decoration: none; white-space: nowrap; }
+  .tabs a { padding: 6px 0 8px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); font-size: var(--fs-body); text-decoration: none; white-space: nowrap; }
   .tabs a:hover { color: var(--text); }
   .tabs a[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
   @media (max-width: 720px) { .page { padding: 12px; } }
