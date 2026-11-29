@@ -63,7 +63,10 @@ def test_bench_streams(monkeypatch):
     async def bench_of(cid):
         return bench if cid == 7 else None
 
+    saved = {}
+
     async def save_setting(key, value):
+        saved[key] = value
         return value
 
     class Capture:
@@ -85,6 +88,8 @@ def test_bench_streams(monkeypatch):
     assert c.put("/api/bench", json={"controller_id": 7}).status_code == 200
     assert pushed[0] == ("/ppk2/device", {"id": 7, "name": "Garden node · C6 #1", "max_mv": 4200})
     assert pushed[1] == ("/streams", {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}})
+    # kept for capture's own restart (capture/store.py active_device reads settings.bench.device)
+    assert saved["bench"] == {"controller_id": 7, "device": {"id": 7, "name": "Garden node · C6 #1", "max_mv": 4200}}
     assert c.put("/api/bench", json={"controller_id": 8}).status_code == 404
     assert c.put("/api/settings/streams", json={"value": {}}).status_code == 409  # on the project
     assert c.put("/api/settings/bench", json={"value": {}}).status_code == 409  # only through /api/bench

@@ -79,6 +79,13 @@ def test_migrations_build_on_an_empty_database():
                     await q("DELETE FROM controller_types WHERE id = %s", (xiao,))
                 await q("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s WHERE id = %s",
                         (pid, rid, cid, sid))
+                # capture reads the bench board back from settings.bench.device: the query of capture/store.py active_device
+                await q("INSERT INTO settings (key, value) VALUES ('bench', %s)",
+                        (Jsonb({"controller_id": cid, "device": {"id": cid, "name": "Garden node · C6 #1", "max_mv": 4200}}),))
+                got = await q_one("SELECT (value->'device'->>'id')::bigint AS id, value->'device'->>'name' AS name, "
+                                  "(value->'device'->>'max_mv')::int AS max_mv FROM settings "
+                                  "WHERE key = 'bench' AND value->'device'->>'max_mv' IS NOT NULL")
+                assert got == {"id": cid, "name": "Garden node · C6 #1", "max_mv": 4200}
                 await q("DELETE FROM projects WHERE id = %s", (pid,))  # its revisions and boards go, the session stays
                 s = await q_one("SELECT project_id, revision_id, controller_id FROM sessions WHERE id = %s", (sid,))
                 assert s == {"project_id": None, "revision_id": None, "controller_id": None}
