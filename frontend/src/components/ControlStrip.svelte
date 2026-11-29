@@ -2,15 +2,13 @@
   // The live page's controls in one place: Board power + voltage, live/pause, record, save.
   import { api } from '../lib/api';
   import { fmtClock, fmtDuration } from '../lib/format';
-  import { bench } from '../lib/bench.svelte';
+  import { bench, VOLTS_KEY } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
   import RecordMenu from './RecordMenu.svelte';
   import SaveMenu from './SaveMenu.svelte';
 
   let { saveOpen = $bindable(false) }: { saveOpen?: boolean } = $props();
 
-  const VOLTS_KEY = 'pst.volts';
-  const DEFAULT_MV = 3700;
 
   const st = $derived(live.status);
   const p = $derived(st?.ppk2);
@@ -36,12 +34,7 @@
 
   /** The bench board's default voltage; without one the one you last switched on at (default 3.70 V). */
   function rememberedVolts(): string {
-    if (bench.now) return (bench.now.controller.voltage_mv / 1000).toFixed(2);
-    try {
-      const v = localStorage.getItem(VOLTS_KEY);
-      if (v) return v;
-    } catch { /* storage blocked */ }
-    return (DEFAULT_MV / 1000).toFixed(2);
+    return (bench.onMv() / 1000).toFixed(2);
   }
 
   // While powered: follow the device's voltage (a session start, battery emulation, another browser).
@@ -116,10 +109,7 @@
     }
     offNotice = false;
     const ok = await run(async () => {
-      // Set the voltage first: the board never powers up at a voltage this app didn't set.
-      if (!p?.voltage_set_by_us || p.voltage_mv !== wantMv || p.mode !== 'source') await api.setSource(wantMv);
-      await api.setDut(true);
-      if (!p?.streaming) await api.setStream(true);
+      await bench.powerOn(wantMv);
     });
     if (ok) {
       rememberVolts();

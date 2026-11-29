@@ -5,29 +5,38 @@
   import { live } from '../lib/live.svelte';
   import { theme } from '../lib/theme.svelte';
   import { bench } from '../lib/bench.svelte';
+  import { bus } from '../lib/bus.svelte';
+  import { instruments, overall } from '../lib/instruments';
   import { outside } from '../lib/outside';
   import { projects } from '../lib/projectlist.svelte';
   import { router, TABS, tabHref, tabOf, type Tab } from '../lib/router.svelte';
   import BenchMenu from './BenchMenu.svelte';
   import AgentChip from './AgentChip.svelte';
   import ProjectSwitcher from './ProjectSwitcher.svelte';
-  import UsbChip from './UsbChip.svelte';
+  import { usb } from '../lib/usb.svelte';
 
   // The frame (docs/design.md, plan "project workspace"): logo (the landing page), the project switcher and the
   // project's five tabs on the left; the instruments, REC and the Agent chip, then Library, Settings and the theme on
-  // the right. On phones: the switcher, the bench chip and a ⋯ menu (Library, Settings, theme) on top, the tabs in a
+  // the right. The bench chip holds the board, its power and the instruments; an instrument that needs you gets a chip
+  // of its own next to it (red only when offline or failing). On phones: the switcher, the bench chip and a ⋯ menu (Library, Settings, theme) on top, the tabs in a
   // bar at the bottom.
   let deviceOpen = $state(false);
   let moreOpen = $state(false);
   $effect(() => bench.ensure());
   $effect(() => projects.ensure());
+  $effect(() => bus.watch()); // the modules (the logic analyzer) are instruments too
 
   let stopping = $state(false);
   let error = $state('');
 
   const st = $derived(live.status);
-  const p = $derived(st?.ppk2);
-  const uart = $derived(st?.sources.uart); // the UART adapter, when this bench has one
+  /** The bench project's Live tab is open (it shows the USB console). */
+  const onLive = $derived(router.route.name === 'project' && router.route.tab === 'live' && router.route.id === bench.projectId);
+  const list = $derived(instruments({ status: st, modules: bus.modules, consoleShown: onLive && usb.tab === 'usb' }));
+  const health = $derived(overall(list));
+  const alerts = $derived(list.filter((i) => i.alert));
+  /** A PPK2 powers the board (power in the chip); a bench without one shows just the board. */
+  const hasPpk2 = $derived(list.some((i) => i.id === 'ppk2'));
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   /** The project the tabs belong to: the open one, or outside a project the one opened last (if it still exists). */
   const pid = $derived(router.inProject ? router.projectId : projects.byId(router.projectId)?.id ?? null);
@@ -75,28 +84,28 @@
   <div class="devices">
     {#if live.statusError}
       <span class="chip"><span class="dot bad"></span>API unreachable</span>
-    {:else if p}
-      <span class="chip" class:fine={p.connected} title={p.error ?? ''}>
-        <span class="dot" class:ok={p.connected && p.streaming} class:bad={!p.connected}></span>
-        PPK2 · {p.connected ? (p.streaming ? `${Math.round((p.stream.rate_sps ?? 0) / 1000)} kS/s` : 'idle') : 'offline'}
-      </span>
-      {#if uart}
-        <span class="chip" class:fine={uart.connected} title={uart.error ?? ''}>
-          <span class="dot" class:ok={uart.connected} class:bad={!uart.connected}></span>UART · {uart.baud}
-        </span>
-      {/if}
-      <UsbChip />
+    {:else if st}
       <div class="anchor">
-        <button class="chip power" type="button" aria-expanded={deviceOpen} onclick={() => (deviceOpen = !deviceOpen)}
-          title={`On the bench${bench.now ? `: ${bench.now.label} (${bench.now.revision.name}, ${bench.now.controller.type.name})` : ''}. Switch power on the Live page.`}>
-          <span class="dot" class:ok={p.dut_power}></span><span class="dname">{#if bench.now}{#if otherBench}<span class="proj">{`${bench.now.project.name} · `}</span>{/if}{bench.now.controller.name}{:else}No board{/if}</span>
-          <span class="pw">· {bench.powerText}</span><span class="pwshort">· {bench.powered ? volts(live.status?.ppk2.voltage_mv) : bench.powerText}</span>
+        <button class="chip bench" type="button" aria-expanded={deviceOpen} onclick={() => (deviceOpen = !deviceOpen)}
+          title={`On the bench${bench.now ? `: ${bench.now.label} (${bench.now.revision.name}, ${bench.now.controller.type.name})` : ''}. ${health === 'bad' ? 'An instrument is offline or failing.' : health === 'ok' ? 'All instruments fine.' : ''}`}>
+          <span class="dot" class:ok={health === 'ok'} class:bad={health === 'bad'}></span><span class="dname">{#if bench.now}{#if otherBench}<span class="proj">{`${bench.now.project.name} · `}</span>{/if}{bench.now.controller.name}{:else}No board{/if}</span>
+          {#if hasPpk2}<span class="pw">· {bench.powerText}</span><span class="pwshort">· {bench.powered ? volts(st.ppk2.voltage_mv) : bench.powerText}</span>{/if}
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
-        {#if deviceOpen}<BenchMenu onclose={() => (deviceOpen = false)} />{/if}
+        {#if deviceOpen}<BenchMenu {list} {onLive} onclose={() => (deviceOpen = false)} />{/if}
       </div>
     {/if}
   </div>
+  {#if alerts.length && !live.statusError}
+    <div class="alerts">
+      {#each alerts as i (i.id)}
+        <button class="chip alert {i.tone}" type="button" title={i.detail ?? `${i.name}: ${i.text}`} onclick={() => (deviceOpen = true)}>
+          <span class="dot" class:bad={i.tone === 'bad'} class:warn={i.tone === 'warn'} class:flash={i.tone === 'flash'} class:pulse={i.pulse}></span>{i.alert}
+          {#if i.progress != null}<span class="mini" aria-hidden="true"><i style:width="{i.progress}%"></i></span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   <div class="rec">
     <AgentChip />
@@ -161,11 +170,17 @@
   .tabs a:hover { color: var(--text); }
   .tabs a.active { background: var(--raised); color: var(--text); font-weight: 600; }
   .off { font-weight: 400; color: var(--muted); }
-  .devices, .rec, .icons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .devices, .alerts, .rec, .icons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .rec:empty { display: none; }
   .icons { gap: 6px; }
   .sw { min-width: 0; }
-  .power { color: var(--text); }
+  .bench { color: var(--text); }
+  .alert { border-color: transparent; }
+  .alert.bad { background: var(--rec-bg); color: var(--rec); }
+  .alert.warn { background: var(--warn-bg); color: var(--warn); }
+  .alert.flash { background: var(--firmware-bg); color: var(--firmware); }
+  .mini { width: 38px; height: 4px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; }
+  .mini i { display: block; height: 100%; background: var(--firmware); }
   .anchor { position: relative; }
   .dname { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: var(--r-pill); background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: var(--fs-body); max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -175,20 +190,20 @@
   .ib.active { background: var(--raised); }
   .more, .pwshort { display: none; }
   @media (pointer: coarse) { .ib { width: 44px; height: 44px; } }
-  /* Until the instrument chips merge into the bench chip, narrower screens keep only the ones that aren't fine. */
-  @media (max-width: 1480px) { .fine, .devices :global(.anchor.idle) { display: none; } }
   .moremenu { right: 0; top: calc(100% + 6px); width: 220px; padding: 6px 0; display: flex; flex-direction: column; }
   .mi { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: none; text-align: left; cursor: pointer; }
   .mi:hover { background: var(--raised); }
   .bottom { display: none; }
   @media (max-width: 720px) {
     .bar { padding: 8px 12px; gap: 8px; }
-    /* an instrument that is fine has no chip here; one that isn't keeps it */
     .brand span, .tabs, .icons, .spacer, .pw, .proj { display: none; }
     .pwshort { display: inline; }
     .brand { width: 32px; justify-content: center; }
     .sw { flex: 1 1 0; min-width: 96px; }
     .devices { flex-wrap: nowrap; min-width: 0; }
+    /* a chip that needs you goes on a row of its own under the switcher and the bench chip */
+    .alerts { order: 1; flex-basis: 100%; }
+    .error.full { order: 2; }
     .ib { width: 44px; height: 44px; }
     .more { display: block; }
     .dname { max-width: 110px; }
