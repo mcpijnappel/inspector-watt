@@ -468,6 +468,43 @@ export type ChipTable = { name: string; vendor?: string; kind?: string; category
 export type Chip = { id: number; name: string; body: ChipTable; source: 'built-in' | 'you' | 'agent'; agent: string | null; checked: boolean; built_in: boolean; updated_at: string; boards: string[] };
 export type BoardChip = { name?: string; type?: string; switch?: boolean };
 
+/** Controller library: MCUs, modules and dev boards (see api/src/api/controllers.py). */
+export type CtlKind = 'mcu' | 'module' | 'board';
+/** What a GPIO can do: a fixed list (the same as api controllers.CAN). */
+export const CTL_CAN = ['adc', 'dac', 'touch', 'pwm', 'wake', 'strap', 'usb', 'jtag', 'swd', 'flash', 'input_only', 'nfc', 'xtal', 'reset'] as const;
+export type CtlCan = (typeof CTL_CAN)[number];
+/** The default bus functions a board marks on a pin (the same as api controllers.DEFAULTS). */
+export const CTL_DEFAULTS = ['i2c_sda', 'i2c_scl', 'uart_tx', 'uart_rx', 'spi_sck', 'spi_miso', 'spi_mosi', 'spi_cs', 'usb_dp', 'usb_dm'] as const;
+export type CtlDefault = (typeof CTL_DEFAULTS)[number];
+export const CTL_BUSES = ['i2c', 'spi', 'qspi', 'pdm', 'i2s', 'dvp', 'uart', 'analog', 'gpio'] as const;
+export type CtlBus = (typeof CTL_BUSES)[number];
+export type CtlGpio = { name: string; can?: CtlCan[]; adc?: string; notes?: string };
+export type CtlPin = { pin: string; gpio?: string | null; label?: string; default?: CtlDefault[]; notes?: string };
+export type CtlPower = { name: string; pin?: string; min_mv?: number | null; max_mv?: number | null; charger?: boolean; notes?: string };
+export type CtlUsb = { connector: string; kind?: 'native' | 'bridge' | ''; bridge?: string; needs_vbus?: boolean | null; notes?: string };
+export type CtlPart = { name: string; gpio?: string[]; chip?: string; bus?: CtlBus | ''; address?: number | null; notes?: string };
+export type CtlBody = {
+  kind: CtlKind; name: string; vendor?: string; url?: string; datasheet?: string; datasheet_url?: string; notes?: string;
+  // mcu
+  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[];
+  // mcu, module
+  voltage?: { min_mv: number; max_mv: number } | null;
+  // module, board
+  based_on?: string; memory?: string; pins?: CtlPin[];
+  // board
+  footprint?: string; power_inputs?: CtlPower[]; usb?: CtlUsb[]; flash?: { family?: 'esp32' | 'rp2' | 'none' | null; default_power?: 'ppk2' | 'usb' | null }; onboard?: CtlPart[];
+};
+/** A library entry as the list has it (no pin tables). */
+export type CtlSummary = {
+  id: number; kind: CtlKind; name: string; vendor: string; based_on: string | null; mcu: string | null; family: string | null;
+  /** The flash family that applies (a board's own, else its MCU's), where it's set, and the MCU's. */
+  flash_family: 'esp32' | 'rp2' | null; flash_from: 'board' | 'mcu' | null; mcu_flash_family: 'esp32' | 'rp2' | null;
+  footprint: string; source: 'built-in' | 'you' | 'agent'; agent: string | null;
+  checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
+};
+/** One entry in full: its body, and for a module or board its MCU's GPIOs and (a board) its module. */
+export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; module: CtlBody | null; problems: string[] };
+
 /** now / min / avg / max over the chosen period */
 export type Mmm = { now: number; min: number; avg: number; max: number };
 export type ServiceUse = {
@@ -585,6 +622,13 @@ export const api = {
   checkChip: (id: number, checked: boolean) => req<Chip>('POST', `/api/chips/${id}/check?checked=${checked}`),
   restoreChip: (id: number) => req<Chip>('POST', `/api/chips/${id}/restore`),
   deleteChip: (id: number) => req<{ deleted: number; boards: string[] }>('DELETE', `/api/chips/${id}`),
+  controllers: () => req<CtlSummary[]>('GET', '/api/controllers'),
+  controller: (id: number) => req<Ctl>('GET', `/api/controllers/${id}`),
+  createController: (b: CtlBody) => req<Ctl>('POST', '/api/controllers', b),
+  updateController: (id: number, b: CtlBody) => req<Ctl>('PUT', `/api/controllers/${id}`, b),
+  checkController: (id: number, checked: boolean) => req<Ctl>('POST', `/api/controllers/${id}/check?checked=${checked}`),
+  restoreController: (id: number) => req<Ctl>('POST', `/api/controllers/${id}/restore`),
+  deleteController: (id: number) => req<{ deleted: number }>('DELETE', `/api/controllers/${id}`),
   /** The logic analyzer's messages stored with a session (start_idx: the session's sample index), and the stretches
    *  it decoded or missed. */
   sessionBus: (id: number, startS?: number, endS?: number) =>

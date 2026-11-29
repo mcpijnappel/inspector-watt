@@ -23,6 +23,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
 from . import chips as chip_library
+from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
 from .migrate import migrate
 from .resources import Resources
@@ -56,6 +57,8 @@ async def lifespan(app: FastAPI):
     await seed_flash()
     if (n := await chip_library.seed(q_one, Jsonb)):
         log.info("sensor library: %d built-in chips added", n)
+    if (n := await controller_library.seed(q_one, Jsonb)):
+        log.info("controller library: %d built-in entries added or updated", n)
     ota_transport = None
     if OTA_PORT:
         try:
@@ -1026,7 +1029,7 @@ SPI_KEY = "spi"  # the SPI chip on the analyzer's chip select (one for now)
 
 class BusChip(BaseModel):
     name: str = Field("", max_length=40)
-    type: str | None = Field(None, max_length=40)  # its chip type in the sensor library (Settings → Devices & sensors → Sensor library)
+    type: str | None = Field(None, max_length=40)  # its chip type in the sensor library (Settings → Library → Chips and sensors)
     switch: bool | None = None  # an I2C switch (TCA9548A-style): its writes open ports. None: from its type, or guessed
 
 
@@ -1584,3 +1587,4 @@ from . import modules  # noqa: E402 (needs the helpers above)
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 # through lambdas, so tests can swap the database functions
 chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
+controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)

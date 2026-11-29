@@ -41,11 +41,16 @@ def allowed(method: str, path: str) -> bool:
         return method == "GET"  # never add, renew or delete tokens, or switch LAN / hardware control
     if method == "GET":
         return True
-    # The sensor library and a board's chip list (the api refuses these unless Settings → Agents allows them);
+    # The chip library and a board's chip list (the api refuses these unless Settings → Agents allows them);
     # never checking or deleting a chip table. Decoding the analyzer's buffer only reads it.
     if path == "/api/chips":
         return method == "POST"
     if re.fullmatch(r"/api/chips/\d+", path):
+        return method == "PUT"
+    # The controller library the same way: add or change MCUs, modules and dev boards; never check, restore or delete.
+    if path == "/api/controllers":
+        return method == "POST"
+    if re.fullmatch(r"/api/controllers/\d+", path):
         return method == "PUT"
     if re.fullmatch(r"/api/devices/\d+/bus-chips", path):
         return method == "PUT"
