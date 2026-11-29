@@ -9,6 +9,7 @@ import re
 import os
 import secrets
 import shutil
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -55,7 +56,6 @@ async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=60)
     await migrate(pool)
     await seed_mcp()
-    await seed_flash()
     if (n := await chip_library.seed(q_one, Jsonb)):
         log.info("sensor library: %d built-in chips added", n)
     if (n := await controller_library.seed(q_one, Jsonb)):
@@ -63,7 +63,7 @@ async def lifespan(app: FastAPI):
     ota_transport = None
     if OTA_PORT:
         try:
-            ota_transport, _ = await ota.start(ota_token, ota_submit, ota_result, port=OTA_PORT)
+            ota_transport, _ = await ota.start(board_tokens, ota_submit, ota_result, port=OTA_PORT)
             log.info("Arduino OTA endpoint on UDP %d", OTA_PORT)
         except OSError as e:
             log.warning("no Arduino OTA endpoint: UDP %d: %s", OTA_PORT, e)
@@ -897,7 +897,7 @@ async def bench_of(cid: int | None) -> dict | None:
     if prof is not None and not await q_one("SELECT id FROM profiles WHERE id = %s", (prof,)):
         v["settings"]["profile_id"] = None  # an override of a profile that's gone
     return {"controller": {k: v[k] for k in ("id", "name", "power_input", "voltage_mv", "max_mv", "limit_mv", "notes",
-                                             "inputs", "type")},
+                                             "inputs", "type", "firmware")},
             "revision": {k: r[k] for k in ("id", "name", "status")},
             "project": {k: p[k] for k in ("id", "name")},
             "settings": v["settings"], "from": v["from"], "label": f"{p['name']} · {c['name']}"}
@@ -1025,6 +1025,7 @@ async def project_overview(rev: dict, capacity_mah: float) -> dict:
     out = []
     for c in rev["controllers"]:
         row = {"id": c["id"], "name": c["name"], "type": c["type"]["name"], "on_bench": c.get("on_bench", False),
+               "firmware": c.get("firmware"),
                "sessions": c.get("sessions", 0), "session": None}
         last = c.get("last_session")
         if last:
@@ -1095,7 +1096,7 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"bench": "/api/bench", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/token",
+OWN_ENDPOINT = {"bench": "/api/bench", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
                 "streams": "/api/projects/{id} (streams)"}
 
 
@@ -1397,7 +1398,8 @@ async def agent_actions(limit: int = Query(50, ge=1, le=500)):
 @app.post("/api/sessions")
 async def start_session(request: Request):
     """Start via the capture service, then link the board on the bench (project, revision, controller, and in
-    config.bench what applied) and the phase-rule profile: given, else the bench's, else the last one used."""
+    config.bench what applied, in config.firmware what the tracker last flashed on it) and the phase-rule profile:
+    given, else the bench's, else the last one used."""
     body = await request.json()
     profile_id = body.pop("profile_id", None)
     b = await active_bench()
@@ -1412,7 +1414,8 @@ async def start_session(request: Request):
                         "config = config || %s, profile_id = coalesce(%s, %s, (SELECT profile_id FROM sessions "
                         "WHERE profile_id IS NOT NULL ORDER BY id DESC LIMIT 1)) WHERE id = %s RETURNING id",
                         (b["project"]["id"] if b else None, b["revision"]["id"] if b else None,
-                         b["controller"]["id"] if b else None, Jsonb({"bench": bench_snapshot(b)} if b else {}),
+                         b["controller"]["id"] if b else None,
+                         Jsonb({"bench": bench_snapshot(b), "firmware": b["controller"]["firmware"]} if b else {}),
                          profile_id, b["settings"]["profile_id"] if b else None, sid))
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
@@ -1436,46 +1439,194 @@ async def device(path: str, request: Request):
 
 
 # firmware flashing (uploads from PlatformIO) --------------------------------------------------------------
-async def flash_settings() -> dict:
-    return await get_setting_value("flash") or {"token": None}
+# Each board (a project's controller) has its own upload token, which is also its Arduino OTA password: the token
+# says which board an upload is for. Its chip is checked against the board's MCU (capture does that), and an upload
+# for a board that isn't on the bench waits for the switch-the-bench question (capture's waiting_bench): answered in
+# the web UI or the upload script (custom_tracker_switch_bench = ask), or ahead of time (yes / no). The api does the
+# switch, never MCP. A retired revision's tokens don't work.
+SWITCH_BENCH = ("yes", "no", "ask")
+WATCH_S = 1.0  # how often an upload's watcher looks at its job
+AUTO_RETRY_S = 5.0  # switch_bench = yes and the switch was refused (e.g. a recording started): try again after
 
 
-async def seed_flash() -> None:
-    """Once: a token for uploads, FLASH_TOKEN from .env or a new one (shown and renewed in Settings later)."""
-    if await get_setting_value("flash") is None:
-        await save_setting("flash", {"token": os.environ.get("FLASH_TOKEN") or secrets.token_urlsafe(32)})
+async def board_tokens() -> list[tuple[str, int]]:
+    """[(upload token, controller id)] of every board whose revision isn't retired."""
+    rows = await q_all("SELECT c.id, c.upload_token FROM controllers c JOIN revisions r ON r.id = c.revision_id "
+                       "WHERE r.status <> 'retired' ORDER BY c.id")
+    return [(r["upload_token"], r["id"]) for r in rows if r["upload_token"]]
 
 
-async def check_flash_token(request: Request) -> None:
-    token = (await flash_settings()).get("token")
+def token_board(tokens: list[tuple[str, int]], given: str) -> int | None:
+    """The board whose token this is (compared in constant time against every one)."""
+    found = None
+    for token, cid in tokens:
+        if secrets.compare_digest(given.encode(), token.encode()) and found is None:
+            found = cid
+    return found
+
+
+async def check_flash_token(request: Request) -> int:
+    """The board an upload is for, by its token (Authorization: Bearer <the board's upload token>)."""
     given = request.headers.get("authorization", "")
-    if not token or not secrets.compare_digest(given.encode(), f"Bearer {token}".encode()):
-        raise HTTPException(401, "flash token missing or wrong (Authorization: Bearer <token>)")
+    cid = token_board(await board_tokens(), given[7:]) if given.startswith("Bearer ") else None
+    if cid is None:
+        raise HTTPException(401, "upload token missing or wrong: each board has its own (Projects › the project › "
+                                 "Controllers, or Settings › Firmware upload); Authorization: Bearer <token>")
+    return cid
+
+
+def mcu_chip(mcu: str | None) -> str:
+    """The chip name the flash backends use for a library MCU ("ESP32-C6" → "esp32c6", "RP2040" → "rp2040")."""
+    return re.sub(r"[^a-z0-9]", "", (mcu or "").lower())
+
+
+def board_info(b: dict) -> dict:
+    """What capture gets to know about the board an upload is for (it checks the upload's chip against it)."""
+    t = b["controller"]["type"]
+    return {"controller_id": b["controller"]["id"], "label": b["label"], "name": b["controller"]["name"],
+            "mcu": t["mcu"], "family": t["flash_family"], "chip": mcu_chip(t["mcu"]) if t["flash_family"] else ""}
+
+
+async def start_flash(body: dict, cid: int, switch: str = "ask") -> httpx.Response:
+    """Hand an upload for board cid to capture: with the board it's for, and, when that's not the board on the
+    bench, the bench question (switch: yes | ask; no = refused here). Then watch it (watch_flash)."""
+    if switch not in SWITCH_BENCH:
+        raise HTTPException(422, "switch_bench must be yes, no or ask")
+    b = await bench_of(cid)
+    if b is None:
+        raise HTTPException(401, "this upload token's board is gone")
+    if b["revision"]["status"] == "retired":
+        raise HTTPException(409, f"{b['revision']['name']} is retired: its boards' upload tokens don't work")
+    now = await bench_id()
+    body = {**body, "board": board_info(b), "bench": None}
+    if now != cid:
+        cur = await bench_of(now)
+        if switch == "no":
+            raise HTTPException(409, f"this upload is for {b['label']}, but the bench has {cur['label'] if cur else 'no board'}: "
+                                     "put it on the bench and upload again (custom_tracker_switch_bench = no)")
+        body["bench"] = {"switch": switch, "from": cur["label"] if cur else None}
+    try:
+        r = await capture.post("/flash", json=body, timeout=60)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code == 200:
+        task = asyncio.create_task(watch_flash(r.json()["id"], cid))
+        watchers.add(task)
+        task.add_done_callback(watchers.discard)
+    return r
+
+
+watchers: set[asyncio.Task] = set()
+
+
+async def watch_flash(job_id: int, cid: int) -> None:
+    """Follow an upload until it ends: switch the bench when it waits for that and the upload said yes, and store
+    what was flashed on the board once it's done (the controller's last firmware)."""
+    next_try = 0.0
+    while True:
+        await asyncio.sleep(WATCH_S)
+        try:
+            r = await capture.get(f"/flash/{job_id}", params={"after": 1 << 30})
+        except httpx.HTTPError:
+            continue
+        if r.status_code == 404:
+            return  # capture restarted: the job is gone
+        j = r.json()
+        q = j.get("question") or {}
+        if j["status"] == "waiting_bench" and q.get("auto") and time.monotonic() >= next_try:
+            try:
+                await switch_bench_for(j)
+            except HTTPException as e:
+                log.warning("upload %d: can't switch the bench yet: %s", job_id, e.detail)
+                next_try = time.monotonic() + AUTO_RETRY_S
+        if j["status"] in ("done", "failed", "cancelled"):
+            if j["status"] == "done":
+                await save_firmware(cid, j)
+            return
+
+
+async def save_firmware(cid: int, job: dict) -> None:
+    m = job.get("meta") or {}
+    fw = {**{k: m.get(k) for k in ("project", "env", "version", "git", "source", "host")},
+          "at": datetime.fromtimestamp(job.get("finished") or time.time(), timezone.utc).isoformat(),
+          "chip": job.get("chip") or None, "mac": job.get("mac"), "job": job["id"]}
+    await q_all("UPDATE controllers SET firmware = %s WHERE id = %s RETURNING id", (Jsonb(fw), cid))
+
+
+async def switch_bench_for(job: dict) -> dict:
+    """Put the board an upload waits for on the bench (as the bench menu does: a powered board is switched off
+    first; not while recording), then tell capture to go on."""
+    if job.get("status") != "waiting_bench":
+        raise HTTPException(409, "this upload isn't waiting for the bench")
+    cid = (job.get("board") or {}).get("controller_id")
+    if await recording():
+        raise HTTPException(409, "a session is recording: stop it before the bench can change")
+    if await bench_id() != cid:
+        b = await bench_of(cid)
+        if b is None:
+            raise HTTPException(404, "the board this upload is for is gone")
+        if b["revision"]["status"] == "retired":
+            raise HTTPException(409, f"{b['revision']['name']} is retired: its boards can't go on the bench")
+        st = await capture_get("/status")
+        if ((st or {}).get("ppk2") or {}).get("dut_power"):
+            try:
+                await capture.post("/ppk2/dut", json={"on": False, "by": "flash"})
+            except httpx.HTTPError as e:
+                raise HTTPException(502, f"capture service unreachable: {e}") from e
+        await push_bench(b)
+    try:
+        r = await capture.post(f"/flash/{job['id']}/answer", json={"choice": "switch"})
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, (r.json() or {}).get("detail", r.text))
+    return r.json()
+
+
+async def flash_boards() -> list[dict]:
+    """Every board with its upload token and the firmware on it, for Settings › Firmware upload (retired ones too,
+    marked: their tokens don't work)."""
+    rows = await q_all("SELECT c.id, c.name, c.upload_token, c.firmware, c.type_id, r.id AS revision_id, "
+                       "r.name AS revision, r.status, p.id AS project_id, p.name AS project "
+                       "FROM controllers c JOIN revisions r ON r.id = c.revision_id JOIN projects p ON p.id = r.project_id "
+                       "ORDER BY lower(p.name), (r.status = 'retired'), r.id DESC, c.id")
+    types, by_name = await projects.library_rows(q_all)
+    bid = await bench_id()
+    out = []
+    for r in rows:
+        t = projects.type_info(types[r["type_id"]], by_name)
+        out.append({"controller_id": r["id"], "name": r["name"], "token": r["upload_token"], "firmware": r["firmware"],
+                    "project_id": r["project_id"], "project": r["project"], "revision_id": r["revision_id"],
+                    "revision": r["revision"], "retired": r["status"] == "retired", "type": t["name"],
+                    "mcu": t["mcu"], "flash_family": t["flash_family"], "default_power": t["default_power"],
+                    "on_bench": r["id"] == bid, "label": f"{r['project']} · {r['name']}"})
+    return out
 
 
 @app.get("/api/flash/settings")
 async def get_flash_settings():
-    """The upload token (anyone who can open the web UI can see it, like the MCP token) and the OTA port."""
-    return {**await flash_settings(), "ota_port": OTA_PUBLIC_PORT if OTA_PORT else None}
+    """Each board's upload token (anyone who can open the web UI can see them, like the MCP tokens) and the OTA
+    port."""
+    return {"boards": await flash_boards(), "ota_port": OTA_PUBLIC_PORT if OTA_PORT else None}
 
 
-@app.post("/api/flash/token")
-async def new_flash_token():
-    """A new upload token; the old one stops working at once."""
-    await save_setting("flash", {**await flash_settings(), "token": secrets.token_urlsafe(32)})
-    return await flash_settings()
+@app.post("/api/flash/boards/{cid:int}/token")
+async def new_flash_token(cid: int):
+    """A new upload token for one board; the old one stops working at once."""
+    r = await q_one("UPDATE controllers SET upload_token = %s, updated_at = now() WHERE id = %s RETURNING id",
+                    (secrets.token_urlsafe(24), cid))
+    if r is None:
+        raise HTTPException(404, "no such controller")
+    return next(b for b in await flash_boards() if b["controller_id"] == cid)
 
 
-async def ota_token() -> str | None:
-    return (await flash_settings()).get("token")
-
-
-async def ota_submit(image: bytes, ip: str) -> int | None:
-    """An Arduino OTA upload: its app image as a flash job like any upload (recording question in the web UI)."""
+async def ota_submit(image: bytes, ip: str, cid: int) -> int | None:
+    """An Arduino OTA upload: its app image as a flash job like any upload, for the board whose token was the
+    password (recording and bench questions in the web UI only: espota can't ask)."""
     try:
-        r = await capture.post("/flash", json=ota.app_only_job(image, ip), timeout=60)
-    except httpx.HTTPError as e:
-        log.warning("OTA upload from %s: capture unreachable: %s", ip, e)
+        r = await start_flash(ota.app_only_job(image, ip), cid, "ask")
+    except HTTPException as e:
+        log.warning("OTA upload from %s refused: %s", ip, e.detail)
         return None
     if r.status_code != 200:
         log.warning("OTA upload from %s refused: %s", ip, r.text[:200])
@@ -1502,14 +1653,19 @@ async def ota_result(job_id: int) -> bool:
 
 @app.post("/api/flash")
 async def flash(request: Request):
-    """Start a flash: {images: [{offset, data_b64}], chip, flash_mode, flash_freq, flash_size, on_recording, meta}.
-    Returns the job; follow it with GET /api/flash/{id}?after=<lines seen>."""
-    await check_flash_token(request)
+    """Start a flash: {images: [{offset, data_b64}], chip, flash_mode, flash_freq, flash_size, on_recording,
+    switch_bench (yes | no | ask), meta}, with the board's upload token. Returns the job; follow it with
+    GET /api/flash/{id}?after=<lines seen>."""
+    cid = await check_flash_token(request)
     try:
-        r = await capture.post("/flash", content=await request.body(), headers={"content-type": "application/json"},
-                               timeout=60)
-    except httpx.HTTPError as e:
-        raise HTTPException(502, f"capture service unreachable: {e}") from e
+        body = await request.json()
+    except ValueError as e:
+        raise HTTPException(422, "the upload isn't JSON") from e
+    if not isinstance(body, dict):
+        raise HTTPException(422, "the upload isn't a JSON object")
+    body.pop("board", None)  # the api says which board, from the token
+    body.pop("bench", None)
+    r = await start_flash(body, cid, body.pop("switch_bench", None) or "ask")
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
 
@@ -1520,7 +1676,7 @@ async def flash_latest(request: Request):
 
 @app.get("/api/flash/jobs")
 async def flash_jobs(request: Request):
-    """The last uploads since capture started, newest first."""
+    """The last uploads since capture started, newest first (each with the board it was for)."""
     return await forward(request, "/flash/jobs")
 
 
@@ -1541,9 +1697,21 @@ async def flash_now(job_id: int, request: Request):
     return await forward(request, f"/flash/{job_id}/now")
 
 
+class FlashChoiceIn(BaseModel):
+    choice: str
+
+
 @app.post("/api/flash/{job_id:int}/answer")
-async def flash_answer(job_id: int, request: Request):
-    """What to do with a running recording: {choice: keep|stop|cancel}. From the UI or the upload script."""
+async def flash_answer(job_id: int, body: FlashChoiceIn, request: Request):
+    """The recording question {choice: keep|stop|after|cancel}, or the bench question {choice: switch|cancel}: switch
+    puts the upload's board on the bench, then it flashes. From the UI or the upload script; never from an agent."""
+    if body.choice == "switch":
+        if request.headers.get("x-pst-client") == "mcp":
+            raise HTTPException(403, "agents don't switch the bench for an upload")
+        r = await capture.get(f"/flash/{job_id}", params={"after": 1 << 30})
+        if r.status_code != 200:
+            raise HTTPException(r.status_code, (r.json() or {}).get("detail", r.text))
+        return await switch_bench_for(r.json())
     return await forward(request, f"/flash/{job_id}/answer")
 
 

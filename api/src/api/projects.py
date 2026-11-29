@@ -397,7 +397,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 # the api ------------------------------------------------------------------------------------------------------------
 P_COLS = "id, name, notes, profile_id, wake_threshold_ua, log_baud, streams, created_at, updated_at"
 R_COLS = "id, project_id, name, status, notes, overrides, sensors, power, created_at, updated_at"
-C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, created_at, updated_at"
+C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 
 

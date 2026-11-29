@@ -87,6 +87,8 @@ class FlashIn(BaseModel):
     full_flash: bool = False
     power: str = ""  # ppk2 | usb; "": the family's default (esp32: ppk2, rp2: usb)
     meta: dict = {}
+    board: dict | None = None  # the board it's for (the api, from the upload token); its chip is checked
+    bench: dict | None = None  # not the board on the bench: {switch: yes | ask, from} (the api)
 
     def request(self) -> FlashRequest:
         try:
@@ -96,7 +98,7 @@ class FlashIn(BaseModel):
         options = {"flash_mode": self.flash_mode, "flash_freq": self.flash_freq, "flash_size": self.flash_size,
                    "app_only": self.app_only} if self.family == "esp32" else {}
         return FlashRequest(images, self.chip, self.family, options, self.meta, self.on_recording,
-                            self.when_asleep, self.full_flash, self.power)
+                            self.when_asleep, self.full_flash, self.power, self.board, self.bench)
 
 
 class ModuleEventIn(BaseModel):

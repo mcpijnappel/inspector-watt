@@ -2,6 +2,7 @@
   // The project's sessions (mockup screen 7), newest first: this revision's, or all of the project's; a controller
   // filter. The Sessions page has the same filters for comparing and deleting.
   import { api, type Project, type Revision, type SessionSummary } from '../../lib/api';
+  import { fwText, sessionFirmware } from '../../lib/firmware';
   import { fmtAmps, fmtCharge, fmtSpan, fmtStarted } from '../../lib/format';
   import { router } from '../../lib/router.svelte';
 
@@ -42,7 +43,7 @@
 <section class="panel">
   <div class="s-tablewrap">
     <table class="s-table">
-      <thead><tr><th>#</th><th>Name</th><th>Controller</th>{#if scope === 'all'}<th>Revision</th>{/if}<th>Started</th><th class="num">Length</th><th class="num">Avg current</th><th class="num">Charge</th></tr></thead>
+      <thead><tr><th>#</th><th>Name</th><th>Controller</th>{#if scope === 'all'}<th>Revision</th>{/if}<th>Firmware</th><th>Started</th><th class="num">Length</th><th class="num">Avg current</th><th class="num">Charge</th></tr></thead>
       <tbody>
         {#each shown as s (s.id)}
           <tr>
@@ -50,13 +51,14 @@
             <td><a href="#/sessions/{s.id}">{s.name}</a>{#if s.status === 'running'}<span class="rec"> recording</span>{/if}</td>
             <td>{s.controller_name ?? '–'}</td>
             {#if scope === 'all'}<td>{s.revision_name ?? '–'}</td>{/if}
+            <td>{#if sessionFirmware(s.config)}<span class="fw">{fwText(sessionFirmware(s.config))}</span>{:else}<span class="faint">unknown</span>{/if}</td>
             <td class="mono">{fmtStarted(s.started_at)}</td>
             <td class="num mono">{fmtSpan(s.duration_s)}</td>
             <td class="num mono">{fmtAmps(s.avg_current_a)}</td>
             <td class="num mono">{fmtCharge(s.charge_c)}</td>
           </tr>
         {:else}
-          <tr><td colspan="8" class="s-empty">{loaded ? 'No sessions here yet. Put a controller on the bench and record.' : 'Loading…'}</td></tr>
+          <tr><td colspan="9" class="s-empty">{loaded ? 'No sessions here yet. Put a controller on the bench and record.' : 'Loading…'}</td></tr>
         {/each}
       </tbody>
     </table>

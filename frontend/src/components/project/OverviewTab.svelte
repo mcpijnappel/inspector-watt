@@ -4,6 +4,7 @@
   // bench board's last session.
   import { api, type Overview, type Project, type Revision } from '../../lib/api';
   import { bus } from '../../lib/bus.svelte';
+  import { fwText } from '../../lib/firmware';
   import { fmtAmps, fmtCharge, fmtSpan, fmtStarted } from '../../lib/format';
   import { projectHref } from '../../lib/projects';
 
@@ -40,12 +41,13 @@
   </div>
   <div class="s-tablewrap">
     <table class="s-table">
-      <thead><tr><th>Controller</th><th class="num">Sleep</th><th class="num">Average</th><th class="num">Per wake</th><th class="num">Battery ({capacity} mAh)</th><th>Last session</th></tr></thead>
+      <thead><tr><th>Controller</th><th>Firmware on it</th><th class="num">Sleep</th><th class="num">Average</th><th class="num">Per wake</th><th class="num">Battery ({capacity} mAh)</th><th>Last session</th></tr></thead>
       <tbody>
         {#each ov?.controllers ?? [] as c (c.id)}
           {@const s = c.session}
           <tr>
             <td class="who"><b>{c.name}</b>{#if c.on_bench}<span class="bench">BENCH</span>{/if}<span class="sub">{c.type}</span></td>
+            <td>{#if c.firmware}<span class="fw">{fwText(c.firmware)}</span>{:else}<span class="faint">unknown</span>{/if}</td>
             <td class="num mono">{s?.sleep_a != null ? fmtAmps(s.sleep_a) : '–'}</td>
             <td class="num mono">{s?.avg_a != null ? fmtAmps(s.avg_a) : '–'}</td>
             <td class="num mono">{s?.wake_c != null ? fmtCharge(s.wake_c) : '–'}</td>
@@ -53,7 +55,7 @@
             <td>{#if s}<a href="#/sessions/{s.id}">#{s.id} {s.name}</a><span class="sub">{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{s.profile ? '' : ' · no phase rules'}</span>{:else}<span class="faint">no sessions yet</span>{/if}</td>
           </tr>
         {:else}
-          <tr><td colspan="6" class="s-empty">{ov ? `No controllers in ${rev.name} yet.` : 'Loading…'} {#if ov}<a href={projectHref(project.id, 'controllers', rev.id)}>Add one</a>{/if}</td></tr>
+          <tr><td colspan="7" class="s-empty">{ov ? `No controllers in ${rev.name} yet.` : 'Loading…'} {#if ov}<a href={projectHref(project.id, 'controllers', rev.id)}>Add one</a>{/if}</td></tr>
         {/each}
       </tbody>
     </table>

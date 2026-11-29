@@ -80,6 +80,8 @@ button, input, select { font: inherit; color: inherit; }
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }
 .faint { color: var(--faint); }
+/* a firmware version (what the tracker flashed on a board) */
+.fw { font-family: var(--mono); font-size: 12px; background: var(--flash-bg); color: var(--flash); border-radius: 4px; padding: 1px 6px; overflow-wrap: anywhere; white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }

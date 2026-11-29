@@ -264,7 +264,7 @@ The gear icon in the top bar:
 The `mcp` service lets AI agents (Claude Code, other MCP clients) list and analyse sessions, search the
 serial log, summarise cycles, estimate battery life, look at the live measurement, read the board's USB console
 and recent firmware uploads, and edit phase rules and cycle types. Hardware control is off unless you switch
-it on (below). It never flashes firmware and can't see the upload token.
+it on (below). It never flashes firmware and can't see the upload tokens.
 
 - This machine: `claude mcp add --transport http inspector-watt http://localhost:8300/mcp`
 - Other machines on the network: switch it on in **Settings → Agents** and copy the command shown there
@@ -323,9 +323,17 @@ them, add an ask rule such as `"ask": ["Bash(pio run *upload*)"]` to the firmwar
 
 With the sensor's own USB port connected (5 V blocked, see [Requirements](#requirements)), a build on any
 machine on the network goes to the tracker, which flashes it with esptool (ESP32) or picotool (RP2040 /
-RP2350, [below](#rp2040--rp2350)). The PPK2 keeps powering an ESP32 sensor the whole time. Every way needs the **upload token**: Settings → Firmware upload
-shows it; put it in the environment variable `PST_FLASH_TOKEN` on the machine you upload from. Settings →
-Firmware upload also shows each setup below with this tracker's address filled in.
+RP2350, [below](#rp2040--rp2350)). The PPK2 keeps powering an ESP32 sensor the whole time.
+
+Every way needs an **upload token**, and **each board has its own**: Projects › the project › Controllers
+and Settings → Firmware upload show it (Copy / New). The token says which board the upload is for, so use
+one PlatformIO environment per board. The tracker checks that the build's chip fits that board (the
+library's MCU). If that board isn't the one on the bench, the tracker asks "switch the bench to it?" (that
+powers the board on the bench off) in the web UI and in the terminal running the upload. Switching needs
+the recording stopped, so with a recording running, the recording question comes first. Nobody answering
+within 5 minutes means refused. A retired revision's tokens don't work. Settings → Firmware upload shows
+each setup below per board, with this tracker's address and the board's token filled in. Once flashed,
+the board remembers the firmware (project, env, version, git), and new sessions on it store that version.
 
 **PlatformIO.** Put [`tools/pst_flash.py`](tools/pst_flash.py) next to `platformio.ini` (or download it from
 Settings → Firmware upload), add an environment and run `pio run -e xiao_c6_tracker -t upload`:
@@ -335,6 +343,8 @@ extends = env:seeed_xiao_esp32c6
 upload_protocol = custom
 extra_scripts = post:pst_flash.py
 custom_tracker_url = http://<tracker>:8080
+custom_tracker_token = <this board's upload token>
+; custom_tracker_switch_bench = ask    ; yes | no | ask, when this board isn't the one on the bench
 ; custom_tracker_on_recording = ask    ; ask | keep | stop | after | cancel
 ; custom_tracker_when_asleep = wait    ; wait | always | cycle (default: Settings → Firmware upload)
 ; custom_tracker_full_flash = yes      ; write every image, also those already on the board
@@ -347,11 +357,11 @@ custom_tracker_url = http://<tracker>:8080
 extends = env:seeed_xiao_esp32c6
 upload_protocol = espota
 upload_port = <tracker address>
-upload_flags = --auth=${sysenv.PST_FLASH_TOKEN}
+upload_flags = --auth=<this board's upload token>
 ```
 Only the app goes over OTA: the tracker reads the partition table from the chip, writes the app into the
-factory partition (else `ota_0`) and erases otadata so it boots. A running recording is asked about in the
-web UI only. It works on the local network, not through a reverse proxy, and the uploading machine must
+factory partition (else `ota_0`) and erases otadata so it boots. The password says which board it is; a
+running recording, and switching the bench to that board, are asked about in the web UI only. It works on the local network, not through a reverse proxy, and the uploading machine must
 accept the tracker's TCP connection back (a firewall may block it). A refused upload (not an app image,
 another flash running) fails at once; one that's accepted but fails while flashing ends after espota's
 5-minute wait with "No response from device".
@@ -359,13 +369,13 @@ another flash running) fails at once; one that's accepted but fails while flashi
 **ESP-IDF, arduino-cli and anything else**, with the same `pst_flash.py` as a command (Python 3.8+, no
 packages):
 ```sh
-export PST_URL=http://<tracker>:8080 PST_FLASH_TOKEN=...
+export PST_URL=http://<tracker>:8080 PST_FLASH_TOKEN=<the board's upload token>   # or --token
 idf.py build && python pst_flash.py build/        # ESP-IDF: flasher_args.json + project_description.json
 python pst_flash.py build/esp32.esp32.XIAO_ESP32C6/   # arduino-cli compile --export-binaries
 python pst_flash.py firmware.merged.bin           # esptool merge-bin, espflash save-image --merge
 python pst_flash.py firmware.bin                  # an app image alone: placed like an OTA upload
 python pst_flash.py 0x0 boot.bin 0x8000 partitions.bin 0x10000 app.bin
-python pst_flash.py --help                        # --chip, --on-recording, --when-asleep, --full-flash, --power, --dry-run
+python pst_flash.py --help                        # --token, --switch-bench, --chip, --on-recording, --when-asleep, --full-flash, --power, --dry-run
 ```
 The chip comes from the build or the image header. A merged image is split along its own partition table
 (bootloader, partition table, the partitions that hold data), so the erased gaps in it don't wipe the
@@ -488,7 +498,8 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
 | Detail recording stops writing files | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
 | Containers restart for no reason (Bazzite) | Run compose through `./dc`, not `docker compose` from `/home/...`. |
-| Upload says "flash token missing or wrong" | `PST_FLASH_TOKEN` must be the token from `/api/flash/settings`. |
+| Upload says "upload token missing or wrong" | Each board has its own token (Settings → Firmware upload): `custom_tracker_token`, `--token` or `PST_FLASH_TOKEN` must be one of them, of a revision that isn't retired. |
+| Upload says "this upload is for esp32c3, but …'s chip is ESP32-C6" | The token belongs to another board than the build: use that board's env, or its token. |
 | OTA upload stops at "Waiting for device..." | The tracker couldn't connect back to the uploading machine: allow incoming TCP from the tracker there (the port espota picks is random; `upload_flags = --host_port=...` fixes it). |
 | Flash fails: "USB port didn't appear" | `ls -l /dev/dut-usb` while the sensor is awake: install the udev rule again (it has a `dut-usb` line now), check the adapter's cable. |
 | Firmware thinks USB is connected with the console closed | Something else opens the port: usually ModemManager, which the udev rule stops. |
@@ -575,7 +586,6 @@ each project's log speed in Projects.
 | `OTA_PORT`, `OTA_BIND` | 3232, as `WEB_BIND` | Arduino OTA endpoint (UDP) for PlatformIO's `espota` uploads |
 | `API_PORT`, `CAPTURE_PORT`, `MCP_PORT`, `DB_PORT` | 8000, 8100, 8300, 5432 | on 127.0.0.1 only |
 | `MCP_TOKEN` | – | first start only; then Settings → Agents |
-| `FLASH_TOKEN` | random | upload token, first start only; then `/api/flash/settings` |
 | `IMAGE_TAG` | latest | published image version for `./dc pull` (`sim` in `sim.env`) |
 | `DB_PASSWORD`, `LOG_LEVEL`, `UID`, `GID` | tracker, INFO, 1000, 1000 | |
 

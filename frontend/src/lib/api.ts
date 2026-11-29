@@ -78,17 +78,36 @@ export type UsbStatus = SourceStatus & {
   menu: { title: string; options: { key: string; label: string }[]; at: number; prompt: string } | null;
 };
 
-export type FlashQuestion = { kind: 'recording'; session_id: number; session_name: string; options: { choice: FlashChoice; label: string }[] };
-export type FlashChoice = 'keep' | 'stop' | 'after' | 'cancel';
+/** waiting_choice: what to do with the running recording (switching: the upload is for another board, so the
+ * recording can't keep running). waiting_bench: switch the bench to the board the upload is for? (auto: the upload
+ * said yes, the tracker does it by itself). */
+export type FlashQuestion =
+  | { kind: 'recording'; session_id: number; session_name: string; switching?: boolean; options: { choice: FlashChoice; label: string }[] }
+  | { kind: 'bench'; controller_id: number; to: string; from: string | null; auto: boolean; options: { choice: FlashChoice; label: string }[] };
+export type FlashChoice = 'keep' | 'stop' | 'after' | 'cancel' | 'switch';
+/** The board an upload is for, found by its upload token. */
+export type FlashJobBoard = { controller_id: number; label: string; name: string; mcu: string | null; family: string | null; chip: string };
+/** What the tracker last flashed on a board (a controller), stamped on the sessions recorded on it. */
+export type Firmware = { project?: string | null; env?: string | null; version?: string | null; git?: string | null; source?: string | null;
+  host?: string | null; at: string; chip?: string | null; mac?: string | null; job?: number };
+/** A board with its upload token, for Settings → Firmware upload and the controller cards. */
+export type FlashBoard = { controller_id: number; name: string; label: string; token: string; firmware: Firmware | null; project_id: number; project: string;
+  revision_id: number; revision: string; retired: boolean; type: string; mcu: string | null; flash_family: 'esp32' | 'rp2' | null;
+  default_power: 'ppk2' | 'usb' | null; on_bench: boolean };
 export type FlashJob = {
   id: number;
-  status: 'queued' | 'waiting_choice' | 'waiting_recording' | 'waiting_wake' | 'preparing' | 'waking' | 'flashing' | 'done' | 'failed' | 'cancelled';
+  status: 'queued' | 'waiting_choice' | 'waiting_recording' | 'waiting_bench' | 'waiting_wake' | 'preparing' | 'waking' | 'flashing' | 'done' | 'failed' | 'cancelled';
   created: number;
   finished: number | null;
   progress: number;
   error: string | null;
   question: FlashQuestion | null;
   choice: FlashChoice | null;
+  /** waiting_bench's answer: switch or cancel. */
+  bench_choice: 'switch' | 'cancel' | null;
+  /** The board it's for (by its upload token); bench: not the board on the bench (switch: yes | ask). */
+  board: FlashJobBoard | null;
+  bench: { switch: 'yes' | 'ask'; from: string | null } | null;
   /** The recording that got a 'flash' event. */
   session_id: number | null;
   power_cycled: boolean;
@@ -180,6 +199,8 @@ export type ControllerForm = { revision_id: number; name: string; type_id: numbe
 export type ProjectController = ControllerForm & {
   id: number; type: CtlType; inputs: PowerOption[]; limit_mv: number | null; settings: Resolved; from: ResolvedFrom;
   sessions: number; last_session: { id: number; name: string; started_at: string } | null; on_bench: boolean;
+  /** What the tracker last flashed on it (null: never). */
+  firmware: Firmware | null;
 };
 /** One part of a revision: a sensor (or switch, memory, ...) from the sensor library, or a plain part. */
 export type Sensor = { id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string };
@@ -210,7 +231,7 @@ export type Bench = {
 export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status'];
   controllers: { id: number; name: string; type: string; kind: CtlType['kind']; power_input: string; voltage_mv: number; limit_mv: number | null; on_bench: boolean }[] };
 /** The project's home: per controller, its last session's numbers. */
-export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number;
+export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null;
   session: { id: number; name: string; started_at: string; duration_s: number; avg_a: number | null; status: string; voltage_mv?: number;
     sleep_a?: number | null; sleep_phase?: string | null; wake_c?: number | null; wakes?: number | null; battery_days?: number | null; profile?: string;
     phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null };
@@ -722,8 +743,8 @@ export const api = {
   flashCancel: (id: number) => req<FlashJob>('POST', `/api/flash/${id}/cancel`),
   flashNow: (id: number) => req<FlashJob>('POST', `/api/flash/${id}/now`),
   /** ota_port: the Arduino OTA endpoint's UDP port (null: switched off). */
-  flashSettings: () => req<{ token: string | null; ota_port: number | null }>('GET', '/api/flash/settings'),
-  newFlashToken: () => req<{ token: string | null }>('POST', '/api/flash/token'),
+  flashSettings: () => req<{ boards: FlashBoard[]; ota_port: number | null }>('GET', '/api/flash/settings'),
+  newFlashToken: (controllerId: number) => req<FlashBoard>('POST', `/api/flash/boards/${controllerId}/token`),
 
   presets: () => req<Preset[]>('GET', '/api/presets'),
   savePreset: (name: string, config: Partial<SessionForm>) => req<Preset>('POST', '/api/presets', { name, config }),
