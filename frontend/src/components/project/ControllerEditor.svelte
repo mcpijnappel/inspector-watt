@@ -1,10 +1,10 @@
 <script lang="ts">
   // Add or edit a project's controller: one real board. What it is comes from the controller library (a dev board,
   // a module or a bare chip), then how it's fed (its power input, default voltage and a lower limit if wanted), its
-  // notes, and the project settings it overrides.
+  // notes, and the project settings it overrides (its log speed and stream uses: the Logs and buses tab).
   import { api, type Ctl, type CtlSummary, type Profile, type Project, type ProjectController, type Revision } from '../../lib/api';
   import { range, volts } from '../../lib/controllers';
-  import { BAUDS, KIND_WORDS, parseMv, parseNum } from '../../lib/projects';
+  import { KIND_WORDS, parseMv, parseNum } from '../../lib/projects';
 
   type Props = { project: Project; rev: Revision; ctl?: ProjectController; types: CtlSummary[]; profiles: Profile[]; onsaved: (p: Project) => void; oncancel: () => void };
   let { project, rev, ctl, types, profiles, onsaved, oncancel }: Props = $props();
@@ -23,7 +23,6 @@
   let maxText = $state(c0?.max_mv != null ? (c0.max_mv / 1000).toFixed(2) : '');
   let notes = $state(c0?.notes ?? '');
   let wakeMa = $state(c0?.overrides.wake_threshold_ua != null ? String(c0.overrides.wake_threshold_ua / 1000) : '');
-  let logBaud = $state<number | ''>(c0?.overrides.log_baud ?? '');
   let profileId = $state<number | ''>(c0?.overrides.profile_id ?? '');
   let entry = $state<Ctl | null>(null);
   let busy = $state(false);
@@ -62,11 +61,10 @@
     if (typeId == null) return void (error = 'Pick what it is from the library.');
     const overrides: Record<string, number> = {};
     if (wakeMa.trim()) overrides.wake_threshold_ua = parseNum(wakeMa) * 1000;
-    if (logBaud !== '') overrides.log_baud = logBaud;
     if (profileId !== '') overrides.profile_id = profileId;
     const body = {
       revision_id: rev.id, name: name.trim(), type_id: typeId, power_input: inputs.length ? powerInput : '',
-      voltage_mv: parseMv(voltsText), max_mv: maxText.trim() ? parseMv(maxText) : null, notes, overrides: { ...(c0?.overrides.streams ? { streams: c0.overrides.streams } : {}), ...overrides },
+      voltage_mv: parseMv(voltsText), max_mv: maxText.trim() ? parseMv(maxText) : null, notes, overrides: { ...(c0?.overrides.streams ? { streams: c0.overrides.streams } : {}), ...(c0?.overrides.log_baud != null ? { log_baud: c0.overrides.log_baud } : {}), ...overrides },
     };
     if (!body.name) return void (error = 'Give it a name, e.g. C6 #1.');
     if (!Number.isFinite(body.voltage_mv)) return void (error = 'Check the voltage.');
@@ -109,12 +107,6 @@
     <label class="field">Limit<span class="input-unit"><input type="text" inputmode="decimal" bind:value={maxText} placeholder={input?.max_mv ? (input.max_mv / 1000).toFixed(2) : ''} /><span class="muted">V</span></span>
       <span class="hint">{input?.max_mv ? `Empty: the input's ${volts(input.max_mv)}` : 'Nothing goes above it'}</span></label>
     <label class="field">Wake threshold<span class="input-unit"><input type="text" inputmode="decimal" bind:value={wakeMa} placeholder={String(project.wake_threshold_ua / 1000)} /><span class="muted">mA</span></span><span class="hint">Empty: the project's</span></label>
-    <label class="field">Log speed
-      <select class="input" bind:value={logBaud}>
-        <option value="">the project's</option>
-        {#each BAUDS as b (b)}<option value={b}>{b} baud</option>{/each}
-      </select>
-    </label>
     <label class="field">Phase rules
       <select class="input" bind:value={profileId}>
         <option value="">the project's</option>

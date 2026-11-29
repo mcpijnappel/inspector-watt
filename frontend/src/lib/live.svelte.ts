@@ -53,6 +53,8 @@ class LiveStore {
   private epoch = 0;
   private gen = -1;
   private seqs: Record<string, number> = {};
+  /** Sources whose recent lines were fetched (the main log's come with every connect). */
+  private filled = new Set<string>();
   private retry = 0;
   private zoomStack: Range[] = [];
   private selToken = 0;
@@ -296,7 +298,26 @@ class LiveStore {
     if (epoch !== this.epoch) return;
     this.seqs = {};
     this.logs = {};
+    this.filled = new Set(main ? [main] : []);
     if (main) this.addLines(main, lines);
+  }
+
+  /** A log tab of another source is shown: its recent lines, once (new ones come over the WebSocket). */
+  async fill(source: string) {
+    if (this.filled.has(source)) return;
+    this.filled.add(source);
+    const epoch = this.epoch;
+    const total = this.status?.sources[source]?.lines ?? 0;
+    if (!total) return;
+    const lines = await api.sourceLines(source, Math.max(-1, total - 1 - 400), 400).catch(() => []);
+    if (epoch !== this.epoch || !lines.length) return;
+    // the WebSocket may have brought newer lines meanwhile: these go in front of them
+    const have = this.logs[source] ?? NO_LINES;
+    const first = have[0]?.seq ?? Infinity;
+    const older = lines.filter((l) => l.seq < first).map((l) => ({ ...l, x: l.sample_idx == null ? null : l.sample_idx * PERIOD }));
+    if (!have.length) return this.addLines(source, lines);
+    const all = older.concat(have);
+    this.logs = { ...this.logs, [source]: all.length > MAX_LINES ? all.slice(all.length - MAX_LINES) : all };
   }
 
   private async catchUpMain(epoch: number) {

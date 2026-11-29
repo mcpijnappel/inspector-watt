@@ -1,7 +1,8 @@
 <script lang="ts">
   // One project: its name and notes, the hardware revision shown (current first; switch, add a copy, edit), and the
-  // tabs Overview | Controllers | Sensors | Phases | Sessions (#/projects/<id>/<tab>?rev=<revision id>).
+  // tabs Overview | Controllers | Sensors | Logs and buses | Phases | Sessions (#/projects/<id>/<tab>?rev=<revision id>).
   import ControllersTab from '../components/project/ControllersTab.svelte';
+  import LogsTab from '../components/project/LogsTab.svelte';
   import OverviewTab from '../components/project/OverviewTab.svelte';
   import PhasesTab from '../components/project/PhasesTab.svelte';
   import ProjectForm from '../components/project/ProjectForm.svelte';
@@ -21,6 +22,7 @@
 
   const TABS = [
     { id: 'overview', label: 'Overview' }, { id: 'controllers', label: 'Controllers' }, { id: 'sensors', label: 'Sensors' },
+    { id: 'logs', label: 'Logs and buses' },
     { id: 'phases', label: 'Phases' }, { id: 'sessions', label: 'Sessions' },
   ];
   const current = $derived(TABS.some((t) => t.id === tab) ? tab! : 'overview');
@@ -182,6 +184,7 @@
         {#if current === 'overview'}<OverviewTab {project} {rev} />
         {:else if current === 'controllers'}<ControllersTab {project} {rev} onchange={changed} />
         {:else if current === 'sensors'}<SensorsTab {project} {rev} onchange={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />
+        {:else if current === 'logs'}<LogsTab {project} {rev} onchange={() => load().then(() => bench.refresh())} />
         {:else if current === 'phases'}<PhasesTab {project} {rev} onchange={changed} />
         {:else}<SessionsTab {project} {rev} />{/if}
       {/key}

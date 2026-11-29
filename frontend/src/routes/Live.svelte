@@ -130,17 +130,25 @@
     }
   }
 
-  // The main log (the UART adapter's by default): its tab and status line.
+  // The log tabs: the main log (the UART adapter's by default), then every other source that's an extra log or has
+  // lines (an off one is live only), then the board's USB console. The project's Logs and buses tab sets the uses.
+  const USE_WORDS = { main: 'main log', extra: 'extra log, stored', bus: 'bus', off: 'off, not stored' } as const;
   const mainSrc = $derived(st?.main_log ? st.sources[st.main_log] : undefined);
-  const mainStatus = $derived.by(() => {
-    if (!st) return '';
-    if (!mainSrc) return `No main log · ${live.lines.length} lines`;
-    const m = mainSrc as typeof mainSrc & { connected?: boolean; baud?: number };
+  const otherLogs = $derived(Object.values(st?.sources ?? {})
+    .filter((s) => s.id !== st?.main_log && s.id !== 'usb' && (s.use === 'extra' || s.lines > 0))
+    .sort((a, b) => Number(b.use === 'extra') - Number(a.use === 'extra') || a.label.localeCompare(b.label)));
+  function statusOf(s: typeof mainSrc, n: number): string {
+    if (!s) return `No main log · ${n} lines`;
+    const m = s as typeof s & { connected?: boolean; baud?: number };
     const conn = m.connected == null ? '' : ` ${m.connected ? 'connected' : 'offline'}`;
-    return `${m.label}${conn}${m.baud ? ` · ${m.baud} baud` : ''} · ${live.lines.length} lines`;
-  });
-  // The tab actually shown: a saved USB tab falls back to the main log when the board's USB isn't there.
-  const shownTab = $derived(usb.tab === 'usb' && live.status?.sources.usb ? 'usb' : 'uart');
+    return `${m.label}${conn}${m.baud ? ` · ${m.baud} baud` : ''} · ${USE_WORDS[m.use]} · ${n} lines`;
+  }
+  // The tab actually shown: a saved tab falls back to the main log when its source isn't there (or is the main log).
+  const shownTab = $derived(usb.tab === 'usb' && st?.sources.usb ? 'usb' : otherLogs.some((s) => s.id === usb.tab) ? usb.tab : 'main');
+  const shownSrc = $derived(shownTab === 'main' || shownTab === 'usb' ? mainSrc : st?.sources[shownTab]);
+  const shownLines = $derived(shownTab === 'main' || shownTab === 'usb' ? live.lines : live.logs[shownTab] ?? []);
+  $effect(() => { if (shownTab !== 'main' && shownTab !== 'usb') void live.fill(shownTab); });
+  const manyTabs = $derived(!!st?.sources.usb || otherLogs.length > 0);
   // The logic analyzer module: the Bus panel shows when it's installed and switched on.
   $effect(() => bus.watch());
 </script>
@@ -254,11 +262,12 @@
     </div>
 
     <div class="logwrap">
-      {#if usb.tab === 'usb' && live.status?.sources.usb}
+      {#if shownTab === 'usb'}
         <UsbConsole head={logTabs} />
       {:else}
-      <LogPanel lines={live.lines} selected={selected?.seq ?? null} onselect={(l) => (selected = selected?.seq === l.seq ? null : l)}
-        timeOf={(l) => fmtClock(l.wall)} follow={!live.paused} status={mainStatus} head={live.status?.sources.usb ? logTabs : undefined} />
+      <LogPanel lines={shownLines} selected={selected && selected.source === shownLines[0]?.source ? selected.seq : null} onselect={(l) => (selected = selected?.seq === l.seq && selected.source === l.source ? null : l)}
+        timeOf={(l) => fmtClock(l.wall)} follow={!live.paused} status={statusOf(shownSrc, shownLines.length)} head={manyTabs ? logTabs : undefined}
+        empty={shownTab === 'main' ? 'No serial data yet' : 'No lines from this source yet'} />
       {/if}
     </div>
   </div>
@@ -266,7 +275,10 @@
 
 {#snippet logTabs()}
   <div class="seg" role="group" aria-label="Log source">
-    <button type="button" aria-pressed={shownTab === 'uart'} onclick={() => usb.setTab('uart')}>{mainSrc?.label ?? 'Log'}</button>
+    <button type="button" aria-pressed={shownTab === 'main'} title="The main log: phases, resets, wake reasons, the chart's markers" onclick={() => usb.setTab('main')}>{mainSrc?.label ?? 'Log'}</button>
+    {#each otherLogs as s (s.id)}
+      <button type="button" aria-pressed={shownTab === s.id} class:off={s.use !== 'extra'} title={`${s.label}: ${USE_WORDS[s.use]}`} onclick={() => usb.setTab(s.id)}>{s.label}</button>
+    {/each}
     {#if live.status?.sources.usb}
       <button type="button" aria-pressed={shownTab === 'usb'} onclick={() => usb.setTab('usb')}
         title="The board's own USB console">USB{#if live.status?.sources.usb?.wanted && live.status.sources.usb.menu && usb.tab !== 'usb'}<span class="badge" aria-label="menu waiting"></span>{/if}</button>
@@ -275,6 +287,7 @@
 {/snippet}
 
 <style>
+  .seg button.off { font-style: italic; }
   .badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--warn); }
   .sub.bad { color: var(--rec); display: block; text-decoration: none; }
   a.sub.bad:hover { text-decoration: underline; }

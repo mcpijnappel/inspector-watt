@@ -34,6 +34,9 @@ def test_resolve_streams_defaults_setting_and_board():
     got = resolve_streams({"analyzer:uart0": {"use": "main"}}, None)
     assert got == {"uart": {"use": "extra"}, "usb": {"use": "off"}, "analyzer:uart0": {"use": "main"}}
     assert module_streams(got, "analyzer") == {"uart0": {"use": "main"}}
+    # an override that sets only a speed keeps the default use
+    assert resolve_streams({"uart": {"baud": 9600}}, 115200)["uart"] == {"use": "main", "baud": 9600}
+    assert resolve_streams({"analyzer:uart0": {"baud": 9600}}, None)["analyzer:uart0"] == {"use": "off", "baud": 9600}
 
 
 def test_check_streams():
@@ -44,6 +47,10 @@ def test_check_streams():
                 {"uart": {"use": "main", "baud": True}}):
         with pytest.raises(StreamsError):
             check_streams(bad)
+    assert check_streams({"uart": {"baud": 9600}}, partial=True) == {"uart": {"baud": 9600}}
+    for bad in ({"uart": {"baud": 9600}}, {"uart": {}}):
+        with pytest.raises(StreamsError):
+            check_streams(bad, partial=bad == {"uart": {}})
 
 
 def test_bench_streams(monkeypatch):

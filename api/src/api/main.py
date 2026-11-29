@@ -973,6 +973,47 @@ async def push_streams_when_up() -> None:
     log.warning("could not tell capture the bench and its stream uses")
 
 
+OUR_SOURCES = {"uart": ("UART adapter", True), "usb": ("Board USB", False)}  # label, has a speed to set
+
+
+def port_text(port: str | None) -> str:
+    return "simulated" if (port or "").startswith("sim://") else (port or "")
+
+
+async def stream_sources() -> list[dict]:
+    """The serial sources and buses this bench has, for the Logs and buses tab: [{id, kind serial | bus, label,
+    module?, comes_from, present, speed (it has one to set), status}]. Ours (the UART adapter, the board's USB) and
+    every module's provides; status: capture's (a serial source) or the module's health (a bus). A module's UART used
+    as a bus is its serial source with the use "bus", so its bus entry for it (kind uart) isn't a row of its own."""
+    caps = {x["id"]: x for x in (await capture_get("/sources") or [])}
+    out = []
+    for sid, (label, speed) in OUR_SOURCES.items():
+        st = caps.get(sid)
+        if sid == "uart":
+            where = port_text(st["port"]) if st else "no UART adapter set up (UART_PORT in .env)"
+        else:
+            where = f"the board's own USB · {port_text(st['port'])}" if st and st.get("port") else "no USB port set up (USB_PORT in .env)"
+        out.append({"id": sid, "kind": "serial", "label": label, "module": None, "comes_from": where,
+                    "present": st is not None, "speed": speed, "status": st})
+    abouts: dict[str, dict] = {}
+    for kind in ("serial", "bus"):
+        for pr in await module_api.provides(kind):
+            if kind == "bus" and pr["id"] == "uart":
+                continue
+            name = pr["module"]
+            if name not in abouts:
+                abouts[name] = await module_api.about(name)
+            a = abouts[name]
+            sid = f"{name}:{pr['id']}"
+            pins = modules.wiring_of(a, pr["id"])
+            where = (f"{a['title']} {'pin' if len(pins) == 1 else 'pins'} {', '.join(pins)}" if pins
+                     else f"{a['title']}, not wired (Settings → Modules)")
+            out.append({"id": sid, "kind": kind, "label": pr["label"], "module": name, "comes_from": where,
+                        "present": a["installed"], "speed": kind == "serial",
+                        "status": caps.get(sid) if kind == "serial" else {"health": a["health"], "wired": bool(pins)}})
+    return out
+
+
 @app.get("/api/streams")
 async def get_streams():
     """What every serial source is for with the board on the bench (set on its project, revision or controller), and
@@ -1734,4 +1775,4 @@ chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_
 controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
 projects.setup(app, projects.Deps(lambda *a: q_one(*a), lambda *a: q_all(*a), Jsonb, lambda: mcp_settings(),
                                   lambda: bench_id(), lambda cid: bench_changed(cid), lambda: recording(),
-                                  lambda r, cap: project_overview(r, cap)))
+                                  lambda r, cap: project_overview(r, cap), lambda: stream_sources()))

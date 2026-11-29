@@ -1,8 +1,9 @@
 <script lang="ts">
   // A hardware revision: name, status (current / old / retired), notes, its power input when it's built on a bare
-  // chip or module, and the project settings it overrides (phase rules, wake threshold, log speed).
+  // chip or module, and the project settings it overrides (phase rules, wake threshold; its log speed and stream
+  // uses: the Logs and buses tab).
   import { api, type Profile, type Project, type Revision, type RevisionForm } from '../../lib/api';
-  import { BAUDS, parseMv, parseNum } from '../../lib/projects';
+  import { parseMv, parseNum } from '../../lib/projects';
 
   let { project, rev, onsaved, oncancel }: { project: Project; rev: Revision; onsaved: (p: Project) => void; oncancel: () => void } = $props();
 
@@ -57,12 +58,6 @@
     </label>
     <label class="field">Wake threshold<span class="input-unit"><input type="text" inputmode="decimal" bind:value={wakeMa} placeholder={String(project.wake_threshold_ua / 1000)} /><span class="muted">mA</span></span>
       <span class="hint">Empty: the project's</span></label>
-    <label class="field">Log speed
-      <select class="input" value={form.overrides.log_baud ?? ''} onchange={(e) => (form.overrides.log_baud = pick((e.target as HTMLSelectElement).value))}>
-        <option value="">the project's ({project.log_baud})</option>
-        {#each BAUDS as b (b)}<option value={b}>{b} baud</option>{/each}
-      </select>
-    </label>
     {#if rev.single || !rev.controllers.length}
       <fieldset class="field wide power">
         <legend>Power input <span class="hint">for a bare chip or module on your PCB (dev boards bring their own)</span></legend>
