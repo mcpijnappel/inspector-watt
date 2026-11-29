@@ -698,8 +698,9 @@ export const api = {
   projectStreams: (id: number, rev?: number | null) => req<StreamsView>('GET', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`),
   setProjectStreams: (id: number, body: StreamsIn, rev?: number | null) =>
     req<StreamsView>('PUT', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`, body),
-  /** Its sessions move to Scratch. */
-  deleteProject: (id: number) => req<{ deleted: number; sessions_moved: number; to: number }>('DELETE', `/api/projects/${id}`),
+  /** Its sessions move to Scratch, or with 'delete' go too, for good. */
+  deleteProject: (id: number, sessions: 'scratch' | 'delete' = 'scratch') =>
+    req<{ deleted: number; sessions_deleted: number; sessions_moved: number; to: number | null }>('DELETE', `/api/projects/${id}?sessions=${sessions}`),
   /** Scratch's controller for a library entry (made the first time), or its Generic board (type_id null) with the
    *  voltage and max given: put it on the bench with bench.switchTo. */
   scratchBoard: (b: { type_id: number | null; voltage_mv?: number; max_mv?: number }) => req<ProjectController>('POST', '/api/scratch/board', b),

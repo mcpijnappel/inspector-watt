@@ -6,6 +6,7 @@
   //   Sessions: this project's sessions; a session (#/p/<id>/sessions/<sid>) and Compare (#/p/<id>/compare?…) open here.
   // Scratch (built in): no revision bar (it has one), can't be deleted or renamed.
   import ControllersTab from '../components/project/ControllersTab.svelte';
+  import DeleteProject from '../components/project/DeleteProject.svelte';
   import LogsTab from '../components/project/LogsTab.svelte';
   import OverviewTab from '../components/project/OverviewTab.svelte';
   import PhasesTab from '../components/project/PhasesTab.svelte';
@@ -94,14 +95,13 @@
       return p;
     });
   }
-  async function removeProject() {
-    await act(async () => {
-      await api.deleteProject(id);
-      bench.refresh();
-      projects.refresh();
-      router.forget(id);
-      location.hash = '#/projects';
-    });
+  /** After the Delete popup: its sessions moved to Scratch or went too. */
+  function projectGone() {
+    confirm = null;
+    bench.refresh();
+    projects.refresh();
+    router.forget(id);
+    location.hash = '#/projects';
   }
   async function removeRevision() {
     if (!rev) return;
@@ -152,13 +152,9 @@
         <ProjectForm {project} oncancel={() => (editing = null)} onsaved={changed} />
         {#if project.scratch}
           <p class="small muted">Scratch is built in: it keeps its name and can't be deleted.</p>
-        {:else if confirm === 'project'}
-          <div class="s-confirm">Delete {project.name} with its revisions, controllers and parts? Its {project.sessions} session{project.sessions === 1 ? '' : 's'} move to Scratch.
-            <button class="btn small danger" type="button" disabled={busy} onclick={removeProject}>Delete</button>
-            <button class="btn small ghost" type="button" onclick={() => (confirm = null)}>Cancel</button>
-          </div>
         {:else}
           <div><button class="btn small ghost" type="button" onclick={() => (confirm = 'project')}>Delete project…</button></div>
+          {#if confirm === 'project'}<DeleteProject {project} ondeleted={projectGone} onclose={() => (confirm = null)} />{/if}
         {/if}
       </section>
     {/if}

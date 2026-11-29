@@ -188,3 +188,24 @@ def test_move_a_session_and_a_deleted_projects_sessions_go_to_scratch(api):
     assert r["sessions_moved"] == 1
     s = c.get(f"/api/sessions/{sid}").json()
     assert (s["project_name"], s["revision_name"], s["controller_id"]) == ("Scratch", "Scratch", None)
+
+
+def test_deleting_a_project_with_its_sessions(api):
+    c, _cap, url = api
+    door = c.post("/api/projects", json={"name": "Door sensor"}).json()
+    keep = new_session(url, "kept elsewhere")
+    gone = [new_session(url, n) for n in ("a", "b")]
+    for sid in gone:
+        assert c.post(f"/api/sessions/{sid}/move", json={"project_id": door["id"]}).status_code == 200
+    assert c.delete(f"/api/projects/{door['id']}?sessions=nope").status_code == 422
+    running = new_session(url, "rec", "running")
+    sql(url, "UPDATE sessions SET project_id = %s WHERE id = %s", (door["id"], running))
+    assert c.delete(f"/api/projects/{door['id']}?sessions=delete").status_code == 409  # one of them records
+    assert c.get(f"/api/sessions/{gone[0]}").status_code == 200  # nothing went
+    sql(url, "UPDATE sessions SET project_id = NULL WHERE id = %s", (running,))
+    r = c.delete(f"/api/projects/{door['id']}?sessions=delete").json()
+    assert (r["sessions_deleted"], r["sessions_moved"]) == (2, 0)
+    for sid in gone:
+        assert c.get(f"/api/sessions/{sid}").status_code == 404
+    assert c.get(f"/api/sessions/{keep}").status_code == 200
+    assert c.get(f"/api/projects/{door['id']}").status_code == 404

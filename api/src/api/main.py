@@ -313,13 +313,18 @@ async def delete_session(sid: int):
     s = await get_session(sid)
     if s["status"] == "running":
         raise HTTPException(409, "stop the session first")
+    await remove_session(sid)
+    return {"deleted": sid}
+
+
+async def remove_session(sid: int) -> None:
+    """A session for good: its rows (summaries, logs, events, raw segment list) and its files."""
     async with pool.connection() as conn:
         async with conn.transaction():
             await conn.execute("DELETE FROM rollup_10ms WHERE session_id = %s", (sid,))
             await conn.execute("DELETE FROM log_lines WHERE session_id = %s", (sid,))  # every source
             await conn.execute("DELETE FROM sessions WHERE id = %s", (sid,))  # cascades events + raw_segments
     shutil.rmtree(DATA_DIR / "sessions" / str(sid), ignore_errors=True)
-    return {"deleted": sid}
 
 
 # data -----------------------------------------------------------------------------------------------------
@@ -1842,4 +1847,5 @@ chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_
 controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
 projects.setup(app, projects.Deps(lambda *a: q_one(*a), lambda *a: q_all(*a), Jsonb, lambda: mcp_settings(),
                                   lambda: bench_id(), lambda cid: bench_changed(cid), lambda: recording(),
-                                  lambda r, cap: project_overview(r, cap), lambda: stream_sources()))
+                                  lambda r, cap: project_overview(r, cap), lambda: stream_sources(),
+                                  lambda sid: remove_session(sid)))

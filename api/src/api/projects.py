@@ -466,7 +466,8 @@ STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 class Deps:
     """What the routes need from main.py."""
 
-    def __init__(self, q_one, q_all, Jsonb, mcp_settings, bench_id, bench_changed, recording, overview, sources=None):
+    def __init__(self, q_one, q_all, Jsonb, mcp_settings, bench_id, bench_changed, recording, overview, sources=None,
+                 delete_session=None):
         self.q_one, self.q_all, self.Jsonb = q_one, q_all, Jsonb
         self.mcp_settings = mcp_settings  # async () -> dict
         self.bench_id = bench_id  # async () -> controller id on the bench, or None
@@ -474,6 +475,7 @@ class Deps:
         self.recording = recording  # async () -> bool
         self.overview = overview  # async (revision view, capacity_mah) -> {controllers: [...], sensors: {...} | None}
         self.sources = sources  # async () -> the serial sources and buses this bench has (main.py: stream_sources)
+        self.delete_session = delete_session  # async (session id) -> None: a session for good (main.py: remove_session)
 
 
 async def library_rows(q_all) -> tuple[dict[int, dict], dict[str, dict]]:
@@ -685,9 +687,9 @@ def setup(app, d: Deps) -> None:
         return await full(pid)
 
     @app.delete("/api/projects/{pid:int}")
-    async def delete_project(pid: int, request: Request):
-        """With its revisions, controllers and sensors; its sessions move to Scratch (without a controller). Not
-        Scratch itself."""
+    async def delete_project(pid: int, request: Request, sessions: Literal["scratch", "delete"] = "scratch"):
+        """With its revisions, controllers and sensors. Its sessions move to Scratch (without a controller), or with
+        sessions=delete go too, for good. Not Scratch itself."""
         people_only(request)
         p = await get_project(pid)
         if p.get("scratch"):
@@ -695,10 +697,18 @@ def setup(app, d: Deps) -> None:
         if await bench_in(pid=pid):
             raise HTTPException(409, "a board of this project is on the bench: pick another one first")
         sp, sr = await scratch_ids()
+        if sessions == "delete":
+            mine = await q_all("SELECT id, status FROM sessions WHERE project_id = %s", (pid,))
+            if any(s["status"] == "running" for s in mine):
+                raise HTTPException(409, "a session of this project is recording: stop it first")
+            for s in mine:
+                await d.delete_session(s["id"])
+            await q_one("DELETE FROM projects WHERE id = %s RETURNING id", (pid,))
+            return {"deleted": pid, "sessions_deleted": len(mine), "sessions_moved": 0, "to": None}
         moved = await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = NULL WHERE project_id = %s "
                             "RETURNING id", (sp, sr, pid))
         await q_one("DELETE FROM projects WHERE id = %s RETURNING id", (pid,))
-        return {"deleted": pid, "sessions_moved": len(moved), "to": sp}
+        return {"deleted": pid, "sessions_deleted": 0, "sessions_moved": len(moved), "to": sp}
 
     # revisions
     @app.post("/api/projects/{pid:int}/revisions")
