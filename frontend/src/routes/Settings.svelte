@@ -2,7 +2,6 @@
   // Settings: one section at a time (#/settings/<section>), picked from the list on the left (a dropdown on phones).
   import AgentsSection from '../components/settings/AgentsSection.svelte';
   import ControllersSection from '../components/settings/ControllersSection.svelte';
-  import DevicesSection from '../components/settings/DevicesSection.svelte';
   import FirmwareSection from '../components/settings/FirmwareSection.svelte';
   import HealthSection from '../components/settings/HealthSection.svelte';
   import LibrarySection from '../components/settings/LibrarySection.svelte';
@@ -15,12 +14,12 @@
 
   let { section }: { section?: string } = $props();
 
-  // The Library: today's boards, the controller library, and the chips and sensors (those only with a module that
-  // decodes buses: the logic analyzer).
+  // The Library: the controller library (MCUs, modules, dev boards), and the chips and sensors (those only with a
+  // module that decodes buses: the logic analyzer). The real boards live in their projects (Projects in the top bar).
   $effect(() => bus.watch());
   const library = $derived(bus.analyzer != null);
   const SECTIONS = $derived([
-    { id: 'devices', label: 'Library', hint: library ? 'Boards, controllers, chips and sensors' : 'Boards and controllers (MCUs, modules, dev boards)' },
+    { id: 'devices', label: 'Library', hint: library ? 'Controllers, chips and sensors' : 'Controllers: MCUs, modules, dev boards' },
     { id: 'profiles', label: 'Phase profiles', hint: 'Phase rules, cycle types, record presets' },
     { id: 'measurement', label: 'Measurement & safety', hint: 'Idle power-off, spike filter, batteries' },
     { id: 'firmware', label: 'Firmware upload', hint: 'Upload status, token, build setup' },
@@ -30,8 +29,8 @@
     { id: 'health', label: 'System health', hint: 'PPK2 stream, UART, services' },
   ]);
   const KEY = 'pst.settings.section';
-  // Sub-pages of the Library: #/settings/controllers, and #/settings/library for chips and sensors (kept while the
-  // module list is still loading, so a link to it doesn't jump to Boards first)
+  // Sub-pages of the Library: #/settings/controllers (also #/settings/devices), and #/settings/library for chips and
+  // sensors (kept while the module list is still loading, so a link to it doesn't jump to Controllers first)
   const SUB: Record<string, string> = { library: 'devices', controllers: 'devices' };
   const known = (id: string | null | undefined) =>
     !!id && (SECTIONS.some((s) => s.id === id) || id === 'controllers' || (id === 'library' && (library || !bus.modulesKnown)));
@@ -69,11 +68,11 @@
     <main class="content settings">
       {#if current === 'devices'}
         <div class="subtabs" role="tablist" aria-label="Library">
-          <a role="tab" href="#/settings/devices" aria-selected={page === 'devices'}>Boards</a>
-          <a role="tab" href="#/settings/controllers" aria-selected={page === 'controllers'}>Controllers</a>
+          <a role="tab" href="#/settings/controllers" aria-selected={page !== 'library'}>Controllers</a>
           {#if library}<a role="tab" href="#/settings/library" aria-selected={page === 'library'}>Chips and sensors</a>{/if}
         </div>
-        {#if page === 'library'}{#if library}<LibrarySection />{/if}{:else if page === 'controllers'}<ControllersSection />{:else}<DevicesSection />{/if}
+        {#if page === 'library'}{#if library}<LibrarySection />{/if}{:else}<ControllersSection />{/if}
+        <p class="muted small boards">Your real boards are in their projects: <a class="inline" href="#/projects">Projects</a>.</p>
       {:else if current === 'profiles'}<ProfilesSection />
       {:else if current === 'measurement'}<MeasurementSection />
       {:else if current === 'firmware'}<FirmwareSection />
@@ -102,6 +101,9 @@
   .subtabs a:hover { background: none; color: var(--text); }
   .subtabs a[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
   .content { min-width: 0; }
+  .boards { margin: 16px 0 0; font-size: 12px; }
+  .boards a.inline { display: inline; padding: 0; color: var(--accent); }
+  .boards a.inline:hover { background: none; text-decoration: underline; }
   @media (max-width: 760px) {
     .page { padding: 12px; }
     .layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }

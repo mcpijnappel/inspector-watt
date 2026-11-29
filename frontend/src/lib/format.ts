@@ -123,3 +123,8 @@ export function fmtSpan(s: number): string {
 export function devPath(p: string | null | undefined): string {
   return p ? p.replace(/^\/host-dev\//, '/dev/') : '–';
 }
+
+/** A session's board for people: "Project · controller" (what's left of it), or null. */
+export function boardOf(s: { project_name?: string | null; controller_name?: string | null }): string | null {
+  return [s.project_name, s.controller_name].filter(Boolean).join(' · ') || null;
+}

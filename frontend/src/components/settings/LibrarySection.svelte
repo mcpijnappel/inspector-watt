@@ -137,7 +137,7 @@
               <button type="button" aria-pressed={filter.bus === v} onclick={() => (filter.bus = v as Filter['bus'])}>{label}</button>
             {/each}
           </div>
-          <label class="onboard"><input type="checkbox" bind:checked={filter.onBoard} /> On a board</label>
+          <label class="onboard"><input type="checkbox" bind:checked={filter.onBoard} /> In a project</label>
         </div>
         <div class="frow">
           <select class="input" bind:value={filter.tag} aria-label="Measures">
@@ -162,7 +162,7 @@
       <div class="items">
         {#each shown as c (c.id)}
           <button type="button" class="item" aria-current={chip?.id === c.id} onclick={() => { selected = c.name; confirm = null; }}>
-            <span class="nm">{c.name}{#if c.boards.length}<span class="used" title="On {c.boards.join(', ')}">{c.boards.length}</span>{/if}</span>
+            <span class="nm">{c.name}{#if c.boards.length}<span class="used" title="In {c.boards.join(', ')}">{c.boards.length}</span>{/if}</span>
             <span class="meta">{c.body.kind || c.body.vendor || '–'} · {c.body.buses.map((b) => b.bus === 'i2c' ? `${(b.addresses ?? []).slice(0, 2).map((a) => hex(a)).join(', ')}${(b.addresses ?? []).length > 2 ? '…' : ''}` : 'SPI').join(' · ')}</span>
             <span class="tags">
               {#if c.source === 'built-in'}<span class="tag">built in</span>
@@ -210,7 +210,7 @@
             <button class="btn small ghost" type="button" onclick={() => (confirm = null)}>Cancel</button>
           </div>
         {:else if confirm === 'restore'}
-          <div class="s-confirm">Put {chip.name} back to the built-in table? The changes are lost; boards keep using it.
+          <div class="s-confirm">Put {chip.name} back to the built-in table? The changes are lost; projects keep using it.
             <button class="btn small primary" type="button" disabled={busy} onclick={() => act(() => api.restoreChip(chip.id))}>Back to built in</button>
             <button class="btn small ghost" type="button" onclick={() => (confirm = null)}>Cancel</button>
           </div>
@@ -221,7 +221,7 @@
           <div><dt>Buses</dt><dd>{buses.map(busName).join(' and ')}</dd></div>
           <div><dt>Type</dt><dd>{t.category ? CATEGORY_NAMES[t.category] : '–'}</dd></div>
           <div><dt>Measures</dt><dd>{(t.tags ?? []).map((x) => TAG_NAMES[x]).join(', ') || '–'}</dd></div>
-          <div><dt>On boards</dt><dd>{chip.boards.join(', ') || '–'}</dd></div>
+          <div><dt>In projects</dt><dd>{chip.boards.join(', ') || '–'}</dd></div>
           {#if chip.source !== 'built-in' && (t.datasheet || t.datasheet_url)}<div><dt>Datasheet</dt><dd>{#if t.datasheet_url}<a href={t.datasheet_url} target="_blank" rel="noreferrer">{t.datasheet || 'link'}</a>{:else}{t.datasheet}{/if}</dd></div>{/if}
         </dl>
         {#if t.notes}<p class="small muted notes">{t.notes}</p>{/if}

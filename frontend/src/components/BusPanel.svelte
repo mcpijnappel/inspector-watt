@@ -9,7 +9,7 @@
   import { ax, chipStats, every, fold, hx, leaf, leaves, pollEvery, summary, switchesOf, toItems, type Item, type Node } from '../lib/busfold';
   import { namer } from '../lib/busnames';
   import { library, onBus } from '../lib/chips.svelte';
-  import { devices } from '../lib/devices.svelte';
+  import { bench } from '../lib/bench.svelte';
   import { fmtClock } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { outside } from '../lib/outside';
@@ -28,7 +28,7 @@
   let collapsed = $state(stored(FOLD_KEY) === '1');
 
   $effect(() => (shut || source ? undefined : bus.use()));
-  $effect(() => { void devices.activeId; if (!source) void bus.loadChips(); });
+  $effect(() => { void bench.revisionId; if (!source) void bus.loadChips(); });
   $effect(() => library.ensure());
 
   const MAX_ROWS = 2000, MAX_CHILDREN = 400;
@@ -245,11 +245,11 @@
         {#if editing.port == null && a != null && a >= 0x70 && a <= 0x77 && !library.get(draftType)}
           <label class="check"><input type="checkbox" bind:checked={draftSwitch} /> I2C switch: its writes open ports</label>
         {/if}
-        <p class="hint">Kept with {source ? source.board ?? 'this board' : devices.active?.name ?? 'the board on the bench'} (Settings → Library → Boards). Tables: <a href="#/settings/library">Sensor library</a>.</p>
+        <p class="hint">Kept in the parts of {source ? source.board ?? 'this board' : bench.now ? `${bench.now.project.name} ${bench.now.revision.name}` : 'the board on the bench'} (Projects → Sensors). Tables: <a href="#/settings/library">Sensor library</a>.</p>
         {#if saveError}<p class="error">{saveError}</p>{/if}
         <div class="actions">
           <button class="btn small ghost" type="button" onclick={() => (editing = null)}>Cancel</button>
-          <button class="btn small primary" type="submit" disabled={!source && devices.activeId == null}>Save</button>
+          <button class="btn small primary" type="submit" disabled={!source && bench.revisionId == null}>Save</button>
         </div>
       </form>
     {/if}
@@ -309,7 +309,7 @@
           {#if !source && bus.last}<span>{(bus.last.to - bus.last.from).toFixed(0)} s: {bus.last.found} messages{folded ? ` → ${rows.length} rows` : ''}{bus.last.truncated ? ' (cut off: a pin may be noisy, check the wiring)' : ''}</span>{/if}
           <label class="opt"><input type="checkbox" bind:checked={folded} /> Fold loops and runs</label>
           {#if switches.size}<label class="opt"><input type="checkbox" bind:checked={showSwitch} /> Switch port writes</label>{/if}
-          {#if !source && devices.activeId == null}<span class="hint">Pick the board on the bench to name chips</span>{/if}
+          {#if !source && bench.revisionId == null}<span class="hint">Pick the board on the bench to name chips</span>{/if}
           {#if source && !source.setChip}<span class="hint">This recording has no board: chips can't be named here</span>{/if}
         </div>
       </div>

@@ -6,6 +6,7 @@
   import { api, type FlashJob } from '../../lib/api';
   import { copyText } from '../../lib/copy';
   import { devPath, fmtClock } from '../../lib/format';
+  import { bench } from '../../lib/bench.svelte';
   import { live } from '../../lib/live.svelte';
   import SectionHead from './SectionHead.svelte';
 
@@ -35,6 +36,10 @@
   let token = $state<string | null>(null);
   let otaPort = $state<number | null>(null);
   let board = $state<Board>(saved<Board>(BOARD_KEY, ['esp', 'rp'], 'esp'));
+  // The board switch follows the controller on the bench (its flash family); you can still look at the other one.
+  const benchBoard = $derived<Board | null>(({ esp32: 'esp', rp2: 'rp' } as Record<string, Board>)[bench.now?.controller.type.flash_family ?? ''] ?? null);
+  $effect(() => bench.ensure());
+  $effect(() => { void bench.controllerId; if (benchBoard) board = benchBoard; });
   let wayPick = $state<Way>(saved<Way>(WAY_KEY, ['pio', 'ota', 'idf', 'cli', 'other'], 'pio'));
   // A way the other board doesn't have (OTA, ESP-IDF on an RP): its PlatformIO tab.
   const way = $derived<Way>(WAYS[board].some((w) => w.id === wayPick) ? wayPick : 'pio');
@@ -242,9 +247,12 @@ python pst_flash.py build/blink.uf2`);
     <!-- Two levels: the board first (big), then its build systems as tabs under it. -->
     <div class="board" role="group" aria-label="Board">
       {#each BOARDS as b (b.id)}
-        <button type="button" aria-pressed={board === b.id} onclick={() => { board = b.id; keep(BOARD_KEY, b.id); }}>{b.label}</button>
+        <button type="button" aria-pressed={board === b.id} onclick={() => { board = b.id; keep(BOARD_KEY, b.id); }}>{b.label}{#if benchBoard === b.id}<span class="onbench">bench</span>{/if}</button>
       {/each}
     </div>
+    {#if bench.now}
+      <p class="faint small benchline">On the bench: {bench.now.label} ({bench.now.controller.type.name}{bench.now.controller.type.flash_family ? '' : ': the tracker can\'t flash it yet'}).</p>
+    {/if}
     <div class="tabs" role="group" aria-label="Build system">
       {#each WAYS[board] as w (w.id)}
         <button type="button" aria-pressed={way === w.id} onclick={() => { wayPick = w.id; keep(WAY_KEY, w.id); }}>{w.label}</button>
@@ -417,6 +425,8 @@ python pst_flash.py build/blink.uf2`);
   .tabs button[aria-pressed='true'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
   .seg { flex-wrap: wrap; }
   .plain { font-family: var(--font); }
+  .onbench { margin-left: 6px; font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: 4px; padding: 1px 5px; letter-spacing: 0.04em; text-transform: uppercase; }
+  .benchline { margin: -4px 0 0; }
   .seg.tiny button { padding: 3px 9px; font-size: 12px; }
   .addr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg); }
   .addr .input { min-height: 30px; width: 240px; max-width: 100%; font-family: var(--mono); font-size: 12px; }

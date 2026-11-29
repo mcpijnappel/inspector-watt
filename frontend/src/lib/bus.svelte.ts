@@ -3,7 +3,7 @@
 
 import { api, type ModuleInfo } from './api';
 import type { Chip, Chips } from './busfold';
-import { devices } from './devices.svelte';
+import { bench } from './bench.svelte';
 import { live } from './live.svelte';
 
 const MAX_EVENTS = 6000; // a decode sends up to 5000
@@ -157,9 +157,9 @@ class Bus {
     }
   }
 
-  /** Load the chip names of the board on the bench, once per board. */
+  /** Load the chip names of the board on the bench (its revision's parts), once per revision. */
   async loadChips() {
-    const id = devices.activeId;
+    const id = bench.revisionId;
     if (id == null || id === this.chipsOf) return;
     try {
       this.chips = await api.busChips(id);
@@ -167,10 +167,10 @@ class Bus {
     } catch { /* shown as plain addresses */ }
   }
 
-  /** Name a chip, give it a type from the sensor library or mark it as an I2C switch, for the board on the bench
-   * (nothing left: the chip comes off the board's list). */
+  /** Name a chip, give it a type from the sensor library or mark it as an I2C switch, in the parts of the bench
+   * board's revision (nothing left: the chip comes off the list). */
   async setChip(key: string, chip: Chip) {
-    const id = devices.activeId;
+    const id = bench.revisionId;
     if (id == null) throw new Error('Pick the board on the bench first (top bar)');
     const next = { ...this.chips };
     const name = (chip.name ?? '').trim();

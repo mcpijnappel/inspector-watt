@@ -238,11 +238,11 @@
   const view = $derived(zoom ?? full);
 
   $effect(() => {
-    const dev = sessA?.device_id;
+    const dev = sessA?.revision_id;
     if (dev != null && busA.length) api.busChips(dev).then((c) => (chipsA = c)).catch(() => {});
   });
   $effect(() => {
-    const dev = sessB?.device_id;
+    const dev = sessB?.revision_id;
     if (dev != null && busB.length) api.busChips(dev).then((c) => (chipsB = c)).catch(() => {});
   });
   const P = 1e-5;

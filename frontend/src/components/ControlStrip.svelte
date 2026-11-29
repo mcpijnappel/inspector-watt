@@ -2,7 +2,7 @@
   // The live page's controls in one place: Board power + voltage, live/pause, record, save.
   import { api } from '../lib/api';
   import { fmtClock, fmtDuration } from '../lib/format';
-  import { devices } from '../lib/devices.svelte';
+  import { bench } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
   import RecordMenu from './RecordMenu.svelte';
   import SaveMenu from './SaveMenu.svelte';
@@ -34,9 +34,9 @@
     return rememberedVolts();
   }
 
-  /** The device's default voltage; without a device the one you last switched on at (default 3.70 V). */
+  /** The bench board's default voltage; without one the one you last switched on at (default 3.70 V). */
   function rememberedVolts(): string {
-    if (devices.active) return (devices.active.voltage_mv / 1000).toFixed(2);
+    if (bench.now) return (bench.now.controller.voltage_mv / 1000).toFixed(2);
     try {
       const v = localStorage.getItem(VOLTS_KEY);
       if (v) return v;

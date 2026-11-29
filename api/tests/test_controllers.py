@@ -25,6 +25,8 @@ class FakeDb:
         r = await self.q_all(sql, p)
         return r[0] if r else None
 
+    boards: list = []  # project controllers: (name, type id)
+
     def _new(self, kind, name, based_on, body, source, agent, checked):
         if (kind == "mcu") != (based_on is None):
             raise AssertionError("CHECK (kind = 'mcu') = (based_on IS NULL)")
@@ -66,6 +68,8 @@ class FakeDb:
             return [{"id": r["id"]} for r in by_name(p[0])]
         if s.startswith("SELECT id, body, based_on, source, checked FROM controller_types WHERE lower(name)"):
             return by_name(p[0])
+        if s.startswith("SELECT p.name || ' · ' || r.name || ' · ' || c.name AS name FROM controllers"):
+            return [{"name": f"Garden node · Rev A · {n}"} for n, t in self.boards if t == p[0]]
         if s.startswith("DELETE FROM controller_types"):
             if any(r["based_on"] == p[0] for r in self.rows.values()):
                 raise AssertionError("ON DELETE RESTRICT")
@@ -226,6 +230,9 @@ def test_a_board_on_its_mcu(db):
     assert c.put(f"/api/controllers/{mid}", json={**MCU, "name": "TESTCHIP2"}).json()["used_by"] == ["Test board"]
     assert db.rows[b["id"]]["body"]["based_on"] == "TESTCHIP2" and db.rows[b["id"]]["based_on"] == mid
     assert c.get(f"/api/controllers/{b['id']}").json()["problems"] == []
+    db.boards = [("C6 #1", b["id"])]  # a project's real board is built on it
+    assert c.delete(f"/api/controllers/{b['id']}").json()["detail"] == "used by Garden node · Rev A · C6 #1"
+    db.boards = []
     assert c.delete(f"/api/controllers/{b['id']}").json() == {"deleted": b["id"]}
     assert c.delete(f"/api/controllers/{mid}").status_code == 200
     assert c.get(f"/api/controllers/{mid}").status_code == 404

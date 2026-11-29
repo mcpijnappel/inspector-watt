@@ -3,7 +3,7 @@
   import { api, type BatteryForm, type Chemistry, type Preset, type SessionForm } from '../lib/api';
   import { batteryLabel, loadChemistries, maxStartSoc, socToMv } from '../lib/battery';
   import { autoName } from '../lib/format';
-  import { devices } from '../lib/devices.svelte';
+  import { bench } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
@@ -173,8 +173,8 @@
     <button class="btn record big" type="button" disabled={busy} onclick={() => startWith(last ?? DEFAULTS)}>
       <span class="dot" style="background:#fff"></span>Record
     </button>
-    <div class="hint center">{last ? `${lastName ? 'Last settings' : 'Device defaults'}: ${summary(last)}` : `Defaults: ${summary(DEFAULTS)}`}</div>
-    {#if devices.active}<div class="hint center">for <strong>{devices.active.name}</strong> · <a href="#/settings/devices">change</a></div>{/if}
+    <div class="hint center">{last ? `${lastName ? 'Last settings' : 'Project defaults'}: ${summary(last)}` : `Defaults: ${summary(DEFAULTS)}`}</div>
+    {#if bench.now}<div class="hint center">for <strong>{bench.now.label}</strong> · <a href="#/projects/{bench.now.project.id}/controllers">change</a></div>{/if}
   </div>
 
   {#if presets.length}

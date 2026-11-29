@@ -58,13 +58,21 @@ Concepts:
 Sensor library (with the logic analyzer module): chip tables shared by every board say how each chip talks, one
 entry per bus (I2C, SPI) with its own registers or commands and formulas that turn bytes into readings, so the Bus
 panel names what it decodes. To add
-a chip from its datasheet: chips_list / chip_get, then chip_save (the user checks it later); put it on the board with
-set_board_chips; bus_decode shows what the board really sends, to check the table against. During a recording the
+a chip from its datasheet: chips_list / chip_get, then chip_save (the user checks it later); put it in the project with
+set_project_sensors; bus_decode shows what the board really sends, to check the table against. During a recording the
 analyzer decodes the bus around each wake by itself: session_bus reads a session's messages, named the same way.
 
 Controller library: MCUs (bare chips), the modules built on them and dev boards, with their pinouts and what each
 GPIO can do (ADC, deep-sleep wake, strapping, USB, ...), power inputs and their range, USB and onboard parts:
 controllers_list / controller_get; controller_save adds or fills one from the maker's pages (the user checks it).
+
+Projects: one sensor node each, across its hardware revisions (Rev A on breakouts, Rev B on a carrier PCB, ...). A
+revision has controllers (the real boards, e.g. "C6 #1", each a library entry) and sensors (the parts list: role,
+chip, where it sits on the bus). Settings (phase profile, wake threshold, log speed, stream uses) are the project's;
+a revision and then a controller can override them. The board on the bench is one project's controller; every
+session records project, revision and controller. project_list / project_get read them (read-only for agents);
+project_sensors / set_project_sensors read and change a revision's parts (the latter only with "Agents may edit the
+library" in Settings → Agents).
 
 Start with list_sessions, then get_session / cycle_summary / search_log. For "what is the device doing now",
 use live_status and live_window. To add phases: search_log for the lines, test_phase_rules, then save_profile.
@@ -75,7 +83,7 @@ HARDWARE_TOOLS = {"dut_power", "power_cycle", "set_voltage", "measuring", "start
 
 
 # The sensor library and a board's chips: only with a module that decodes buses (the logic analyzer).
-LIBRARY_TOOLS = {"chips_list", "chip_get", "chip_save", "board_chips", "set_board_chips", "bus_decode", "session_bus"}
+LIBRARY_TOOLS = {"chips_list", "chip_get", "chip_save", "bus_decode", "session_bus"}
 
 
 class TrackerMCP(FastMCP):
@@ -122,25 +130,34 @@ def iso(ts: float | None) -> str | None:
 @mcp.tool()
 async def list_sessions(
     search: Annotated[str | None, Field(description="Only sessions whose name or notes contain this")] = None,
-    device: Annotated[str | None, Field(description="Only sessions of this device (name contains)")] = None,
+    project: Annotated[str | None, Field(description="Only sessions of this project (name contains)")] = None,
+    controller: Annotated[str | None, Field(description="Only sessions on this controller, the real board (name "
+                                                        "contains, e.g. C6 #1)")] = None,
+    revision: Annotated[str | None, Field(description="Only sessions of this hardware revision (name, e.g. Rev B)")] = None,
     kind: Annotated[Literal["detail", "soak"] | None, Field(description="Only this kind")] = None,
     limit: Annotated[int, Field(ge=1, le=200)] = 20,
 ) -> dict:
-    """Recorded sessions, newest first: name, kind, start, duration, average current, charge, device, wakes."""
+    """Recorded sessions, newest first: name, kind, start, duration, average current, charge, project, revision,
+    controller (the board), wakes."""
     rows = await api.get("/api/sessions")
     out = []
     for s in rows:
         text = f"{s.get('name') or ''} {s.get('notes') or ''}".lower()
         if search and search.lower() not in text:
             continue
-        if device and device.lower() not in (s.get("device_name") or "").lower():
+        if project and project.lower() not in (s.get("project_name") or "").lower():
+            continue
+        if controller and controller.lower() not in (s.get("controller_name") or "").lower():
+            continue
+        if revision and revision.lower() != (s.get("revision_name") or "").lower():
             continue
         if kind and s.get("kind") != kind:
             continue
         out.append({
             "id": s["id"], "name": s["name"], "kind": s["kind"], "status": s["status"], "started_at": s["started_at"],
             "duration_s": s.get("duration_s"), "avg_current_a": s.get("avg_current_a"), "charge_c": s.get("charge_c"),
-            "device": s.get("device_name"), "profile_id": s.get("profile_id"), "wakes": s.get("wakes"),
+            "project": s.get("project_name"), "revision": s.get("revision_name"), "controller": s.get("controller_name"),
+            "profile_id": s.get("profile_id"), "wakes": s.get("wakes"),
             **({"notes": s["notes"][:300]} if s.get("notes") else {}),
         })
     return {"sessions": out[:limit], "total": len(out)}
@@ -148,12 +165,13 @@ async def list_sessions(
 
 @mcp.tool()
 async def get_session(session_id: SessionId) -> dict:
-    """One session: settings (voltage, kind, battery emulation, ...), device, notes, event counts, stored data, its
+    """One session: settings (voltage, kind, battery emulation, ...; config.bench: the project's settings that
+    applied when it started), project, revision and controller, notes, event counts, stored data, its
     serial logs (log_sources: id, lines, which is the main log), unexpected board resets (grouped by kind and the log line before them), and per cycle type how many cycles it
     has and what woke them."""
     s = await api.get(f"/api/sessions/{session_id}")
     out = {k: s.get(k) for k in ("id", "name", "kind", "status", "started_at", "stopped_at", "duration_s", "avg_current_a",
-                                 "charge_c", "notes", "device_name", "profile_id", "config", "events", "log_sources", "raw",
+                                 "charge_c", "notes", "project_name", "revision_name", "controller_name", "profile_id", "config", "events", "log_sources", "raw",
                                  "resets")}
     try:
         cyc = await api.get(f"/api/sessions/{session_id}/cycles")
@@ -258,7 +276,8 @@ async def battery_life(
 # live ------------------------------------------------------------------------------------------------------------
 @mcp.tool()
 async def live_status() -> dict:
-    """Right now: PPK2 (connected, measuring, board power, voltage, limit), the device on the bench, the serial logs
+    """Right now: PPK2 (connected, measuring, board power, voltage, limit), the board on the bench (project, revision,
+    controller), the serial logs
     (each source's use: main, extra, bus or off; which one is the main log), and the session being recorded (if
     any)."""
     st = await api.get("/api/device/status")
@@ -270,7 +289,7 @@ async def live_status() -> dict:
         "ppk2": {"connected": p.get("connected"), "measuring": p.get("streaming"), "dut_power": p.get("dut_power"),
                  "voltage_mv": p.get("voltage_mv"), "mode": p.get("mode"), "limit_mv": p.get("max_voltage_mv"),
                  "error": p.get("error"), "lost_samples": (p.get("stream") or {}).get("lost")},
-        "device": p.get("device"),
+        "bench": _bench_brief(await api.get("/api/bench")),
         "serial_logs": {sid: {k: v for k, v in src.items() if k in ("label", "use", "connected", "baud", "lines", "error")}
                         for sid, src in sources.items()},
         "main_log": st.get("main_log"),
@@ -279,6 +298,16 @@ async def live_status() -> dict:
         "usb": usb_brief(sources.get("usb")),
         "last_flash": flash_brief(st.get("flash")),
     }
+
+
+def _bench_brief(b: dict | None) -> dict | None:
+    if not b:
+        return None
+    c = b["controller"]
+    return {"project": b["project"]["name"], "project_id": b["project"]["id"], "revision": b["revision"]["name"],
+            "controller": c["name"], "controller_id": c["id"], "type": c["type"]["name"], "mcu": c["type"]["mcu"],
+            "voltage_mv": c["voltage_mv"], "limit_mv": c["limit_mv"],
+            "wake_threshold_ua": b["settings"]["wake_threshold_ua"], "log_baud": b["settings"]["log_baud"]}
 
 
 def usb_brief(u: dict | None) -> dict | None:
@@ -533,53 +562,144 @@ async def chip_save(table: ChipTable, ctx: Context) -> dict:
     return {"added": saved["name"], "checked": saved["checked"]}
 
 
-ChipKey = Annotated[str, Field(description="Where the chip sits: m:<address> on the main bus, <port>:<address> behind "
-                                           "an I2C switch; address in decimal, e.g. m:68 (0x44) or 2:16 (0x10 on port 2); "
-                                           "spi for the SPI chip on the logic analyzer's chip select")]
+class SensorEdit(BaseModel):
+    id: str | None = Field(None, description="The part's id (s1, s2, ... from project_sensors) to change it; leave out "
+                                             "to match by name, or to add a part")
+    role: str | None = Field(None, description="What it's there for, from the sensor library's tags (temperature, "
+                                               "humidity, light, ...); left out for a library chip: its tags")
+    name: str | None = Field(None, description="Its name on the board, e.g. Light north; empty = the chip's name")
+    chip: str | None = Field(None, description="Chip type from the sensor library (chips_list); empty for a plain part "
+                                               "(a soil probe, a button)")
+    bus: Literal["i2c", "spi", "none"] | None = Field(None, description="i2c, spi (the logic analyzer's chip select), or "
+                                                                        "none (no bus: analog, GPIO)")
+    port: int | None = Field(None, ge=0, le=7, description="I2C: the switch port it's behind; leave out for the main bus")
+    address: int | None = Field(None, ge=3, le=0x77, description="I2C: 7-bit address in decimal, e.g. 68 for 0x44")
+    switch: bool | None = Field(None, description="I2C: it's an I2C switch (its writes open ports)")
+    notes: str | None = None
 
 
-class BoardChip(BaseModel):
-    type: str | None = Field(None, description="Chip type from the sensor library (chips_list)")
-    name: str = Field("", description="Its name on this board, e.g. Light north; empty = the type's name")
+async def _revision(project: str | int | None, revision: str | None) -> tuple[dict, dict]:
+    """The project and one of its revisions: by id or name; default the bench's (else the project's current one)."""
+    if project is None:
+        b = await api.get("/api/bench")
+        if not b:
+            raise ApiError("no board on the bench: give the project (project_list shows them)")
+        project = b["project"]["id"]
+        revision = revision or b["revision"]["name"]
+    pid = None
+    for p in await api.get("/api/projects"):
+        if str(p["id"]) == str(project) or p["name"].lower() == str(project).lower():
+            pid = p["id"]
+            break
+    if pid is None:
+        raise ApiError(f"no project {project!r} (project_list shows them)")
+    full = await api.get(f"/api/projects/{pid}")
+    revs = full["revisions"]  # current first
+    rev = next((r for r in revs if r["name"].lower() == revision.lower()), None) if revision else (revs[0] if revs else None)
+    if rev is None:
+        raise ApiError(f"{full['name']} has no revision {revision!r} (it has {', '.join(r['name'] for r in revs)})")
+    return full, rev
 
 
-async def _board(device_id: int | None) -> dict:
-    if device_id is None:
-        d = await api.get("/api/devices/active")
-        if not d:
-            raise ApiError("no board on the bench: give device_id (list_sessions shows device names)")
-        return d
-    for d in await api.get("/api/devices"):
-        if d["id"] == device_id:
-            return d
-    raise ApiError(f"no device {device_id}")
+def _part(s: dict) -> dict:
+    return {k: s[k] for k in ("id", "role", "name", "chip", "bus", "port", "address", "switch", "notes", "place", "status", "was")
+            if s.get(k) not in (None, "")}
+
+
+def _controller_brief(c: dict) -> dict:
+    return {"id": c["id"], "name": c["name"], "type": c["type"]["name"], "kind": c["type"]["kind"], "mcu": c["type"]["mcu"],
+            "flash": c["type"]["flash_family"] or "no flash yet", "power_input": c["power_input"] or None,
+            "voltage_mv": c["voltage_mv"], "limit_mv": c["limit_mv"], "on_bench": c.get("on_bench", False),
+            "settings": {k: v for k, v in c["settings"].items() if k != "streams"}, "streams": c["settings"]["streams"],
+            "from": c["from"], "sessions": c.get("sessions", 0),
+            "last_session": (c.get("last_session") or {}).get("id"), **({"notes": c["notes"]} if c.get("notes") else {})}
 
 
 @mcp.tool()
-async def board_chips(device_id: Annotated[int | None, Field(description="Device id; default: the board on the bench")] = None) -> dict:
-    """The chips on a board's I2C bus: where each sits (main bus or a switch port, address), its type from the
-    sensor library and its name."""
-    d = await _board(device_id)
-    chips = await api.get(f"/api/devices/{d['id']}/bus-chips")
-    return {"device": {"id": d["id"], "name": d.get("name")}, "chips": chips}
+async def project_list() -> dict:
+    """The projects (one sensor node each): their hardware revisions (current, old, retired), the current
+    revision's controllers (the real boards), how many sessions, and which board is on the bench. Read-only."""
+    rows = await api.get("/api/projects")
+    bench = await api.get("/api/bench")
+    return {"bench": _bench_brief(bench), "projects": [
+        {"id": p["id"], "name": p["name"], "revisions": [f"{r['name']} ({r['status']})" for r in p["revisions"]],
+         "current": p["current"], "controllers": [f"{c['name']} ({c['type_name']})" for c in p["controllers"]],
+         "sessions": p["sessions"], "last_session_at": p["last_session_at"],
+         **({"notes": p["notes"][:300]} if p.get("notes") else {})} for p in rows]}
 
 
 @mcp.tool()
-async def set_board_chips(
-    chips: Annotated[dict[ChipKey, BoardChip], Field(description="Chips to add or change, by where they sit")],
-    remove: Annotated[list[ChipKey], Field(description="Chips to take off the board")] = [],
-    device_id: Annotated[int | None, Field(description="Device id; default: the board on the bench")] = None,
+async def project_get(
+    project: Annotated[str, Field(description="Project name or id (project_list)")],
+    revision: Annotated[str | None, Field(description="One hardware revision by name (default: all of them)")] = None,
 ) -> dict:
-    """Put chips from the sensor library on a board, rename them or take them off (the others stay as they are).
-    Needs "Agents may edit the sensor library" in Settings → Agents."""
-    d = await _board(device_id)
-    now = await api.get(f"/api/devices/{d['id']}/bus-chips")
-    for k in remove:
-        now.pop(k, None)
-    for k, c in chips.items():
-        now[k] = {**now.get(k, {}), **c.model_dump(exclude_none=True)}
-    saved = await api.request("PUT", f"/api/devices/{d['id']}/bus-chips", json=now)
-    return {"device": {"id": d["id"], "name": d.get("name")}, "chips": saved}
+    """One project: its settings (phase profile, wake threshold, log speed, stream uses) and per hardware revision
+    its controllers (library entry, power input, voltage and limit, the settings that apply to each and where each
+    comes from: project, revision or controller), its parts (role, chip, where it sits; replaced / moved / added
+    against the revision before, and what it dropped) and I2C address clashes. Read-only."""
+    full, rev = await _revision(project, revision)
+    revs = [rev] if revision else full["revisions"]
+    return {"id": full["id"], "name": full["name"], "notes": full["notes"],
+            "settings": {"profile": full["profile_name"], "profile_id": full["profile_id"],
+                         "wake_threshold_ua": full["wake_threshold_ua"], "log_baud": full["log_baud"], "streams": full["streams"]},
+            "sessions": full["sessions"],
+            "revisions": [{"id": r["id"], "name": r["name"], "status": r["status"], "before": r["before"],
+                           "notes": r["notes"], "overrides": r["overrides"], "power": r["power"], "sessions": r["sessions"],
+                           "one_controller": r["single"], "controllers": [_controller_brief(c) for c in r["controllers"]],
+                           "sensors": [_part(s) for s in r["sensors"]], "removed": r["removed"],
+                           "clashes": [c["message"] for c in r["clashes"]]} for r in revs]}
+
+
+@mcp.tool()
+async def project_sensors(
+    project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
+    revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
+) -> dict:
+    """A revision's parts list: each part's id, role, chip (sensor library type), name, where it sits (I2C main bus
+    or switch port and address, SPI, or no bus), how it changed against the revision before, and I2C clashes."""
+    full, rev = await _revision(project, revision)
+    return {"project": full["name"], "revision": rev["name"], "sensors": [_part(s) for s in rev["sensors"]],
+            "removed": rev["removed"], "clashes": [c["message"] for c in rev["clashes"]]}
+
+
+@mcp.tool()
+async def set_project_sensors(
+    sensors: Annotated[list[SensorEdit], Field(description="Parts to add or change: by id, else by name (only the "
+                                                           "fields given change)")] = [],
+    remove: Annotated[list[str], Field(description="Parts to take off, by id or name")] = [],
+    project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
+    revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
+) -> dict:
+    """Add parts to a revision's parts list (from the sensor library, or plain parts), change or remove them; the
+    others stay as they are. Needs "Agents may edit the library" in Settings → Agents."""
+    full, rev = await _revision(project, revision)
+    now = [{k: v for k, v in s.items() if k in SensorEdit.model_fields} for s in await api.get(f"/api/revisions/{rev['id']}/sensors")]
+
+    def find(key: str) -> dict | None:
+        k = key.lower()
+        return next((s for s in now if s["id"] == key), None) or next(
+            (s for s in now if (s.get("name") or s.get("chip") or "").lower() == k), None)
+    for key in remove:
+        hit = find(key)
+        if hit is None:
+            raise ApiError(f"no part {key!r} in {full['name']} {rev['name']}")
+        now.remove(hit)
+    for e in sensors:
+        d = e.model_dump(exclude_none=True)
+        hit = find(e.id) if e.id else (find(e.name) if e.name else None)
+        if e.id and hit is None:
+            raise ApiError(f"no part {e.id} in {full['name']} {rev['name']}")
+        if hit:
+            if "chip" in d and (hit.get("chip") or "").lower() != d["chip"].lower() and "role" not in d:
+                hit["role"] = ""  # the new chip's tags
+            hit.update(d)
+            for k in ("port", "address", "switch"):
+                if hit.get("bus") != "i2c":
+                    hit.pop(k, None)
+        else:
+            now.append(d)
+    saved = await api.request("PUT", f"/api/revisions/{rev['id']}/sensors", json=now)
+    return {"project": full["name"], "revision": rev["name"], "sensors": saved}
 
 
 @mcp.tool()
@@ -592,9 +712,9 @@ async def bus_decode(seconds: Annotated[float, Field(gt=0, le=30, description="H
     out = [{"time": iso(i["t"]), "kind": i["kind"], **{k: v for k, v in i["data"].items() if k != "label"}} for i in items[:400]]
     chips = {}
     try:
-        d = await api.get("/api/devices/active")
-        if d:
-            chips = await api.get(f"/api/devices/{d['id']}/bus-chips")
+        b = await api.get("/api/bench")
+        if b:
+            chips = await api.get(f"/api/revisions/{b['revision']['id']}/bus-chips")
     except ApiError:
         pass
     return {"seconds": seconds, "found": r.get("found"), "shown": len(out), "truncated": r.get("truncated") or len(items) > 400,
@@ -817,11 +937,11 @@ def _power_brief(st: dict) -> dict:
 @_hw_tool()
 async def dut_power(
     on: Annotated[bool, Field(description="true = power the board, false = switch it off")],
-    voltage_mv: Annotated[int | None, Field(ge=800, le=5000, description="Voltage to power it at (default: the device's "
-                                                                          "voltage, or the one set now)")] = None,
+    voltage_mv: Annotated[int | None, Field(ge=800, le=5000, description="Voltage to power it at (default: the bench "
+                                                                          "board's voltage, or the one set now)")] = None,
     ctx: Context | None = None,
 ) -> dict:
-    """Switch the board's power (the PPK2 output) on or off. On: sets the voltage first (never above the device's
+    """Switch the board's power (the PPK2 output) on or off. On: sets the voltage first (never above the board's
     limit) and starts measuring if needed. Off doesn't stop a recording."""
     async def act():
         st = await _status()
@@ -829,8 +949,8 @@ async def dut_power(
         if on:
             mv = voltage_mv
             if mv is None:
-                dev = await api.get("/api/devices/active")
-                mv = (dev or {}).get("voltage_mv") or (p.get("voltage_mv") if p.get("voltage_set_by_us") else None)
+                b = await api.get("/api/bench")
+                mv = (b or {}).get("controller", {}).get("voltage_mv") or (p.get("voltage_mv") if p.get("voltage_set_by_us") else None)
             if mv is None:
                 raise ApiError("no voltage known: give voltage_mv")
             if not p.get("voltage_set_by_us") or p.get("voltage_mv") != mv or p.get("mode") != "source":

@@ -1,11 +1,11 @@
 """What every serial stream is for (hardware -> signals -> uses; capture's sources.py has the model).
 
-resolve_streams() is the one place that decides it: {source id: {use, baud?}}. Today it comes from the settings key
-`streams` (changed through PUT /api/streams: a use and, for a UART, optionally its speed) and the board on the bench
-(its UART speed). Later a project or its controller decides, and only this function changes. The api pushes the
-result to capture (PUT /streams) whenever it may change: the board on the bench, the board's settings, the streams
-setting. A module asks for its own sources' (GET /api/modules/<name>/streams): the analyzer's UART pin decodes at
-that speed, and posts lines or bus frames by that use.
+resolve_streams() is the one place that decides it: {source id: {use, baud?}}. It comes from the board on the bench:
+the stream uses its project sets, as its revision and controller override them (projects.resolve(): a use and, for a
+UART, optionally its speed), and its log speed. The api pushes the result to capture (PUT /streams) whenever it may
+change: the board on the bench, or the settings of its project, revision or controller. A module asks for its own
+sources' (GET /api/modules/<name>/streams): the analyzer's UART pin decodes at that speed, and posts lines or bus
+frames by that use.
 """
 
 from __future__ import annotations
@@ -39,13 +39,13 @@ def check_streams(streams: dict) -> dict:
     return out
 
 
-def resolve_streams(saved: dict | None, device: dict | None) -> dict:
-    """{source id: {use, baud?}}: the defaults, then the saved setting, then the board's UART speed. A saved main log
-    makes a default one an extra log (still stored), unless the setting names it too.
+def resolve_streams(saved: dict | None, log_baud: int | None) -> dict:
+    """{source id: {use, baud?}}: the defaults, then the stream uses that are set, then the board's log speed. A main
+    log that's set makes a default one an extra log (still stored), unless the uses name it too.
 
-    Speeds: one in the setting wins. Else the board's UART speed goes to the UART adapter, and to a module's source
+    Speeds: one set with the use wins. Else the board's log speed goes to the UART adapter, and to a module's source
     used as a log (main / extra): that's the board's TX on an analyzer pin, the same line. A bus (a GPS, …) is
-    another device: its speed is set in the setting (else the module's default)."""
+    another device: its speed is set with its use (else the module's default)."""
     saved = saved or {}
     out = {sid: dict(v) for sid, v in DEFAULT.items()}
     if any(v["use"] == "main" for v in saved.values()):
@@ -54,7 +54,7 @@ def resolve_streams(saved: dict | None, device: dict | None) -> dict:
                 v["use"] = "extra"
     for sid, v in saved.items():
         out[sid] = {"use": v["use"], **({"baud": int(v["baud"])} if v.get("baud") else {})}
-    board = int(device["uart_baud"]) if device and device.get("uart_baud") else None
+    board = int(log_baud) if log_baud else None
     if board:
         out.setdefault("uart", {"use": "off"})
         for sid, v in out.items():

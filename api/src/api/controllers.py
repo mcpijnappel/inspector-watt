@@ -416,6 +416,11 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
         built = [x["name"] for x in rows if x["based_on"] == cid]
         if built:
             raise HTTPException(409, f"{', '.join(built)} {'is' if len(built) == 1 else 'are'} built on {old['name']}")
+        boards = [r["name"] for r in await q_all(
+            "SELECT p.name || ' · ' || r.name || ' · ' || c.name AS name FROM controllers c JOIN revisions r ON r.id = c.revision_id "
+            "JOIN projects p ON p.id = r.project_id WHERE c.type_id = %s ORDER BY 1", (cid,))]
+        if boards:
+            raise HTTPException(409, f"used by {', '.join(boards[:5])}{' and more' if len(boards) > 5 else ''}")
         await q_one("DELETE FROM controller_types WHERE id = %s RETURNING id", (cid,))
         return {"deleted": cid}
 

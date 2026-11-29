@@ -164,18 +164,60 @@ export type BatteryForm = {
   floor_mv: number;
 };
 
-/** A device (board) on the bench: its defaults, its voltage limit and the phase rules new sessions get. */
-export type DeviceForm = {
-  name: string;
-  notes: string;
-  voltage_mv: number;
-  max_mv: number;
-  wake_threshold_ua: number;
-  /** Its debug UART's speed: the UART runs at it while this device is on the bench. */
-  uart_baud: number;
-  profile_id: number | null;
+/** Settings a revision or a controller may set over its project's. */
+export type Overrides = { profile_id?: number | null; wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null };
+export type StreamUse = { use: 'main' | 'extra' | 'bus' | 'off'; baud?: number };
+export type Level = 'project' | 'revision' | 'controller';
+/** The settings that apply to a controller, and where each comes from. */
+export type Resolved = { profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
+export type ResolvedFrom = { profile_id: Level; wake_threshold_ua: Level; log_baud: Level; streams: Record<string, Level> };
+export type PowerOption = { name: string; min_mv: number | null; max_mv: number | null; charger: boolean };
+/** A controller library entry as a project's controller shows it. */
+export type CtlType = { id: number; kind: 'mcu' | 'module' | 'board'; name: string; vendor: string; mcu: string | null; family: string | null;
+  flash_family: string | null; footprint: string; usb: CtlUsb[]; default_power: 'ppk2' | 'usb' | null };
+export type ControllerForm = { revision_id: number; name: string; type_id: number; power_input: string; voltage_mv: number; max_mv: number | null; notes: string; overrides: Overrides };
+/** A project's controller: one real board ("C6 #1"). */
+export type ProjectController = ControllerForm & {
+  id: number; type: CtlType; inputs: PowerOption[]; limit_mv: number | null; settings: Resolved; from: ResolvedFrom;
+  sessions: number; last_session: { id: number; name: string; started_at: string } | null; on_bench: boolean;
 };
-export type Device = DeviceForm & { id: number; profile_name?: string | null; sessions?: number };
+/** One part of a revision: a sensor (or switch, memory, ...) from the sensor library, or a plain part. */
+export type Sensor = { id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string };
+/** As the project shows it: where it sits, and how it changed against the revision before. */
+export type SensorView = Sensor & { id: string; place: string; status?: 'same' | 'moved' | 'replaced' | 'added'; was?: string };
+export type PowerIn = { name: string; min_mv: number | null; max_mv: number };
+export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'; notes: string; overrides: Overrides; power: PowerIn | null };
+export type Revision = RevisionForm & {
+  id: number; project_id: number; created_at: string; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
+  clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
+};
+export type ProjectForm = { name: string; notes: string; profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
+/** A project: one sensor node across its hardware revisions (current first). */
+export type Project = ProjectForm & { id: number; profile_name: string | null; revisions: Revision[]; sessions: number; updated_at: string };
+export type ProjectSummary = ProjectForm & {
+  id: number; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
+  controllers: { id: number; revision_id: number; name: string; type_id: number; type_name: string }[]; all_controllers: number;
+  sessions: number; last_session_at: string | null;
+};
+/** The board on the bench: a project's controller, the settings that apply, its limit; label "Project · controller". */
+export type Bench = {
+  controller: { id: number; name: string; power_input: string; voltage_mv: number; max_mv: number | null; limit_mv: number | null; notes: string; inputs: PowerOption[]; type: CtlType };
+  revision: { id: number; name: string; status: Revision['status'] };
+  project: { id: number; name: string };
+  settings: Resolved; from: ResolvedFrom; label: string;
+};
+/** A group of the bench menu: one project revision that isn't retired. */
+export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status'];
+  controllers: { id: number; name: string; type: string; kind: CtlType['kind']; power_input: string; voltage_mv: number; limit_mv: number | null; on_bench: boolean }[] };
+/** The project's home: per controller, its last session's numbers. */
+export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number;
+  session: { id: number; name: string; started_at: string; duration_s: number; avg_a: number | null; status: string; voltage_mv?: number;
+    sleep_a?: number | null; sleep_phase?: string | null; wake_c?: number | null; wakes?: number | null; battery_days?: number | null; profile?: string;
+    phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null };
+export type PartSeen = { state: 'answered' | 'no_answer' | 'not_seen'; values?: Record<string, string> };
+export type Overview = { project: { id: number; name: string }; revision: { id: number; name: string }; capacity_mah: number; controllers: OverviewRow[];
+  /** The revision's bus parts as its newest recording with decoded I2C saw them (null: no bus module or no such recording). */
+  sensors: { session: { id: number; name: string; controller: string | null }; parts: Record<string, PartSeen> } | null };
 
 /** A battery type the emulation knows: curve per cell as [state of charge %, mV], empty to full. */
 export type Chemistry = { id: string; label: string; note: string; cells: number[]; cutoff_mv: number; floor_mv: number; curve: [number, number][] };
@@ -225,8 +267,12 @@ export type SessionSummary = {
   duration_s: number;
   avg_current_a: number | null;
   profile_id?: number | null;
-  device_id?: number | null;
-  device_name?: string | null;
+  project_id?: number | null;
+  revision_id?: number | null;
+  controller_id?: number | null;
+  project_name?: string | null;
+  revision_name?: string | null;
+  controller_name?: string | null;
   wakes?: number;
   raw_bytes?: number;
   /** Modules that added to the session (analyzer: its decoded bus messages and stretches); null: none. */
@@ -404,7 +450,7 @@ export type SessionBus = {
   messages: import('./bus.svelte').BusEvent[];
   more: boolean;
   windows: { start_idx: number; end_idx: number | null; messages: number; missed?: string }[];
-  device_id: number | null;
+  revision_id: number | null;
 };
 /** A module (modules/<name>/): installed or not, and what it says about itself. */
 export type ModuleInfo = {
@@ -593,12 +639,23 @@ export const api = {
   testRules: (id: number, rules: Rule[], wake_pattern?: string | null) =>
     req<{ cycles: number; found: number[]; woken_by: Record<string, number> }>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null }),
   testTypes: (id: number, types: CycleType[]) => req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types }),
-  devices: () => req<Device[]>('GET', '/api/devices'),
-  createDevice: (d: DeviceForm) => req<Device>('POST', '/api/devices', d),
-  updateDevice: (id: number, d: DeviceForm) => req<Device>('PUT', `/api/devices/${id}`, d),
-  deleteDevice: (id: number) => req<{ deleted: number }>('DELETE', `/api/devices/${id}`),
-  activeDevice: () => req<Device | null>('GET', '/api/devices/active'),
-  setActiveDevice: (id: number | null) => req<Device | null>('PUT', '/api/devices/active', { id }),
+  projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
+  project: (id: number) => req<Project>('GET', `/api/projects/${id}`),
+  createProject: (p: ProjectForm & { revision: string }) => req<Project>('POST', '/api/projects', p),
+  updateProject: (id: number, p: ProjectForm) => req<Project>('PUT', `/api/projects/${id}`, p),
+  deleteProject: (id: number) => req<{ deleted: number }>('DELETE', `/api/projects/${id}`),
+  newRevision: (pid: number, name: string, copy_from: number | null) => req<Project>('POST', `/api/projects/${pid}/revisions`, { name, copy_from }),
+  updateRevision: (rid: number, r: RevisionForm) => req<Project>('PUT', `/api/revisions/${rid}`, r),
+  deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),
+  setSensors: (rid: number, s: Sensor[]) => req<Sensor[]>('PUT', `/api/revisions/${rid}/sensors`, s),
+  addController: (pid: number, c: ControllerForm) => req<Project>('POST', `/api/projects/${pid}/controllers`, c),
+  updateProjectController: (pid: number, cid: number, c: ControllerForm) => req<Project>('PUT', `/api/projects/${pid}/controllers/${cid}`, c),
+  deleteProjectController: (pid: number, cid: number) => req<Project>('DELETE', `/api/projects/${pid}/controllers/${cid}`),
+  overview: (pid: number, revisionId: number | null, capacityMah = 1000) =>
+    req<Overview>('GET', `/api/projects/${pid}/overview?capacity_mah=${capacityMah}${revisionId != null ? `&revision_id=${revisionId}` : ''}`),
+  bench: () => req<Bench | null>('GET', '/api/bench'),
+  benchChoices: () => req<BenchChoice[]>('GET', '/api/bench/choices'),
+  setBench: (controllerId: number | null) => req<Bench | null>('PUT', '/api/bench', { controller_id: controllerId }),
   profiles: () => req<Profile[]>('GET', '/api/profiles'),
   createProfile: (name: string, rules: Rule[], types: CycleType[] = [], wake_pattern = '') => req<Profile>('POST', '/api/profiles', { name, rules, types, wake_pattern }),
   updateProfile: (id: number, patch: { name?: string; rules?: Rule[]; types?: CycleType[]; wake_pattern?: string }) => req<Profile>('PUT', `/api/profiles/${id}`, patch),
@@ -614,8 +671,9 @@ export const api = {
   modules: () => req<ModuleInfo[]>('GET', '/api/modules'),
   setModuleSettings: (name: string, values: Record<string, unknown>) => req<Record<string, unknown>>('PUT', `/api/modules/${name}/settings`, values),
   /** A module's latest events (Live), after the last one seen. */
-  busChips: (deviceId: number) => req<Record<string, BoardChip>>('GET', `/api/devices/${deviceId}/bus-chips`),
-  setBusChips: (deviceId: number, chips: Record<string, BoardChip>) => req<Record<string, BoardChip>>('PUT', `/api/devices/${deviceId}/bus-chips`, chips),
+  /** A revision's bus parts the way the Bus panel names chips ({"m:68": {name, type}}). */
+  busChips: (revisionId: number) => req<Record<string, BoardChip>>('GET', `/api/revisions/${revisionId}/bus-chips`),
+  setBusChips: (revisionId: number, chips: Record<string, BoardChip>) => req<Record<string, BoardChip>>('PUT', `/api/revisions/${revisionId}/bus-chips`, chips),
   chips: () => req<Chip[]>('GET', '/api/chips'),
   createChip: (t: ChipTable) => req<Chip>('POST', '/api/chips', t),
   updateChip: (id: number, t: ChipTable) => req<Chip>('PUT', `/api/chips/${id}`, t),
