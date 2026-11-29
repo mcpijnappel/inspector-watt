@@ -31,7 +31,8 @@ jobs:
       - run: docker build --target test -t test-${{ strategy.job-index }} ${{ matrix.service }}
       - run: docker run --rm test-${{ strategy.job-index }}
 
-  # The api's migrations build the whole schema on an empty database (the stock TimescaleDB image)
+  # The api's migrations build the whole schema on an empty database (the stock TimescaleDB image), and the
+  # tests that need a real one (Scratch)
   migrations:
     runs-on: ubuntu-latest
     services:
@@ -45,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build --target test -t test-migrations api
-      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres test-migrations pytest -q tests/test_migrations.py
+      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres test-migrations pytest -q tests/test_migrations.py tests/test_scratch.py
 
   # tools/pst_flash.py runs on the user's machine: test it on the oldest and newest Python it supports
   tools:

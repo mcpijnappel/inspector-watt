@@ -38,7 +38,7 @@
 
 <form class="form" onsubmit={save}>
   <div class="grid">
-    <label class="field wide">Name<input class="input" type="text" bind:value={form.name} maxlength="60" placeholder="Garden node" /></label>
+    <label class="field wide">Name<input class="input" type="text" bind:value={form.name} maxlength="60" placeholder="Garden node" disabled={start?.scratch} />{#if start?.scratch}<span class="hint">Built in: its name stays</span>{/if}</label>
     {#if !start}
       <label class="field">First hardware revision<input class="input" type="text" bind:value={revision} maxlength="30" /><span class="hint">Rev A, 0.1, breadboard…</span></label>
     {/if}

@@ -2,6 +2,7 @@
   // Add or edit a project's controller: one real board. What it is comes from the controller library (a dev board,
   // a module or a bare chip), then how it's fed (its power input, default voltage and a lower limit if wanted), its
   // notes, and the project settings it overrides (its log speed and stream uses: the Logs and buses tab).
+  // In Scratch it may also be a Generic board: no library entry, only its voltage and a max (which it then needs).
   import { api, type Ctl, type CtlSummary, type Profile, type Project, type ProjectController, type Revision } from '../../lib/api';
   import { range, volts } from '../../lib/controllers';
   import { KIND_WORDS, parseMv, parseNum } from '../../lib/projects';
@@ -16,7 +17,7 @@
   // A revision on a bare chip or module has one controller: a second one can only be a dev board, and only on
   // dev-board revisions.
   const onlyBoards = others.length > 0;
-  let typeId = $state<number | null>(c0?.type_id ?? null);
+  let typeId = $state<number | 'generic' | null>(c0 ? (c0.type_id ?? 'generic') : null);
   let name = $state(c0?.name ?? '');
   let powerInput = $state(c0?.power_input ?? '');
   let voltsText = $state(((c0?.voltage_mv ?? 3700) / 1000).toFixed(2));
@@ -36,7 +37,7 @@
   $effect(() => {
     const id = typeId;
     entry = null;
-    if (id != null) api.controller(id).then((e) => { if (typeId === id) entry = e; }).catch((e) => (error = (e as Error).message));
+    if (typeof id === 'number') api.controller(id).then((e) => { if (typeId === id) entry = e; }).catch((e) => (error = (e as Error).message));
   });
   /** Where it can be fed: a dev board's power inputs; a bare chip or module: the revision's input, else its supply. */
   const inputs = $derived.by(() => {
@@ -53,17 +54,19 @@
   });
   $effect(() => {
     if (!c0 && entry && !name.trim()) name = entry.name.replace(/^(Seeed Studio |Raspberry Pi )?/, '');
+    if (!c0 && typeId === 'generic' && !name.trim()) name = 'Generic board';
   });
   const input = $derived(inputs.find((p) => p.name === powerInput));
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (typeId == null) return void (error = 'Pick what it is from the library.');
+    if (typeId === 'generic' && !maxText.trim()) return void (error = 'A Generic board needs its max voltage.');
     const overrides: Record<string, number> = {};
     if (wakeMa.trim()) overrides.wake_threshold_ua = parseNum(wakeMa) * 1000;
     if (profileId !== '') overrides.profile_id = profileId;
     const body = {
-      revision_id: rev.id, name: name.trim(), type_id: typeId, power_input: inputs.length ? powerInput : '',
+      revision_id: rev.id, name: name.trim(), type_id: typeId === 'generic' ? null : typeId, power_input: inputs.length ? powerInput : '',
       voltage_mv: parseMv(voltsText), max_mv: maxText.trim() ? parseMv(maxText) : null, notes, overrides: { ...(c0?.overrides.streams ? { streams: c0.overrides.streams } : {}), ...(c0?.overrides.log_baud != null ? { log_baud: c0.overrides.log_baud } : {}), ...overrides },
     };
     if (!body.name) return void (error = 'Give it a name, e.g. C6 #1.');
@@ -85,6 +88,7 @@
     <label class="field">What it is
       <select class="input" bind:value={typeId}>
         <option value={null} disabled>Pick from the library…</option>
+        {#if project.scratch}<option value="generic">Generic board (no library entry)</option>{/if}
         {#each [['board', 'Dev boards'], ['module', 'Modules (on your PCB)'], ['mcu', 'Bare chips (on your PCB)']] as [k, label] (k)}
           {@const list = choices[k as 'board' | 'module' | 'mcu']}
           {#if list.length}<optgroup {label}>{#each list as t (t.id)}<option value={t.id}>{t.name}{t.flash_family ? '' : ' (no flash yet)'}</option>{/each}</optgroup>{/if}

@@ -26,7 +26,7 @@
   <button class="switch" type="button" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}
     aria-label={shown ? `Project: ${shown.name}${revName ? `, ${revName}` : ''}. Switch project` : 'Pick a project'}>
     <span class="name">{shown?.name ?? (projects.loaded && !projects.list.length ? 'No projects' : 'Projects')}</span>
-    {#if revName}<span class="rev">{revName}</span>{/if}
+    {#if revName && !shown?.scratch}<span class="rev">{revName}</span>{/if}
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d={open ? 'M18 15l-6-6-6 6' : 'M6 9l6 6 6-6'}></path></svg>
   </button>
   {#if open}
@@ -44,7 +44,7 @@
       {#each projects.list as p (p.id)}
         <a class="item" role="menuitem" href={tabHref(p.id, tab)} aria-current={p.id === pid ? 'true' : undefined} onclick={() => (open = false)}>
           <span class="dot blank"></span>
-          <span class="txt"><strong>{p.name}</strong><span class="sub">{[p.current, plural(p.controllers.length, 'controller'), plural(p.sessions, 'session')].filter(Boolean).join(' · ')}</span></span>
+          <span class="txt"><strong>{p.name}</strong><span class="sub">{(p.scratch ? ['built in · any board, for a quick test', plural(p.sessions, 'session')] : [p.current, plural(p.controllers.length, 'controller'), plural(p.sessions, 'session')]).filter(Boolean).join(' · ')}</span></span>
           {#if p.id === pid}
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="tick" role="img" aria-label="Open now"><path d="M5 12l5 5L20 7"></path></svg>
           {/if}

@@ -2,6 +2,7 @@
   import AgentBanner from './components/AgentBanner.svelte';
   import BenchStrip from './components/BenchStrip.svelte';
   import FlashBanner from './components/FlashBanner.svelte';
+  import ScratchBench from './components/ScratchBench.svelte';
   import TopBar from './components/TopBar.svelte';
   import Landing from './routes/Landing.svelte';
   import Project from './routes/Project.svelte';
@@ -10,6 +11,7 @@
   import { agents } from './lib/agents.svelte';
   import { live } from './lib/live.svelte';
   import { router } from './lib/router.svelte';
+  import { scratchDialog } from './lib/scratch.svelte';
   import { theme } from './lib/theme.svelte';
 
   $effect(() => theme.apply());
@@ -37,6 +39,7 @@
 {:else}
   <Landing />
 {/if}
+{#if scratchDialog.open}<ScratchBench />{/if}
 <!-- room for the phone's tab bar at the bottom (TopBar) -->
 <div class="tabroom" aria-hidden="true"></div>
 

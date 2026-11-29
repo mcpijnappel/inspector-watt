@@ -12,6 +12,7 @@
   import { uploads } from '../../lib/uploads.svelte';
   import { live } from '../../lib/live.svelte';
   import { KIND_WORDS, LEVEL_NAMES, ma, projectHref } from '../../lib/projects';
+  import { scratchDialog } from '../../lib/scratch.svelte';
 
   let { project, rev, onchange }: { project: Project; rev: Revision; onchange: (p: Project) => void } = $props();
 
@@ -70,9 +71,10 @@
 {#snippet from(l: Level)}<span class="lvl" class:own={l !== 'project'}>{LEVEL_NAMES[l]}</span>{/snippet}
 
 <div class="bar">
-  <p class="muted small">{rev.single ? `${rev.name} is built on a bare chip or module: it has one controller.` : 'Each controller is one real board. The same firmware, built per controller.'}</p>
+  <p class="muted small">{project.scratch ? 'The boards used in Scratch: one per library board, and a Generic board. Picking one again uses the same one.' : rev.single ? `${rev.name} is built on a bare chip or module: it has one controller.` : 'Each controller is one real board. The same firmware, built per controller.'}</p>
   <span class="spacer"></span>
-  {#if !retired && !rev.single}<button class="btn primary" type="button" disabled={editing === 'new'} onclick={() => (editing = 'new')}>Add controller</button>{/if}
+  {#if project.scratch}<button class="btn primary" type="button" disabled={recording} onclick={() => scratchDialog.show()}>Put a board on the bench…</button>
+  {:else if !retired && !rev.single}<button class="btn primary" type="button" disabled={editing === 'new'} onclick={() => (editing = 'new')}>Add controller</button>{/if}
 </div>
 {#if error}<div class="s-banner">{error}</div>{/if}
 {#if editing === 'new'}
@@ -86,13 +88,13 @@
     {:else}
       <section class="panel card" class:on={c.on_bench} aria-label={c.name}>
         <div class="top"><h3>{c.name}</h3>{#if c.on_bench}<span class="bench">ON THE BENCH</span>{/if}</div>
-        <div class="faint small">{c.type.name} · {KIND_WORDS[c.type.kind]}{c.type.mcu && c.type.mcu !== c.type.name ? ` · ${c.type.mcu}` : ''}</div>
+        <div class="faint small">{c.type.kind === 'generic' ? 'no library entry: you set its voltage and max' : `${c.type.name} · ${KIND_WORDS[c.type.kind]}${c.type.mcu && c.type.mcu !== c.type.name ? ` · ${c.type.mcu}` : ''}`}</div>
         <dl class="kv">
           <dt>Power</dt><dd>{[c.power_input, volts(c.voltage_mv)].filter(Boolean).join(' · ')}{#if c.limit_mv}{' '}<span class="faint">(max {volts(c.limit_mv)})</span>{/if}</dd>
           <dt>Wake threshold</dt><dd>{ma(c.settings.wake_threshold_ua)} {@render from(c.from.wake_threshold_ua)}</dd>
           <dt>Log speed</dt><dd><a href={projectHref(project.id, 'logs', rev.id)} title="Set in Logs and buses">{c.settings.log_baud}</a> {@render from(c.from.log_baud)}</dd>
           <dt>Phase rules</dt><dd>{profileName(c.settings.profile_id)} {@render from(c.from.profile_id)}</dd>
-          <dt>Flash</dt><dd>{flashText(c.type.flash_family, c.type.default_power)}</dd>
+          {#if c.type.kind !== 'generic'}<dt>Flash</dt><dd>{flashText(c.type.flash_family, c.type.default_power)}</dd>{/if}
           {#if c.type.flash_family && !retired}<dt>Upload token</dt><dd><TokenRow controllerId={c.id} name={c.name} compact /></dd>{/if}
           <dt>Firmware</dt><dd>{#if c.firmware}<span class="fw">{fwText(c.firmware, true)}</span><span class="sub">flashed {fmtStarted(c.firmware.at)}</span>{:else}<span class="faint">unknown: not flashed by the tracker</span>{/if}</dd>
           {#if c.type.usb[0]}<dt>USB</dt><dd>{usbText(c.type.usb[0])}</dd>{/if}
@@ -119,7 +121,7 @@
       </section>
     {/if}
   {:else}
-    {#if editing !== 'new'}<div class="panel s-empty">No controllers in {rev.name} yet. Add the boards this revision runs on, from the controller library.</div>{/if}
+    {#if editing !== 'new'}<div class="panel s-empty">{project.scratch ? 'No boards used in Scratch yet. Put one on the bench: a Generic board or one from the library.' : `No controllers in ${rev.name} yet. Add the boards this revision runs on, from the controller library.`}</div>{/if}
   {/each}
 </div>
 <p class="small faint">"project" means the value comes from the project, "revision" from {rev.name}, "own" from the controller itself. Each board has its own upload token: an upload with it is for that board, and asks to switch the bench to it when it isn't there. Settings › <a href="#/settings/firmware">Firmware upload</a> shows the platformio.ini for each.{retired ? ` ${rev.name} is retired: its boards' tokens don't work.` : ''}</p>
