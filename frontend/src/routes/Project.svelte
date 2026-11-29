@@ -4,6 +4,7 @@
   //     a copy, edit; ?rev=<revision id>), then the tab. Hardware stacks Controllers, Sensors and Logs and buses.
   //   Live: the bench's Live when this project's board is on the bench, else "not on the bench" (Put on the bench).
   //   Sessions: this project's sessions; a session (#/p/<id>/sessions/<sid>) and Compare (#/p/<id>/compare?…) open here.
+  // Scratch (built in): no revision bar (it has one), can't be deleted or renamed.
   import ControllersTab from '../components/project/ControllersTab.svelte';
   import LogsTab from '../components/project/LogsTab.svelte';
   import OverviewTab from '../components/project/OverviewTab.svelte';
@@ -132,7 +133,7 @@
   {:else}
     <div class="head">
       <div class="txt">
-        <h1>{project.name}</h1>
+        <h1>{project.name}{#if project.scratch}{' '}<span class="tag">BUILT IN</span>{/if}</h1>
         {#if project.notes}<p class="muted">{project.notes}</p>{/if}
       </div>
       <button class="btn ghost" type="button" onclick={() => (editing = editing === 'project' ? null : 'project')}>Edit project</button>
@@ -149,8 +150,10 @@
     {#if editing === 'project'}
       <section class="panel s-card">
         <ProjectForm {project} oncancel={() => (editing = null)} onsaved={changed} />
-        {#if confirm === 'project'}
-          <div class="s-confirm">Delete {project.name} with its revisions, controllers and parts? Its {project.sessions} session{project.sessions === 1 ? '' : 's'} stay, without a project.
+        {#if project.scratch}
+          <p class="small muted">Scratch is built in: it keeps its name and can't be deleted.</p>
+        {:else if confirm === 'project'}
+          <div class="s-confirm">Delete {project.name} with its revisions, controllers and parts? Its {project.sessions} session{project.sessions === 1 ? '' : 's'} move to Scratch.
             <button class="btn small danger" type="button" disabled={busy} onclick={removeProject}>Delete</button>
             <button class="btn small ghost" type="button" onclick={() => (confirm = null)}>Cancel</button>
           </div>
@@ -160,6 +163,7 @@
       </section>
     {/if}
 
+    {#if !project.scratch}
     <div class="revbar">
       <span class="muted small">Hardware</span>
       <div class="seg revs" role="group" aria-label="Hardware revision">
@@ -172,6 +176,7 @@
       <button class="btn small ghost" type="button" onclick={() => { editing = 'new-revision'; newName = nextRevisionName(project!.revisions.map((r) => r.name)); }}>+ New revision</button>
       {#if rev}<button class="btn small ghost" type="button" onclick={() => (editing = editing === 'revision' ? null : 'revision')}>Edit {rev.name}</button>{/if}
     </div>
+    {/if}
     {#if editing === 'new-revision' && rev}
       <form class="panel s-card newrev" onsubmit={addRevision}>
         <label class="field">Name of the new revision<input class="input" type="text" bind:value={newName} maxlength="30" /></label>
@@ -203,7 +208,7 @@
       {#key rev.id}
         {#if current === 'overview'}<OverviewTab {project} {rev} />
         {:else if current === 'hardware'}
-          <h2 class="sec" id="controllers">Controllers</h2>
+          <h2 class="sec" id="controllers">{project.scratch ? 'Boards' : 'Controllers'}</h2>
           <ControllersTab {project} {rev} onchange={changed} />
           <h2 class="sec" id="sensors">Sensors</h2>
           <SensorsTab {project} {rev} onchange={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />
@@ -223,6 +228,8 @@
   h1 { margin: 0; font-size: var(--fs-title); }
   .muted { margin: 0; font-size: var(--fs-body); }
   .anchor { position: relative; }
+  .tag { font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; letter-spacing: 0.05em; color: var(--muted); background: var(--raised); padding: 2px 6px; border-radius: var(--r-tag); vertical-align: middle; }
+  .small { font-size: var(--fs-small); margin: 0; }
   .dot.rec { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 6px; }
   .revbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .revs button.retired { color: var(--faint); }

@@ -70,7 +70,8 @@ Projects: one sensor node each, across its hardware revisions (Rev A on breakout
 revision has controllers (the real boards, e.g. "C6 #1", each a library entry) and sensors (the parts list: role,
 chip, where it sits on the bus). Settings (phase profile, wake threshold, log speed, stream uses) are the project's;
 a revision and then a controller can override them. The board on the bench is one project's controller; every
-session records project, revision and controller. project_list / project_get read them (read-only for agents);
+session records project, revision and controller, so recording needs a board on the bench (Scratch is the built-in
+project for a board that isn't part of one). project_list / project_get read them (read-only for agents);
 project_sensors / set_project_sensors read and change a revision's parts (the latter only with "Agents may edit the
 library" in Settings → Agents).
 
@@ -620,13 +621,14 @@ def _controller_brief(c: dict) -> dict:
 @mcp.tool()
 async def project_list() -> dict:
     """The projects (one sensor node each): their hardware revisions (current, old, retired), the current
-    revision's controllers (the real boards), how many sessions, and which board is on the bench. Read-only."""
+    revision's controllers (the real boards), how many sessions, and which board is on the bench. Read-only.
+    builtin: Scratch, the built-in project for a board that isn't part of one (a Generic board or any library board)."""
     rows = await api.get("/api/projects")
     bench = await api.get("/api/bench")
     return {"bench": _bench_brief(bench), "projects": [
         {"id": p["id"], "name": p["name"], "revisions": [f"{r['name']} ({r['status']})" for r in p["revisions"]],
          "current": p["current"], "controllers": [f"{c['name']} ({c['type_name']})" for c in p["controllers"]],
-         "sessions": p["sessions"], "last_session_at": p["last_session_at"],
+         "sessions": p["sessions"], "last_session_at": p["last_session_at"], **({"builtin": True} if p.get("scratch") else {}),
          **({"notes": p["notes"][:300]} if p.get("notes") else {})} for p in rows]}
 
 
@@ -1014,6 +1016,14 @@ async def measuring(
     return await hw.run(ctx, "measuring", {"on": on}, act)
 
 
+def _no_bench(e: ApiError) -> ApiError:
+    """The api refuses recording with nothing on the bench; agents can't put a board there, so say who can."""
+    if "nothing is on the bench" in str(e):
+        return ApiError(f"{e}. Agents can't change the bench: ask the user to put a board on the bench in the web UI "
+                        "(the bench chip, or Live in a project or in Scratch)")
+    return e
+
+
 @_hw_tool()
 async def start_recording(
     name: Annotated[str, Field(min_length=1, max_length=200, description="Session name")],
@@ -1025,7 +1035,8 @@ async def start_recording(
     ctx: Context | None = None,
 ) -> dict:
     """Start a recording with the last recording's settings (like the web UI's Record), changing only what you
-    give. Powers the board at the session voltage."""
+    give. Powers the board at the session voltage. Needs a board on the bench (live_status: bench): the session
+    belongs to its project (Scratch for a quick test)."""
     args = {"name": name, "kind": kind, "voltage_mv": voltage_mv, "max_duration_s": max_duration_s}
 
     async def act():
@@ -1037,7 +1048,10 @@ async def start_recording(
             body.pop("battery", None)
         if max_duration_s is not None:
             body["max_duration_s"] = max_duration_s
-        r = await api.hardware("POST", "/api/sessions", body)
+        try:
+            r = await api.hardware("POST", "/api/sessions", body)
+        except ApiError as e:
+            raise _no_bench(e) from e
         return {"recording": r.get("session"), "settings": {k: body.get(k) for k in ("kind", "voltage_mv", "max_duration_s")}}
     return await hw.run(ctx, "start_recording", args, act)
 
@@ -1060,14 +1074,19 @@ async def save_live_range(
     notes: Annotated[str, Field(max_length=2000)] = "",
     ctx: Context | None = None,
 ) -> dict:
-    """Keep the last N seconds of the live measurement (and its serial log) as a session, without recording."""
+    """Keep the last N seconds of the live measurement (and its serial log) as a session, without recording. Like
+    a recording it needs a board on the bench, and belongs to its project."""
     async def act():
         b = (await _status()).get("buffer") or {}
         end = b.get("end_idx", 0)
         start = max(b.get("start_idx", 0), end - round(seconds / b.get("sample_period_s", 1e-5)))
         if end - start < 10:
             raise ApiError("no live data: the PPK2 isn't measuring")
-        return await api.hardware("POST", "/api/device/sessions/save-buffer", {"name": name, "start_idx": start, "end_idx": end, "notes": notes})
+        try:
+            return await api.hardware("POST", "/api/device/sessions/save-buffer",
+                                      {"name": name, "start_idx": start, "end_idx": end, "notes": notes})
+        except ApiError as e:
+            raise _no_bench(e) from e
     return await hw.run(ctx, "save_live_range", {"name": name, "seconds": seconds}, act)
 
 

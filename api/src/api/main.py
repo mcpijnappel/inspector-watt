@@ -275,6 +275,39 @@ async def update_session(sid: int, body: SessionPatch):
     return await get_session(sid)
 
 
+class SessionMove(BaseModel):
+    project_id: int
+    revision_id: int | None = None  # default: the project's current revision (else its newest)
+    controller_id: int | None = None  # one of that revision's; None: not known
+
+
+@app.post("/api/sessions/{sid}/move")
+async def move_session(sid: int, body: SessionMove, request: Request):
+    """Move a session to another project, revision and controller (e.g. a Scratch session into the project it turned
+    out to be for). Its config keeps what applied when it was recorded. Not a running one; not for agents."""
+    if request.headers.get("x-pst-client") == "mcp":
+        raise HTTPException(403, "agents can't move sessions between projects")
+    s = await get_session(sid)
+    if s["status"] == "running":
+        raise HTTPException(409, "the session is recording: stop it before moving it")
+    if not await q_one("SELECT id FROM projects WHERE id = %s", (body.project_id,)):
+        raise HTTPException(404, "no such project")
+    revs = await q_all("SELECT id, name, status FROM revisions WHERE project_id = %s", (body.project_id,))
+    if body.revision_id is None:
+        revs.sort(key=lambda r: (projects.STATUS_ORDER[r["status"]], -r["id"]))
+        rev = revs[0] if revs else None
+    else:
+        rev = next((r for r in revs if r["id"] == body.revision_id), None)
+        if rev is None:
+            raise HTTPException(404, "no such revision in that project")
+    if body.controller_id is not None and (rev is None or not await q_one(
+            "SELECT id FROM controllers WHERE id = %s AND revision_id = %s", (body.controller_id, rev["id"]))):
+        raise HTTPException(404, f"no such controller in {rev['name'] if rev else 'that project'}")
+    await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s WHERE id = %s RETURNING id",
+                (body.project_id, rev["id"] if rev else None, body.controller_id, sid))
+    return await get_session(sid)
+
+
 @app.delete("/api/sessions/{sid}")
 async def delete_session(sid: int):
     s = await get_session(sid)
@@ -892,14 +925,14 @@ async def bench_of(cid: int | None) -> dict | None:
     r = await q_one(f"SELECT {projects.R_COLS} FROM revisions WHERE id = %s", (c["revision_id"],))
     p = await q_one(f"SELECT {projects.P_COLS} FROM projects WHERE id = %s", (r["project_id"],))
     types, by_name = await projects.library_rows(q_all)
-    v = projects.controller_view(c, types[c["type_id"]], by_name, p, r)
+    v = projects.controller_view(c, projects.type_of(types, c["type_id"]), by_name, p, r)
     prof = v["settings"]["profile_id"]
     if prof is not None and not await q_one("SELECT id FROM profiles WHERE id = %s", (prof,)):
         v["settings"]["profile_id"] = None  # an override of a profile that's gone
     return {"controller": {k: v[k] for k in ("id", "name", "power_input", "voltage_mv", "max_mv", "limit_mv", "notes",
                                              "inputs", "type", "firmware")},
             "revision": {k: r[k] for k in ("id", "name", "status")},
-            "project": {k: p[k] for k in ("id", "name")},
+            "project": {"id": p["id"], "name": p["name"], "scratch": bool(p.get("scratch"))},
             "settings": v["settings"], "from": v["from"], "label": f"{p['name']} · {c['name']}"}
 
 
@@ -1443,7 +1476,7 @@ async def start_session(request: Request):
     given, else the bench's, else the last one used."""
     body = await request.json()
     profile_id = body.pop("profile_id", None)
-    b = await active_bench()
+    b = await need_bench()
     try:
         r = await capture.post("/sessions", json=body)
     except httpx.HTTPError as e:
@@ -1451,13 +1484,45 @@ async def start_session(request: Request):
     if r.status_code == 200:
         sid = ((r.json() or {}).get("session") or {}).get("id")
         if sid is not None:
-            await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, "
-                        "config = config || %s, profile_id = coalesce(%s, %s, (SELECT profile_id FROM sessions "
-                        "WHERE profile_id IS NOT NULL ORDER BY id DESC LIMIT 1)) WHERE id = %s RETURNING id",
-                        (b["project"]["id"] if b else None, b["revision"]["id"] if b else None,
-                         b["controller"]["id"] if b else None,
-                         Jsonb({"bench": bench_snapshot(b), "firmware": b["controller"]["firmware"]} if b else {}),
-                         profile_id, b["settings"]["profile_id"] if b else None, sid))
+            await link_session(sid, b, profile_id)
+    return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+
+
+NO_BENCH = ("nothing is on the bench: put a board on the bench first, one of a project's controllers, or a board in "
+            "Scratch for a quick test, so the session knows its project")
+
+
+async def need_bench() -> dict:
+    """Recording needs a board on the bench: a session always knows its project (Scratch for a quick test)."""
+    b = await active_bench()
+    if b is None:
+        raise HTTPException(409, NO_BENCH)
+    return b
+
+
+async def link_session(sid: int, b: dict, profile_id: int | None = None) -> None:
+    """A new session belongs to the board on the bench: its project, revision and controller, in config.bench what
+    applied and in config.firmware what the tracker last flashed on it; the phase rules given, else the bench's, else
+    the last ones used."""
+    await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, "
+                "config = config || %s, profile_id = coalesce(%s, %s, (SELECT profile_id FROM sessions "
+                "WHERE profile_id IS NOT NULL ORDER BY id DESC LIMIT 1)) WHERE id = %s RETURNING id",
+                (b["project"]["id"], b["revision"]["id"], b["controller"]["id"],
+                 Jsonb({"bench": bench_snapshot(b), "firmware": b["controller"]["firmware"]}),
+                 profile_id, b["settings"]["profile_id"], sid))
+
+
+@app.post("/api/device/sessions/save-buffer")
+async def save_buffer(request: Request):
+    """Keep a piece of the live buffer as a session (capture's save-buffer), linked to the board on the bench like a
+    recording; refused with nothing on the bench."""
+    b = await need_bench()
+    try:
+        r = await capture.post("/sessions/save-buffer", json=await request.json())
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code == 200 and (sid := (r.json() or {}).get("saved")) is not None:
+        await link_session(sid, b)
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
 
@@ -1472,6 +1537,8 @@ async def device(path: str, request: Request):
     Flashing only through /api/flash, which checks the token."""
     if path.startswith("flash") and request.method != "GET":
         raise HTTPException(403, "flash through /api/flash")
+    if path.startswith("sessions") and request.method != "GET":
+        raise HTTPException(403, "record through /api/sessions (it links the session to the board on the bench)")
     if path == "streams":
         raise HTTPException(409, "the stream uses are set on the bench board's project, revision or controller (/api/projects)")
     if path.startswith("modules/") and request.method != "GET":
@@ -1635,7 +1702,7 @@ async def flash_boards() -> list[dict]:
     bid = await bench_id()
     out = []
     for r in rows:
-        t = projects.type_info(types[r["type_id"]], by_name)
+        t = projects.type_info(projects.type_of(types, r["type_id"]), by_name)
         out.append({"controller_id": r["id"], "name": r["name"], "token": r["upload_token"], "firmware": r["firmware"],
                     "project_id": r["project_id"], "project": r["project"], "revision_id": r["revision_id"],
                     "revision": r["revision"], "retired": r["status"] == "retired", "type": t["name"],

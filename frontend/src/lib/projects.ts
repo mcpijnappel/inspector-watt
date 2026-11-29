@@ -6,7 +6,7 @@ export const BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600]
 export const STATUS_NAMES: Record<Revision['status'], string> = { current: 'current', old: 'old', retired: 'retired' };
 /** Where a value comes from, as the controller cards say it: the project's, the revision's, or the controller's own. */
 export const LEVEL_NAMES: Record<Level, string> = { project: 'project', revision: 'revision', controller: 'own' };
-export const KIND_WORDS = { mcu: 'bare chip', module: 'module', board: 'dev board' } as const;
+export const KIND_WORDS = { mcu: 'bare chip', module: 'module', board: 'dev board', generic: 'no library entry' } as const;
 
 export const ma = (ua: number | null | undefined) => (ua == null ? '' : `${+(ua / 1000).toPrecision(3)} mA`);
 export const parseNum = (s: string) => parseFloat(s.replace(',', '.'));

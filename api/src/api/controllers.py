@@ -279,6 +279,7 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
                 "family": chip.get("family") if chip else None,
                 "flash_family": family, "flash_from": family_from, "mcu_flash_family": chip.get("flash_family") if chip else None,
                 "footprint": b.get("footprint", ""),
+                "power_inputs": [{k: p.get(k) for k in ("name", "min_mv", "max_mv", "charger")} for p in b.get("power_inputs", [])],
                 "source": r["source"], "agent": r["agent"], "checked": r["checked"],
                 "built_in": r["name"].lower() in SHIPPED, "used_by": built, "updated_at": r["updated_at"]}
 

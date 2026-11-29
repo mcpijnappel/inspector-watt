@@ -50,26 +50,26 @@
       <a class="panel card" class:on={onBench} href={tabHref(p.id, 'overview')}>
         <div class="top">
           <h2>{p.name}</h2>
+          {#if p.scratch}<span class="builtin">BUILT IN</span>{/if}
           {#if onBench}<span class="bench">BENCH</span>{/if}
         </div>
         {#if p.notes}<p class="notes">{p.notes}</p>{/if}
-        <div class="revs">
+        {#if !p.scratch}<div class="revs">
           {#each p.revisions as r (r.id)}<span class="rev" class:cur={r.status === 'current'} class:retired={r.status === 'retired'}>{r.name}{r.status !== 'old' ? ` · ${r.status}` : ''}</span>{/each}
-        </div>
+        </div>{/if}
         <div class="ctls">
           {#each p.controllers as c (c.id)}
             <span class="ctl"><b>{c.name}</b> <span class="faint">{c.type_name}</span>{#if bench.controllerId === c.id}<span class="bench small">BENCH</span>{/if}</span>
           {:else}
-            <span class="faint">No controllers in {p.current} yet</span>
+            <span class="faint">{p.scratch ? 'No boards used here yet' : `No controllers in ${p.current} yet`}</span>
           {/each}
         </div>
         <div class="foot faint">{p.sessions} session{p.sessions === 1 ? '' : 's'}{p.last_session_at ? ` · last ${fmtStarted(p.last_session_at)}` : ''}</div>
       </a>
-    {:else}
-      {#if loaded && !adding}
-        <div class="panel s-empty">No projects yet. A project is one sensor node: add it, then the boards it runs on (from the controller library) and its parts.</div>
-      {/if}
     {/each}
+    {#if loaded && !adding && !list.some((p) => !p.scratch)}
+        <div class="panel s-empty">No projects of your own yet. A project is one sensor node: add it, then the boards it runs on (from the controller library) and its parts. Scratch is for a quick test with any board.</div>
+    {/if}
   </div>
 </div>
 
@@ -95,5 +95,6 @@
   .foot { font-size: var(--fs-small); margin-top: auto; }
   .bench { font-size: var(--fs-caption); font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: var(--r-tag); padding: 1px 5px; letter-spacing: 0.04em; }
   .bench.small { margin-left: 6px; }
+  .builtin { font-size: var(--fs-caption); font-weight: 600; color: var(--muted); background: var(--raised); border-radius: var(--r-tag); padding: 1px 5px; letter-spacing: 0.04em; }
   @media (max-width: 720px) { .page { padding: 12px; } }
 </style>

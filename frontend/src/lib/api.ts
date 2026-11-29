@@ -220,9 +220,10 @@ export type StreamsView = { project: { id: number; name: string }; revision: { i
 export type StreamsIn = { level: Level; id?: number; streams: Record<string, StreamSet>; log_baud: number | null };
 export type PowerOption = { name: string; min_mv: number | null; max_mv: number | null; charger: boolean };
 /** A controller library entry as a project's controller shows it. */
-export type CtlType = { id: number; kind: 'mcu' | 'module' | 'board'; name: string; vendor: string; mcu: string | null; family: string | null;
+/** kind generic: a Generic board (Scratch only), no library entry (id null). */
+export type CtlType = { id: number | null; kind: 'mcu' | 'module' | 'board' | 'generic'; name: string; vendor: string; mcu: string | null; family: string | null;
   flash_family: string | null; footprint: string; usb: CtlUsb[]; default_power: 'ppk2' | 'usb' | null };
-export type ControllerForm = { revision_id: number; name: string; type_id: number; power_input: string; voltage_mv: number; max_mv: number | null; notes: string; overrides: Overrides };
+export type ControllerForm = { revision_id: number; name: string; type_id: number | null; power_input: string; voltage_mv: number; max_mv: number | null; notes: string; overrides: Overrides };
 /** A project's controller: one real board ("C6 #1"). */
 export type ProjectController = ControllerForm & {
   id: number; type: CtlType; inputs: PowerOption[]; limit_mv: number | null; settings: Resolved; from: ResolvedFrom;
@@ -241,22 +242,22 @@ export type Revision = RevisionForm & {
   clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
 };
 export type ProjectForm = { name: string; notes: string; profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
-/** A project: one sensor node across its hardware revisions (current first). */
-export type Project = ProjectForm & { id: number; profile_name: string | null; revisions: Revision[]; sessions: number; updated_at: string };
+/** A project: one sensor node across its hardware revisions (current first). scratch: the built-in Scratch project. */
+export type Project = ProjectForm & { id: number; scratch: boolean; profile_name: string | null; revisions: Revision[]; sessions: number; updated_at: string };
 export type ProjectSummary = ProjectForm & {
-  id: number; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
-  controllers: { id: number; revision_id: number; name: string; type_id: number; type_name: string }[]; all_controllers: number;
+  id: number; scratch: boolean; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
+  controllers: { id: number; revision_id: number; name: string; type_id: number | null; type_name: string }[]; all_controllers: number;
   sessions: number; last_session_at: string | null;
 };
 /** The board on the bench: a project's controller, the settings that apply, its limit; label "Project · controller". */
 export type Bench = {
   controller: { id: number; name: string; power_input: string; voltage_mv: number; max_mv: number | null; limit_mv: number | null; notes: string; inputs: PowerOption[]; type: CtlType };
   revision: { id: number; name: string; status: Revision['status'] };
-  project: { id: number; name: string };
+  project: { id: number; name: string; scratch: boolean };
   settings: Resolved; from: ResolvedFrom; label: string;
 };
 /** A group of the bench menu: one project revision that isn't retired. */
-export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status'];
+export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status']; scratch: boolean;
   controllers: { id: number; name: string; type: string; kind: CtlType['kind']; power_input: string; voltage_mv: number; limit_mv: number | null; on_bench: boolean }[] };
 /** The project's home: per controller, its last session's numbers. */
 export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null;
@@ -595,6 +596,8 @@ export type CtlSummary = {
   /** The flash family that applies (a board's own, else its MCU's), where it's set, and the MCU's. */
   flash_family: 'esp32' | 'rp2' | null; flash_from: 'board' | 'mcu' | null; mcu_flash_family: 'esp32' | 'rp2' | null;
   footprint: string; source: 'built-in' | 'you' | 'agent'; agent: string | null;
+  /** A dev board's power inputs (none for an MCU or module). */
+  power_inputs: PowerOption[];
   checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
 };
 /** One entry in full: its body, and for a module or board its MCU's GPIOs and (a board) its module. */
@@ -695,7 +698,14 @@ export const api = {
   projectStreams: (id: number, rev?: number | null) => req<StreamsView>('GET', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`),
   setProjectStreams: (id: number, body: StreamsIn, rev?: number | null) =>
     req<StreamsView>('PUT', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`, body),
-  deleteProject: (id: number) => req<{ deleted: number }>('DELETE', `/api/projects/${id}`),
+  /** Its sessions move to Scratch. */
+  deleteProject: (id: number) => req<{ deleted: number; sessions_moved: number; to: number }>('DELETE', `/api/projects/${id}`),
+  /** Scratch's controller for a library entry (made the first time), or its Generic board (type_id null) with the
+   *  voltage and max given: put it on the bench with bench.switchTo. */
+  scratchBoard: (b: { type_id: number | null; voltage_mv?: number; max_mv?: number }) => req<ProjectController>('POST', '/api/scratch/board', b),
+  /** Move a session to another project, revision (default: its current one) and controller (null: not known). */
+  moveSession: (id: number, to: { project_id: number; revision_id?: number | null; controller_id?: number | null }) =>
+    req<SessionSummary>('POST', `/api/sessions/${id}/move`, to),
   newRevision: (pid: number, name: string, copy_from: number | null) => req<Project>('POST', `/api/projects/${pid}/revisions`, { name, copy_from }),
   updateRevision: (rid: number, r: RevisionForm) => req<Project>('PUT', `/api/revisions/${rid}`, r),
   deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),

@@ -17,6 +17,11 @@
 The board on the bench is a controller (settings.bench); the api turns it into capture's voltage limit and stream
 uses (main.py: active_bench / push_bench). Agents read projects; they write only sensors, and only when Settings →
 Agents allows library edits.
+
+Scratch (migration 017) is the built-in project for a board that isn't part of any project, so every session has a
+project. It always exists, keeps its name and its one revision, and can't be deleted; a deleted project's sessions
+move there. Only there a controller may be a Generic board: no library entry (type_id None), just its default voltage
+and its max. Putting a board on the bench in Scratch uses one controller per library board (scratch_board()).
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ SENSOR_BUSES = ("i2c", "spi", "none")
 SINGLE = ("mcu", "module")  # a revision on one of these has exactly one controller
 NAME = r"^\S(.*\S)?$"
 SPI_KEY = "spi"
+GENERIC = {"id": None, "kind": "generic", "name": "Generic board", "body": {}}  # a Scratch board without a library entry
 
 
 class ProjectError(ValueError):
@@ -103,12 +109,19 @@ class NewRevisionIn(BaseModel):
 class ControllerIn(BaseModel):
     revision_id: int
     name: str = Field(min_length=1, max_length=40, pattern=NAME)
-    type_id: int  # its controller library entry
+    type_id: int | None  # its controller library entry; None: a Generic board (Scratch only)
     power_input: str = Field("", max_length=40)
     voltage_mv: int = Field(3700, ge=800, le=5000)
     max_mv: int | None = Field(None, ge=800, le=5000)
     notes: str = Field("", max_length=2000)
     overrides: Overrides = Field(default_factory=Overrides)
+
+
+class ScratchBoardIn(BaseModel):
+    """Put a board on the bench in Scratch: a library entry, or a Generic board (type_id None) with its voltage and max."""
+    type_id: int | None = None
+    voltage_mv: int | None = Field(None, ge=800, le=5000)
+    max_mv: int | None = Field(None, ge=800, le=5000)
 
 
 class Sensor(BaseModel):
@@ -216,6 +229,8 @@ def streams_view(project: dict, revision: dict, controllers: list[dict]) -> list
 def power_inputs(kind: str, body: dict, chip: dict | None, revision: dict) -> list[dict]:
     """Where a controller can be fed: a dev board's power inputs; for a bare chip or module, the revision's power
     input, else its own supply range."""
+    if kind == "generic":
+        return []  # its own max is its limit
     if kind == "board":
         return [{"name": p["name"], "min_mv": p.get("min_mv"), "max_mv": p.get("max_mv"), "charger": p.get("charger", False)}
                 for p in body.get("power_inputs", [])]
@@ -234,8 +249,14 @@ def limit_mv(controller: dict, inputs: list[dict]) -> int | None:
     return min(vals) if vals else None
 
 
-def check_controller(c: ControllerIn, kind: str, inputs: list[dict], others: list[dict]) -> None:
-    """others: the revision's other controllers, each with its library kind."""
+def check_controller(c: ControllerIn, kind: str, inputs: list[dict], others: list[dict], scratch: bool = False) -> None:
+    """others: the revision's other controllers, each with its library kind. scratch: the revision is Scratch's."""
+    if kind == "generic":
+        if not scratch:
+            raise ProjectError("a Generic board is for Scratch only: in a project, pick what the board is from the "
+                               "library (or add it there)")
+        if c.max_mv is None:
+            raise ProjectError("a Generic board needs its max voltage (it has no library entry to take it from)")
     if kind in SINGLE and others:
         raise ProjectError("a revision on a bare chip or module has one controller: another chip goes in a sibling "
                            "revision (3.A, 3.B)")
@@ -436,7 +457,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 
 
 # the api ------------------------------------------------------------------------------------------------------------
-P_COLS = "id, name, notes, profile_id, wake_threshold_ua, log_baud, streams, created_at, updated_at"
+P_COLS = "id, name, notes, profile_id, wake_threshold_ua, log_baud, streams, scratch, created_at, updated_at"
 R_COLS = "id, project_id, name, status, notes, overrides, sensors, power, created_at, updated_at"
 C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
@@ -460,8 +481,16 @@ async def library_rows(q_all) -> tuple[dict[int, dict], dict[str, dict]]:
     return {r["id"]: r for r in rows}, {r["name"].lower(): r["body"] for r in rows}
 
 
+def type_of(types: dict[int, dict], type_id: int | None) -> dict:
+    """A controller's library entry (library_rows()); a Generic board's stand-in when it has none."""
+    return GENERIC if type_id is None else types[type_id]
+
+
 def type_info(t: dict, by_name: dict[str, dict]) -> dict:
     """A library entry, as a project's controller shows it."""
+    if t["kind"] == "generic":
+        return {"id": None, "kind": "generic", "name": GENERIC["name"], "vendor": "", "mcu": None, "family": None,
+                "flash_family": None, "footprint": "", "usb": [], "default_power": None}
     b = t["body"]
     chip = library.mcu_of(b, by_name)
     fam, _ = library.flash_family(b, by_name)
@@ -472,7 +501,7 @@ def type_info(t: dict, by_name: dict[str, dict]) -> dict:
 
 
 def controller_view(c: dict, t: dict, by_name: dict[str, dict], project: dict, revision: dict) -> dict:
-    chip = library.mcu_of(t["body"], by_name)
+    chip = library.mcu_of(t["body"], by_name) if t["kind"] != "generic" else None
     inputs = power_inputs(t["kind"], t["body"], chip, revision)
     settings, src = resolve(project, revision, c)
     return {**c, "type": type_info(t, by_name), "inputs": inputs, "limit_mv": limit_mv(c, inputs),
@@ -499,6 +528,14 @@ def setup(app, d: Deps) -> None:
         if r is None:
             raise HTTPException(404, "no such revision")
         return r
+
+    async def scratch_ids() -> tuple[int, int]:
+        """Scratch's project id and its one revision's (migration 017 makes them)."""
+        r = await q_one("SELECT p.id, (SELECT min(id) FROM revisions WHERE project_id = p.id) AS rid FROM projects p "
+                        "WHERE p.scratch", ())
+        if r is None or r["rid"] is None:
+            raise HTTPException(500, "the built-in Scratch project is missing (migration 017)")
+        return r["id"], r["rid"]
 
     async def check_profile(pid: int | None) -> None:
         if pid is not None and not await q_one("SELECT id FROM profiles WHERE id = %s", (pid,)):
@@ -527,13 +564,13 @@ def setup(app, d: Deps) -> None:
             mine = [c for c in ctls if c["revision_id"] == r["id"]]
             views = []
             for c in mine:
-                v = controller_view(c, types[c["type_id"]], by_name, p, r)
+                v = controller_view(c, type_of(types, c["type_id"]), by_name, p, r)
                 v["sessions"] = (per_ctl.get(c["id"]) or {}).get("n", 0)
                 v["last_session"] = last.get(c["id"])
                 v["on_bench"] = c["id"] == bench
                 views.append(v)
             status, removed = diff(revs[i - 1]["sensors"] if i > 0 else None, r["sensors"])
-            onboard = [o for c in mine for o in types[c["type_id"]]["body"].get("onboard", [])] if len(mine) == 1 else []
+            onboard = [o for c in mine for o in type_of(types, c["type_id"])["body"].get("onboard", [])] if len(mine) == 1 else []
             out_revs.append({**r, "sensors": [{**s, **status.get(s["id"], {}), "place": place(s)} for s in r["sensors"]],
                              "removed": removed, "clashes": clashes(r["sensors"], onboard),
                              "before": revs[i - 1]["name"] if i > 0 else None,
@@ -572,12 +609,13 @@ def setup(app, d: Deps) -> None:
         ctls = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = ANY(%s) ORDER BY id", ([r["id"] for r in revs],))
         types, by_name = await library_rows(q_all)
         bench = await d.bench_id()
-        revs.sort(key=lambda r: (ps[r["project_id"]]["name"].lower(), STATUS_ORDER[r["status"]], -r["id"]))
+        revs.sort(key=lambda r: (bool(ps[r["project_id"]].get("scratch")), ps[r["project_id"]]["name"].lower(),
+                                 STATUS_ORDER[r["status"]], -r["id"]))
         out = []
         for r in revs:
-            views = [controller_view(c, types[c["type_id"]], by_name, ps[r["project_id"]], r) for c in ctls if c["revision_id"] == r["id"]]
+            views = [controller_view(c, type_of(types, c["type_id"]), by_name, ps[r["project_id"]], r) for c in ctls if c["revision_id"] == r["id"]]
             out.append({"project_id": r["project_id"], "project": ps[r["project_id"]]["name"], "revision_id": r["id"],
-                        "revision": r["name"], "status": r["status"],
+                        "revision": r["name"], "status": r["status"], "scratch": bool(ps[r["project_id"]].get("scratch")),
                         "controllers": [{"id": v["id"], "name": v["name"], "type": v["type"]["name"], "kind": v["type"]["kind"],
                                          "power_input": v["power_input"], "voltage_mv": v["voltage_mv"], "limit_mv": v["limit_mv"],
                                          "on_bench": v["id"] == bench} for v in views]})
@@ -586,10 +624,10 @@ def setup(app, d: Deps) -> None:
     # projects
     @app.get("/api/projects")
     async def list_projects():
-        ps = await q_all(f"SELECT {P_COLS} FROM projects ORDER BY lower(name)")
+        ps = await q_all(f"SELECT {P_COLS} FROM projects ORDER BY scratch, lower(name)")  # Scratch last
         revs = await q_all("SELECT id, project_id, name, status FROM revisions ORDER BY id")
-        ctls = await q_all("SELECT c.id, c.revision_id, c.name, c.type_id, t.name AS type_name FROM controllers c "
-                           "JOIN controller_types t ON t.id = c.type_id ORDER BY c.id")
+        ctls = await q_all("SELECT c.id, c.revision_id, c.name, c.type_id, coalesce(t.name, %s) AS type_name FROM controllers c "
+                           "LEFT JOIN controller_types t ON t.id = c.type_id ORDER BY c.id", (GENERIC["name"],))
         per = await counts("project_id")
         out = []
         for p in ps:
@@ -628,7 +666,9 @@ def setup(app, d: Deps) -> None:
         """Name, notes and the settings every revision and controller start from. The board on the bench gets a new
         limit and stream uses at once (not while recording, when they'd change)."""
         people_only(request)
-        await get_project(pid)
+        old = await get_project(pid)
+        if old.get("scratch") and body.name != old["name"]:
+            raise HTTPException(422, f"{old['name']} is built in: its name stays")
         await check_profile(body.profile_id)
         try:
             streams = check_streams(body.streams)
@@ -636,7 +676,6 @@ def setup(app, d: Deps) -> None:
             raise bad(e) from e
         if await q_one("SELECT id FROM projects WHERE lower(name) = lower(%s) AND id <> %s", (body.name, pid)):
             raise HTTPException(409, "a project with that name exists")
-        old = await get_project(pid)
         if old["streams"] != streams and await bench_in(pid=pid) and await d.recording():
             raise HTTPException(409, "a session is recording on this project: stop it before changing the stream uses")
         await q_one("UPDATE projects SET name = %s, notes = %s, profile_id = %s, wake_threshold_ua = %s, log_baud = %s, "
@@ -647,13 +686,19 @@ def setup(app, d: Deps) -> None:
 
     @app.delete("/api/projects/{pid:int}")
     async def delete_project(pid: int, request: Request):
-        """With its revisions, controllers and sensors; its sessions stay (without a project)."""
+        """With its revisions, controllers and sensors; its sessions move to Scratch (without a controller). Not
+        Scratch itself."""
         people_only(request)
-        await get_project(pid)
+        p = await get_project(pid)
+        if p.get("scratch"):
+            raise HTTPException(409, f"{p['name']} is built in: it can't be deleted")
         if await bench_in(pid=pid):
             raise HTTPException(409, "a board of this project is on the bench: pick another one first")
+        sp, sr = await scratch_ids()
+        moved = await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = NULL WHERE project_id = %s "
+                            "RETURNING id", (sp, sr, pid))
         await q_one("DELETE FROM projects WHERE id = %s RETURNING id", (pid,))
-        return {"deleted": pid}
+        return {"deleted": pid, "sessions_moved": len(moved), "to": sp}
 
     # revisions
     @app.post("/api/projects/{pid:int}/revisions")
@@ -661,7 +706,9 @@ def setup(app, d: Deps) -> None:
         """A new current revision, a copy of another (controllers, sensors, settings, power); the current one
         becomes old."""
         people_only(request)
-        await get_project(pid)
+        p = await get_project(pid)
+        if p.get("scratch"):
+            raise HTTPException(409, f"{p['name']} has one revision: hardware revisions belong to a project of your own")
         revs = await q_all(f"SELECT {R_COLS} FROM revisions WHERE project_id = %s ORDER BY id DESC", (pid,))
         if any(r["name"].lower() == body.name.lower() for r in revs):
             raise HTTPException(409, f"{body.name} exists already")
@@ -688,6 +735,8 @@ def setup(app, d: Deps) -> None:
         notes, overrides of the project's settings, and the power input of a bare chip or module."""
         people_only(request)
         r = await get_revision(rid)
+        if (body.name != r["name"] or body.status != r["status"]) and (await get_project(r["project_id"])).get("scratch"):
+            raise HTTPException(409, "Scratch's revision keeps its name and stays current")
         try:
             overrides = check_overrides(body.overrides)
         except (ProjectError, ValueError) as e:
@@ -783,17 +832,19 @@ def setup(app, d: Deps) -> None:
     async def checked_controller(body: ControllerIn, cid: int | None) -> tuple[dict, dict]:
         r = await get_revision(body.revision_id)
         types, by_name = await library_rows(q_all)
-        t = types.get(body.type_id)
+        t = GENERIC if body.type_id is None else types.get(body.type_id)
         if t is None:
             raise HTTPException(422, "no such entry in the controller library")
-        others = [{**o, "kind": types[o["type_id"]]["kind"], "type_name": types[o["type_id"]]["name"]}
+        scratch = bool((await get_project(r["project_id"])).get("scratch"))
+        others = [{**o, "kind": type_of(types, o["type_id"])["kind"], "type_name": type_of(types, o["type_id"])["name"]}
                   for o in await q_all("SELECT id, name, type_id FROM controllers WHERE revision_id = %s AND id <> %s",
                                        (r["id"], cid or 0))]
         if any(o["name"].lower() == body.name.lower() for o in others):
             raise HTTPException(409, f"{body.name} is in this revision already")
         try:
             overrides = check_overrides(body.overrides)
-            check_controller(body, t["kind"], power_inputs(t["kind"], t["body"], library.mcu_of(t["body"], by_name), r), others)
+            chip = library.mcu_of(t["body"], by_name) if t is not GENERIC else None
+            check_controller(body, t["kind"], power_inputs(t["kind"], t["body"], chip, r), others, scratch)
         except (ProjectError, ValueError) as e:
             raise bad(e) from e
         await check_profile(overrides.get("profile_id"))
@@ -844,6 +895,65 @@ def setup(app, d: Deps) -> None:
         if r is None:
             raise HTTPException(404, "no such controller in this project")
         return await full(pid)
+
+    @app.post("/api/scratch/board")
+    async def scratch_board(body: ScratchBoardIn, request: Request):
+        """Putting a board on the bench in Scratch: Scratch's controller for a library entry (one per entry, made the
+        first time, with a voltage its power input takes), or its Generic board with the voltage and max given. Answers
+        with that controller; PUT /api/bench puts it there (the web UI switches a powered board off first)."""
+        people_only(request)
+        if await d.recording():
+            raise HTTPException(409, "a session is recording: stop it before changing the board on the bench")
+        sp, sr = await scratch_ids()
+        types, by_name = await library_rows(q_all)
+        t = GENERIC if body.type_id is None else types.get(body.type_id)
+        if t is None:
+            raise HTTPException(422, "no such entry in the controller library")
+        mine = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = %s ORDER BY id", (sr,))
+        have = next((c for c in mine if c["type_id"] == body.type_id), None)
+        if t is GENERIC:
+            if body.voltage_mv is None or body.max_mv is None:
+                raise HTTPException(422, "a Generic board needs its voltage and its max")
+            voltage, top, power_input = body.voltage_mv, body.max_mv, ""
+        elif have:
+            voltage = body.voltage_mv if body.voltage_mv is not None else have["voltage_mv"]
+            top = body.max_mv if body.max_mv is not None else have["max_mv"]
+            power_input = have["power_input"]
+        else:
+            r = await get_revision(sr)
+            inputs = power_inputs(t["kind"], t["body"], library.mcu_of(t["body"], by_name), r)
+            # where the PPK2 usually goes: the battery input, else a 3.3 V one, else the only one
+            takes = lambda p, mv: (p["min_mv"] or 0) <= mv <= (p["max_mv"] or mv)  # noqa: E731
+            inp = next((p for p in inputs if p["charger"]), None) or next(
+                (p for p in inputs if "3v3" in p["name"].lower() or (p["max_mv"] and takes(p, 3300))), None) or (
+                inputs[0] if inputs else None)
+            lo, hi = (inp or {}).get("min_mv"), (inp or {}).get("max_mv")
+            fits = [v for v in ((3300, 3700) if inp and not inp["charger"] else (3700, 3300)) + (lo, hi)
+                    if v and (lo or 0) <= v <= min(hi or 5000, 5000)]
+            voltage = body.voltage_mv or (fits[0] if fits else 3300)
+            top, power_input = body.max_mv, inp["name"] if inp else ""
+        if have:
+            name = have["name"]
+        else:
+            base = (t["name"][:40]).strip()
+            taken = {c["name"].lower() for c in mine}
+            name = next(n for n in (base, *(f"{base[:36].strip()} #{i}" for i in range(2, 100))) if n.lower() not in taken)
+        c = ControllerIn(revision_id=sr, name=name, type_id=body.type_id, power_input=power_input, voltage_mv=voltage,
+                         max_mv=top, notes=have["notes"] if have else "",
+                         overrides=Overrides(**(have["overrides"] if have else {})))
+        _, overrides = await checked_controller(c, have["id"] if have else None)
+        if have:
+            await q_one("UPDATE controllers SET voltage_mv = %s, max_mv = %s, updated_at = now() WHERE id = %s RETURNING id",
+                        (voltage, top, have["id"]))
+            cid = have["id"]
+            if await bench_in(cid=cid):
+                await d.bench_changed(cid)
+        else:
+            cid = (await q_one("INSERT INTO controllers (revision_id, name, type_id, power_input, voltage_mv, max_mv, overrides) "
+                               "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                               (sr, name, body.type_id, power_input, voltage, top, Jsonb(overrides))))["id"]
+        p = await full(sp)
+        return next(v for rv in p["revisions"] for v in rv["controllers"] if v["id"] == cid)
 
     # logs and buses: the stream uses and log speed per level
     def applied(p: dict, r: dict, c: dict) -> dict:

@@ -39,6 +39,10 @@ def fake_api(calls):
     def handler(req: httpx.Request) -> httpx.Response:
         calls.append((req.method, req.url.path, dict(req.url.params.multi_items()), req.content))
         p = req.url.path
+        if p in ("/api/sessions", "/api/device/sessions/save-buffer") and req.method == "POST" and STATE["bench_empty"]:
+            return httpx.Response(409, json={"detail": "nothing is on the bench: put a board on the bench first, one of a "
+                                                       "project's controllers, or a board in Scratch for a quick test, so the "
+                                                       "session knows its project"})
         if p == "/api/sessions":
             return httpx.Response(200, json=SESSIONS)
         if p == "/api/sessions/2/battery":
@@ -111,6 +115,8 @@ def fake_api(calls):
             return httpx.Response(200, json={"name": json.loads(req.content)["name"], "checked": False, "mcu": "ESP32-C6"})
         if p.startswith("/api/device/ppk2/"):
             return httpx.Response(200, json={})
+        if p == "/api/last-session-config":
+            return httpx.Response(200, json={"name": "last", "config": {"kind": "detail", "voltage_mv": 3700}})
         if p == "/api/profiles/1" and req.method == "PUT":
             return httpx.Response(422, json={"detail": "cycle type 'x': no phase called 'Nope'"})
         return httpx.Response(404, json={"detail": "not found"})
@@ -121,13 +127,13 @@ CTL_MCU = {"id": 5, "kind": "mcu", "name": "ESP32-C6", "vendor": "Espressif", "b
            "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": ["XIAO ESP32C6"]}
 CTL_BOARD = {"id": 6, "kind": "board", "name": "XIAO ESP32C6", "vendor": "Seeed Studio", "based_on": "ESP32-C6",
              "mcu": "ESP32-C6", "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": []}
-STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True}
+STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True, "bench_empty": False}
 
 
 @pytest.fixture
 def calls(monkeypatch):
     calls = []
-    STATE.update(hardware=False, ask="pending", answer="allowed", analyzer=True)
+    STATE.update(hardware=False, ask="pending", answer="allowed", analyzer=True, bench_empty=False)
     a = Api(base_url="http://api", transport=httpx.MockTransport(fake_api(calls)))
     monkeypatch.setattr(server, "api", a)
     monkeypatch.setattr(server, "hw", hardware.Hardware(a))
@@ -317,6 +323,18 @@ def test_hardware_refused_when_off_denied_or_without_session(calls):
     assert logged["result"] == "denied"
     with pytest.raises(ApiError, match="not a hardware call"):
         run(server.api.hardware("POST", "/api/flash", {}))
+
+
+def test_recording_with_nothing_on_the_bench_says_who_can_fix_it(calls):
+    STATE.update(hardware=True, bench_empty=True)
+    with pytest.raises(ApiError) as e:
+        run(server.start_recording(name="t", ctx=fake_ctx()))
+    msg = str(e.value)
+    assert msg.startswith("409: nothing is on the bench") and "Scratch" in msg and "ask the user" in msg
+    with pytest.raises(ApiError, match="ask the user"):
+        run(server.save_live_range(name="t", seconds=5, ctx=fake_ctx()))
+    logged = json.loads([b for m, p, _q, b in calls if p == "/api/agents/actions"][-1])
+    assert logged["result"] == "error"
 
 
 async def call_gate(access, headers, path="/mcp", fail=False):

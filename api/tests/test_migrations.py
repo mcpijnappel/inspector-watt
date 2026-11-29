@@ -30,7 +30,7 @@ def test_migrations_build_on_an_empty_database():
                 q = lambda sql, p=None: c.execute(sql, p)  # noqa: E731
                 done = [r["version"] for r in await (await q("SELECT version FROM schema_migrations ORDER BY 1")).fetchall()]
                 assert done[0] == "000_schema.sql" and "013_log_lines.sql" in done and "014_controller_library.sql" in done
-                assert done[-1] == "016_upload_per_board.sql"
+                assert done[-1] == "017_scratch.sql"
                 assert (await (await q("SELECT to_regclass('uart_lines') AS t")).fetchone())["t"] is None
                 cols = [r["column_name"] for r in await (await q(
                     "SELECT column_name FROM information_schema.columns WHERE table_name = 'log_lines' "
@@ -93,6 +93,18 @@ def test_migrations_build_on_an_empty_database():
                                   "(value->'device'->>'max_mv')::int AS max_mv FROM settings "
                                   "WHERE key = 'bench' AND value->'device'->>'max_mv' IS NOT NULL")
                 assert got == {"id": cid, "name": "Garden node · C6 #1", "max_mv": 4200}
+                # 017: Scratch is there once, with its revision; a board without a library entry needs its own max
+                sc = await q_one("SELECT p.id, p.name, (SELECT array_agg(name) FROM revisions WHERE project_id = p.id) AS revs "
+                                 "FROM projects p WHERE p.scratch")
+                assert (sc["name"], sc["revs"]) == ("Scratch", ["Scratch"])
+                assert (await q_one("SELECT scratch FROM projects WHERE id = %s", (pid,)))["scratch"] is False
+                with pytest.raises(Exception):  # one Scratch
+                    await q("INSERT INTO projects (name, scratch) VALUES ('Scratch 2', true)")
+                srid = (await q_one("SELECT id FROM revisions WHERE project_id = %s", (sc["id"],)))["id"]
+                with pytest.raises(Exception):
+                    await q("INSERT INTO controllers (revision_id, name, type_id) VALUES (%s, 'G', NULL)", (srid,))
+                await q("INSERT INTO controllers (revision_id, name, type_id, voltage_mv, max_mv) VALUES (%s, 'G', NULL, 3300, 3600)",
+                        (srid,))
                 await q("DELETE FROM projects WHERE id = %s", (pid,))  # its revisions and boards go, the session stays
                 s = await q_one("SELECT project_id, revision_id, controller_id FROM sessions WHERE id = %s", (sid,))
                 assert s == {"project_id": None, "revision_id": None, "controller_id": None}

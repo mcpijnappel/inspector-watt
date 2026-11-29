@@ -13,6 +13,7 @@
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
   import { router, tabHref } from '../lib/router.svelte';
+  import { scratchDialog } from '../lib/scratch.svelte';
   import { usb } from '../lib/usb.svelte';
 
   let { onclose, list, onLive }: { onclose: () => void; list: Instrument[]; onLive: boolean } = $props();
@@ -97,7 +98,7 @@
       <div class="list" role="listbox" aria-label="Controllers">
         {#each bench.choices as g (g.revision_id)}
           {#if g.controllers.length}
-            <div class="group">{g.project}{multi.has(g.project_id) || g.status !== 'current' ? ` · ${g.revision}` : ''}</div>
+            <div class="group">{g.project}{!g.scratch && (multi.has(g.project_id) || g.status !== 'current') ? ` · ${g.revision}` : ''}</div>
             {#each g.controllers as c (c.id)}
               {@const on = c.id === bench.controllerId}
               <button type="button" class="item" role="option" aria-selected={on} disabled={busy || (recording && !on)}
@@ -112,12 +113,13 @@
           {/if}
         {/each}
         {#if bench.loaded && !bench.choices.some((g) => g.controllers.length)}
-          <p class="hint pad">No controllers yet. Add a project and the boards it runs on.</p>
+          <p class="hint pad">No controllers yet. Add a project and the boards it runs on, or try a board in Scratch.</p>
         {/if}
       </div>
+      <button class="link line plain" type="button" disabled={busy || recording} onclick={() => { onclose(); scratchDialog.show(); }}>Another board, in Scratch…</button>
       {#if recording}<p class="hint pad">A session is recording: stop it to change the board.</p>{/if}
     {/if}
-    <a class="link line" href="#/projects" onclick={onclose}>All projects…</a>
+    <a class="link" href="#/projects" onclick={onclose}>All projects…</a>
   {:else}
     <div class="sec">On the bench</div>
     <div class="mrow">
@@ -206,6 +208,9 @@
   .hr { height: 1px; background: var(--line); margin: 6px 0; }
   .link { padding: 8px 16px 2px; text-decoration: none; }
   .link.line { border-top: 1px solid var(--line); margin-top: 4px; }
+  .plain { all: unset; box-sizing: border-box; display: block; padding: 8px 16px 2px; color: var(--accent); cursor: pointer; font-weight: 500; }
+  .plain:disabled { opacity: 0.55; cursor: default; }
+  .plain:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .pad { padding: 2px 16px; margin: 0; }
   .sub .hint, p.hint { font-size: var(--fs-small); }
   .confirm { padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 8px; }

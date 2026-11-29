@@ -11,6 +11,7 @@
   import { library } from '../lib/chips.svelte';
   import { lanesFor, lanesPref, setLanesPref, type ChartScale, type LaneWindow } from '../lib/lanes';
   import LogPanel from '../components/LogPanel.svelte';
+  import MoveSession from '../components/MoveSession.svelte';
   import PhaseTable from '../components/PhaseTable.svelte';
   import RulesEditor from '../components/RulesEditor.svelte';
   import WhatIf from '../components/WhatIf.svelte';
@@ -77,6 +78,7 @@
   let editName = $state('');
   let editNotes = $state('');
   let confirmDelete = $state(false);
+  let moving = $state(false);
 
   // phases
   let phasesRes = $state.raw<PhasesResult | null>(null);
@@ -524,12 +526,14 @@
             {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
             {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
           </h1>
-          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
+          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name && s.revision_name !== s.project_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
         {/if}
       </div>
       {#if !editing}
         <button class="btn ghost" type="button" onclick={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }}>Phase rules{phasesRes?.profile ? `: ${phasesRes.profile.name}` : ''}</button>
         <button class="btn ghost" type="button" onclick={() => { editName = s?.name ?? ''; editNotes = s?.notes ?? ''; editing = true; }}>Edit name / notes</button>
+        <button class="btn ghost" type="button" aria-expanded={moving} disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop the recording first' : 'Move it to another project, revision or controller'}
+          onclick={() => (moving = !moving)}>Move…</button>
         {#if confirmDelete}
           <span class="confirm">Delete for good? <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
         {:else}
@@ -537,6 +541,8 @@
         {/if}
       {/if}
     </div>
+
+    {#if moving}<MoveSession session={s} onclose={() => (moving = false)} />{/if}
 
     <section class="kpis" aria-label="Summary">
       <div class="kpi"><div class="label">Average current</div><div class="value">{fmtAmps(avg)}</div><div class="sub">whole session</div></div>
