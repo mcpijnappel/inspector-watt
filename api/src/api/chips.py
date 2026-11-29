@@ -508,6 +508,12 @@ BUILT_IN: list[dict] = [
     _basic("VL53L0X", "STMicroelectronics", "Time-of-flight distance", "sensor", [0x29],
            "ST VL53L0X datasheet DS11555, rev. 6 (June 2024)", "https://www.st.com/resource/en/datasheet/vl53l0x.pdf",
            "0x29 is the default (0x52 as an 8-bit address); software can change it.", tags=('distance',)),
+    _basic("LSM6DS3TR-C", "STMicroelectronics", "Accelerometer and gyroscope", "sensor", [0x6A, 0x6B],
+           "ST LSM6DS3TR-C datasheet DocID030071, rev. 3 (May 2017)",
+           "https://files.seeedstudio.com/wiki/XIAO-BLE/ST_LSM6DS3TR_Datasheet.pdf",
+           "Address 0x6A with SDO/SA0 low, 0x6B with it high. WHO_AM_I (0x0F) reads 0x6A. SPI: bit 7 of the first byte "
+           "= read, up to 10 MHz; register auto-increment is CTRL3_C IF_INC, not an address bit. On the XIAO nRF52840 "
+           "Sense, nRF54 Sense and STM32C5 boards.", {"read_bit": 0x80, "max_hz": 10_000_000}, tags=('acceleration', 'rotation')),
     _basic("MPU-6050", "TDK InvenSense", "Accelerometer and gyroscope", "sensor", [0x68, 0x69],
            "InvenSense MPU-6000/MPU-6050 product specification PS-MPU-6000A-00, revision 3.1",
            "https://cdn.sparkfun.com/datasheets/Components/General%20IC/PS-MPU-6000A.pdf",

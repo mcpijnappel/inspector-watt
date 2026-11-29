@@ -1,6 +1,7 @@
 <script lang="ts">
   // Settings: one section at a time (#/settings/<section>), picked from the list on the left (a dropdown on phones).
   import AgentsSection from '../components/settings/AgentsSection.svelte';
+  import ControllersSection from '../components/settings/ControllersSection.svelte';
   import DevicesSection from '../components/settings/DevicesSection.svelte';
   import FirmwareSection from '../components/settings/FirmwareSection.svelte';
   import HealthSection from '../components/settings/HealthSection.svelte';
@@ -14,13 +15,12 @@
 
   let { section }: { section?: string } = $props();
 
-  // The sensor library (and each board's chips) only with a module that decodes buses: the logic analyzer.
+  // The Library: today's boards, the controller library, and the chips and sensors (those only with a module that
+  // decodes buses: the logic analyzer).
   $effect(() => bus.watch());
   const library = $derived(bus.analyzer != null);
   const SECTIONS = $derived([
-    library
-      ? { id: 'devices', label: 'Devices & sensors', hint: 'Boards, their chips and sensors, the sensor library' }
-      : { id: 'devices', label: 'Devices', hint: 'Boards, their voltages and defaults' },
+    { id: 'devices', label: 'Library', hint: library ? 'Boards, controllers, chips and sensors' : 'Boards and controllers (MCUs, modules, dev boards)' },
     { id: 'profiles', label: 'Phase profiles', hint: 'Phase rules, cycle types, record presets' },
     { id: 'measurement', label: 'Measurement & safety', hint: 'Idle power-off, spike filter, batteries' },
     { id: 'firmware', label: 'Firmware upload', hint: 'Upload status, token, build setup' },
@@ -30,11 +30,11 @@
     { id: 'health', label: 'System health', hint: 'PPK2 stream, UART, services' },
   ]);
   const KEY = 'pst.settings.section';
-  // Sub-pages: #/settings/library is the Sensor library tab of "Devices & sensors" (kept while the module list
-  // is still loading, so a link to it doesn't jump to Boards first)
-  const SUB: Record<string, string> = { library: 'devices' };
+  // Sub-pages of the Library: #/settings/controllers, and #/settings/library for chips and sensors (kept while the
+  // module list is still loading, so a link to it doesn't jump to Boards first)
+  const SUB: Record<string, string> = { library: 'devices', controllers: 'devices' };
   const known = (id: string | null | undefined) =>
-    !!id && (SECTIONS.some((s) => s.id === id) || (id in SUB && (library || !bus.modulesKnown)));
+    !!id && (SECTIONS.some((s) => s.id === id) || id === 'controllers' || (id === 'library' && (library || !bus.modulesKnown)));
 
   function remembered(): string {
     try {
@@ -68,13 +68,12 @@
     </nav>
     <main class="content settings">
       {#if current === 'devices'}
-        {#if library}
-          <div class="subtabs" role="tablist" aria-label="Devices and sensors">
-            <a role="tab" href="#/settings/devices" aria-selected={page === 'devices'}>Boards</a>
-            <a role="tab" href="#/settings/library" aria-selected={page === 'library'}>Sensor library</a>
-          </div>
-        {/if}
-        {#if page === 'library'}{#if library}<LibrarySection />{/if}{:else}<DevicesSection />{/if}
+        <div class="subtabs" role="tablist" aria-label="Library">
+          <a role="tab" href="#/settings/devices" aria-selected={page === 'devices'}>Boards</a>
+          <a role="tab" href="#/settings/controllers" aria-selected={page === 'controllers'}>Controllers</a>
+          {#if library}<a role="tab" href="#/settings/library" aria-selected={page === 'library'}>Chips and sensors</a>{/if}
+        </div>
+        {#if page === 'library'}{#if library}<LibrarySection />{/if}{:else if page === 'controllers'}<ControllersSection />{:else}<DevicesSection />{/if}
       {:else if current === 'profiles'}<ProfilesSection />
       {:else if current === 'measurement'}<MeasurementSection />
       {:else if current === 'firmware'}<FirmwareSection />

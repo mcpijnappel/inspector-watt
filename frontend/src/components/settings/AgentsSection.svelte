@@ -174,17 +174,15 @@
         </details>
       </section>
 
-      {#if bus.analyzer}<!-- the sensor library is there only with a bus-decoding module (Settings watches the list) -->
-      <h3 class="s-sub">Sensor library</h3>
+      <h3 class="s-sub">Library</h3>
       <section class="panel s-card">
         <div class="s-row single">
-          <div class="txt"><strong class="state">Agents may edit the sensor library</strong>
-            <span class="hint">Add or change the tables of chips and sensors (e.g. from a datasheet) and put them on a board. What they save is marked "not checked" until you check it in Settings → Devices & sensors → Sensor library. They can't check or delete tables.</span></div>
-          <input type="checkbox" checked={st.library} disabled={busy} aria-label="Agents may edit the sensor library"
+          <div class="txt"><strong class="state">Agents may edit the library</strong>
+            <span class="hint">Add or change controllers (MCUs, modules and dev boards, e.g. from the maker's pinout page){#if bus.analyzer}, the tables of chips and sensors, and the chips on a board{/if}. What they save is marked "not checked" until you check it in Settings → Library. They can't check, restore or delete entries.</span></div>
+          <input type="checkbox" checked={st.library} disabled={busy} aria-label="Agents may edit the library"
             onchange={(e) => setLibrary((e.target as HTMLInputElement).checked)} />
         </div>
       </section>
-      {/if}
 
       <h3 class="s-sub">Recent agent actions</h3>
       <section class="panel">

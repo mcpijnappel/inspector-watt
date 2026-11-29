@@ -62,6 +62,10 @@ a chip from its datasheet: chips_list / chip_get, then chip_save (the user check
 set_board_chips; bus_decode shows what the board really sends, to check the table against. During a recording the
 analyzer decodes the bus around each wake by itself: session_bus reads a session's messages, named the same way.
 
+Controller library: MCUs (bare chips), the modules built on them and dev boards, with their pinouts and what each
+GPIO can do (ADC, deep-sleep wake, strapping, USB, ...), power inputs and their range, USB and onboard parts:
+controllers_list / controller_get; controller_save adds or fills one from the maker's pages (the user checks it).
+
 Start with list_sessions, then get_session / cycle_summary / search_log. For "what is the device doing now",
 use live_status and live_window. To add phases: search_log for the lines, test_phase_rules, then save_profile.
 """
@@ -515,8 +519,8 @@ async def chip_get(name: Annotated[str, Field(description="Chip type name, e.g. 
 async def chip_save(table: ChipTable, ctx: Context) -> dict:
     """Add a chip type to the sensor library, or replace its table (matched by name), e.g. from its datasheet.
     Only put in what the datasheet says: leave out registers or formulas you're not sure of, and name the datasheet
-    and its revision. What you save is marked "by agent, not checked" until the user checks it in Settings → Devices &
-    sensors → Sensor library; saving over a built-in table makes it yours (the user can put the built-in back). Needs
+    and its revision. What you save is marked "by agent, not checked" until the user checks it in Settings → Library →
+    Chips and sensors; saving over a built-in table makes it yours (the user can put the built-in back). Needs
     "Agents may edit the sensor library" in Settings → Agents; if it's off, ask the user to switch it on."""
     body = table.model_dump(exclude_none=True)
     body["buses"] = [b.model_dump(exclude_none=True) for b in table.buses]
@@ -619,6 +623,153 @@ async def session_bus(
         c = await api.get(f"/api/sessions/{session_id}/cycles", type=cycle_type, index=cycle)
         start_s, end_s = c["start_s"], c["end_s"]
     return await api.get(f"/api/sessions/{session_id}/bus/named", start_s=start_s, end_s=end_s, chip=chip, limit=limit)
+
+
+# the controller library: MCUs, modules, dev boards ---------------------------------------------------------------
+_CAN = Literal["adc", "dac", "touch", "pwm", "wake", "strap", "usb", "jtag", "swd", "flash", "input_only", "nfc", "xtal",
+               "reset"]  # the same list as api controllers.CAN
+_DEFAULT = Literal["i2c_sda", "i2c_scl", "uart_tx", "uart_rx", "spi_sck", "spi_miso", "spi_mosi", "spi_cs", "usb_dp",
+                   "usb_dm"]
+
+
+class CtlVoltage(BaseModel):
+    min_mv: int = Field(description="Lowest supply voltage in mV, e.g. 3000")
+    max_mv: int = Field(description="Highest supply voltage in mV, e.g. 3600")
+
+
+class CtlGpio(BaseModel):
+    name: str = Field(description="As the datasheet names it: GPIO4, P0.02, PA02, GP26 is GPIO26")
+    can: list[_CAN] = Field([], description="What it can do: adc, dac, touch, pwm, wake (wakes the chip from deep sleep "
+                                            "/ System OFF / DORMANT), strap (strapping / boot-mode pin), usb, jtag, swd, "
+                                            "flash (used by in-package or module flash / PSRAM), input_only, nfc, xtal, reset")
+    adc: str = Field("", description="Its ADC channel, e.g. ADC1_CH0 or AIN7")
+    notes: str = Field("", description="e.g. LP_GPIO0, TOUCH4, U0TXD")
+
+
+class CtlPin(BaseModel):
+    pin: str = Field(description="As printed on the board (D0, J1-3, GP0) or the module's pad number")
+    gpio: str | None = Field(None, description="The MCU GPIO it is; leave out for power, ground and reset pins")
+    label: str = Field("", description="What's printed next to it, e.g. A0 SDA, TX, MOSI")
+    default: list[_DEFAULT] = Field([], description="Default bus function(s) the board marks on it")
+    notes: str = ""
+
+
+class CtlPower(BaseModel):
+    name: str = Field(description="e.g. Battery pads, 5V pin, 3V3 pin, VSYS pin")
+    pin: str = ""
+    min_mv: int | None = Field(None, description="Lowest voltage the maker allows here, in mV")
+    max_mv: int | None = Field(None, description="Highest voltage the maker allows here, in mV")
+    charger: bool = Field(False, description="A charger on the board charges a battery on this input")
+    notes: str = ""
+
+
+class CtlUsb(BaseModel):
+    connector: str = Field(description="USB-C, Micro-USB")
+    kind: Literal["native", "bridge", ""] = Field("", description="native: the chip's own USB; bridge: a USB-to-UART "
+                                                                  "chip; empty: the maker doesn't say")
+    bridge: str = Field("", description="The bridge chip, e.g. CP2102N")
+    needs_vbus: bool | None = Field(None, description="Needs 5 V on the cable to work (only if the datasheet says)")
+    notes: str = ""
+
+
+class CtlPart(BaseModel):
+    name: str = Field(description="e.g. User LED, BOOT button, IMU, RF switch power")
+    gpio: list[str] = Field([], description="The GPIOs it uses")
+    chip: str = Field("", description="Its part number; for a bus chip the chip library's name (chips_list)")
+    bus: Literal["i2c", "spi", "qspi", "pdm", "i2s", "dvp", "uart", "analog", "gpio", ""] = ""
+    address: int | None = Field(None, description="7-bit I2C address, if the maker states it")
+    notes: str = ""
+
+
+class ControllerEntry(BaseModel):
+    kind: Literal["mcu", "module", "board"] = Field(description="mcu: a bare chip; module: a chip with flash / antenna "
+                                                                "on a small PCB with pads; board: a dev board")
+    name: str = Field(description="e.g. ESP32-C6, ESP32-C6-WROOM-1, XIAO ESP32C6")
+    vendor: str = ""
+    based_on: str | None = Field(None, description="module: its MCU; board: its module, or its MCU if it has the bare "
+                                                   "chip (names from controllers_list)")
+    family: str | None = Field(None, description="mcu: lower-case family, e.g. esp32, rp2, nrf52")
+    flash_family: Literal["esp32", "rp2", "none"] | None = Field(
+        None, description="mcu: the tracker's flash backend that programs it (leave out if neither). board: only when "
+                          "the board's upload path differs from its MCU's (none = the tracker can't flash this board); "
+                          "leave out to use the MCU's")
+    core: str = Field("", description="mcu: CPU and radio, one line")
+    voltage: CtlVoltage | None = Field(None, description="mcu / module: supply range")
+    gpios: list[CtlGpio] = Field([], description="mcu: every GPIO")
+    memory: str = Field("", description="module: flash / PSRAM")
+    footprint: str = Field("", description="board: e.g. XIAO, Pico, DevKit")
+    pins: list[CtlPin] = Field([], description="module: its pads; board: its pins. Every GPIO must exist on the MCU")
+    power_inputs: list[CtlPower] = Field([], description="board: where it can be powered, with the maker's range")
+    usb: list[CtlUsb] = Field([], description="board: its USB ports")
+    default_power: Literal["ppk2", "usb"] | None = Field(None, description="board: how it's powered while flashed")
+    onboard: list[CtlPart] = Field([], description="board: LEDs, buttons, sensors, switches on it")
+    url: str = Field("", description="The maker's product or pinout page (https://...)")
+    datasheet: str = Field("", description="Which document (title, version) the entry comes from")
+    datasheet_url: str = Field("", description="Link to that document")
+    notes: str = ""
+
+
+def _ctl_row(r: dict) -> dict:
+    return {"name": r["name"], "kind": r["kind"], "vendor": r["vendor"], "based_on": r["based_on"], "mcu": r["mcu"],
+            "flash": r["flash_family"] or "no flash yet", **({"flash_set_on": "board"} if r.get("flash_from") == "board" else {}),
+            "source": r["source"], "checked": r["checked"],
+            **({"used_by": r["used_by"]} if r["used_by"] else {})}
+
+
+@mcp.tool()
+async def controllers_list(
+    kind: Annotated[Literal["mcu", "module", "board"] | None, Field(description="Only this kind")] = None,
+    search: Annotated[str | None, Field(description="Only entries whose name, MCU or vendor contains this")] = None,
+) -> dict:
+    """The controller library: MCUs (bare chips), the modules built on them and dev boards (XIAO, Espressif DevKits,
+    Raspberry Pi Pico, ...), each with the MCU it comes down to, whether the tracker can flash it (esp32, rp2, or "no
+    flash yet") and whether it's checked (built-ins are checked against the maker's pages; an agent's entry until a
+    person checks it)."""
+    rows = await api.get("/api/controllers", kind=kind)
+    q = (search or "").lower()
+    return {"controllers": [_ctl_row(r) for r in rows if not q or q in f"{r['name']} {r['mcu'] or ''} {r['vendor']}".lower()]}
+
+
+@mcp.tool()
+async def controller_get(name: Annotated[str, Field(description="Library entry name, e.g. XIAO ESP32C6 or ESP32-C6")]) -> dict:
+    """One library entry in the form controller_save takes. For a board or module, `pins` also says what each pin
+    can do (from its MCU's GPIO): ADC channel, deep-sleep wake, strapping, USB, ..."""
+    for r in await api.get("/api/controllers"):
+        if r["name"].lower() == name.lower():
+            full = await api.get(f"/api/controllers/{r['id']}")
+            gpio = {g["name"]: g for g in full.get("gpios") or []}
+            pins = [{**p, **({"can": gpio[p["gpio"]].get("can", []), **({"adc": gpio[p["gpio"]]["adc"]} if gpio[p["gpio"]].get("adc") else {})}
+                             if p.get("gpio") in gpio else {})} for p in full["body"].get("pins", [])]
+            return {"entry": full["body"], **({"pins_can": pins} if pins and gpio else {}), "mcu": full["mcu"],
+                    "flash": full["flash_family"] or "no flash yet", "source": full["source"], "agent": full["agent"],
+                    "checked": full["checked"], "used_by": full["used_by"], "problems": full["problems"]}
+    raise ApiError(f"{name} is not in the controller library (controllers_list shows what is)")
+
+
+@mcp.tool()
+async def controller_save(entry: ControllerEntry, ctx: Context) -> dict:
+    """Add an MCU, module or dev board to the controller library, or replace one (matched by name), e.g. from the
+    maker's pinout page and datasheet. Only put in what those say, and name the document and its version. A board's
+    pins name their MCU GPIO (what a pin can do comes from the MCU's GPIO list), so add the MCU first. What you save is
+    marked "by agent, not checked" until the user checks it in Settings → Library → Controllers; saving over a
+    built-in makes it yours (the user can put the built-in back). Needs "Agents may edit the library" in Settings →
+    Agents; if it's off, ask the user to switch it on."""
+    body = entry.model_dump(exclude_none=True, exclude={"default_power"})
+    if entry.kind == "board":
+        body["flash"] = {k: v for k, v in (("family", body.pop("flash_family", None)), ("default_power", entry.default_power)) if v}
+    elif body.get("flash_family") == "none":
+        body.pop("flash_family")
+    keep = {"mcu": {"family", "flash_family", "core", "voltage", "gpios"}, "module": {"based_on", "voltage", "memory", "pins"},
+            "board": {"based_on", "footprint", "pins", "power_inputs", "usb", "flash", "onboard"}}[entry.kind]
+    common = {"kind", "name", "vendor", "url", "datasheet", "datasheet_url", "notes"}
+    body = {k: v for k, v in body.items() if k in keep | common}
+    who = hw.client_name(ctx)
+    for r in await api.get("/api/controllers"):
+        if r["name"].lower() == entry.name.lower():
+            saved = await api.request("PUT", f"/api/controllers/{r['id']}", json=body, agent=who)
+            return {"updated": saved["name"], "checked": saved["checked"], "mcu": saved["mcu"]}
+    saved = await api.request("POST", "/api/controllers", json=body, agent=who)
+    return {"added": saved["name"], "checked": saved["checked"], "mcu": saved["mcu"]}
 
 
 # the board's USB console and firmware uploads (read-only) ---------------------------------------------------------

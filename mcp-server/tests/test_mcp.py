@@ -70,6 +70,16 @@ def fake_api(calls):
             return httpx.Response(200, json={"name": json.loads(req.content)["name"], "checked": False})
         if p == "/api/devices/1/bus-chips":
             return httpx.Response(200, json=json.loads(req.content) if req.method == "PUT" else {"m:68": {"type": "SHT4x"}, "0:16": {"name": "old"}})
+        if p == "/api/controllers" and req.method == "GET":
+            rows = [CTL_MCU, CTL_BOARD]
+            kind = req.url.params.get("kind")
+            return httpx.Response(200, json=[r for r in rows if not kind or r["kind"] == kind])
+        if p == "/api/controllers/6" and req.method == "GET":
+            return httpx.Response(200, json={**CTL_BOARD, "body": {"kind": "board", "name": "XIAO ESP32C6", "based_on": "ESP32-C6",
+                                                                   "pins": [{"pin": "D0", "gpio": "GPIO0"}, {"pin": "3V3"}]},
+                                             "gpios": [{"name": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}], "problems": []})
+        if p in ("/api/controllers", "/api/controllers/6") and req.method in ("POST", "PUT"):
+            return httpx.Response(200, json={"name": json.loads(req.content)["name"], "checked": False, "mcu": "ESP32-C6"})
         if p.startswith("/api/device/ppk2/"):
             return httpx.Response(200, json={})
         if p == "/api/profiles/1" and req.method == "PUT":
@@ -78,6 +88,10 @@ def fake_api(calls):
     return handler
 
 
+CTL_MCU = {"id": 5, "kind": "mcu", "name": "ESP32-C6", "vendor": "Espressif", "based_on": None, "mcu": "ESP32-C6",
+           "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": ["XIAO ESP32C6"]}
+CTL_BOARD = {"id": 6, "kind": "board", "name": "XIAO ESP32C6", "vendor": "Seeed Studio", "based_on": "ESP32-C6",
+             "mcu": "ESP32-C6", "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": []}
 STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True}
 
 
@@ -172,13 +186,15 @@ def test_only_safe_writes():
                  ("PUT", "/api/measurement/max-voltage"), ("POST", "/api/modules/analyzer/events"),
                  ("PUT", "/api/modules/analyzer/settings"), ("POST", "/api/modules/analyzer/scan"),
                  ("POST", "/api/chips/3/check"), ("POST", "/api/chips/3/restore"), ("DELETE", "/api/chips/3"), ("PUT", "/api/devices/1"),
-                 ("POST", "/api/chips/3"), ("PUT", "/api/chips")]:
+                 ("POST", "/api/chips/3"), ("PUT", "/api/chips"), ("POST", "/api/controllers/5/check"),
+                 ("POST", "/api/controllers/5/restore"), ("DELETE", "/api/controllers/5"), ("PUT", "/api/controllers")]:
         assert not allowed(m, p), (m, p)
     for m, p in [("PUT", "/api/profiles/1"), ("POST", "/api/profiles"), ("POST", "/api/sessions/3/phases/test"),
                  ("POST", "/api/sessions/3/types/test"), ("PATCH", "/api/sessions/3"), ("GET", "/api/flash/jobs"),
                  ("GET", "/api/flash/3"), ("POST", "/api/agents/requests"), ("GET", "/api/agents/requests/3"),
                  ("POST", "/api/agents/actions"), ("POST", "/api/chips"), ("PUT", "/api/chips/3"),
-                 ("PUT", "/api/devices/1/bus-chips"), ("POST", "/api/modules/analyzer/decode")]:
+                 ("PUT", "/api/devices/1/bus-chips"), ("POST", "/api/modules/analyzer/decode"),
+                 ("POST", "/api/controllers"), ("PUT", "/api/controllers/5")]:
         assert allowed(m, p), (m, p)
     with pytest.raises(ApiError, match="not allowed"):
         run(Api(base_url="http://api").request("POST", "/api/device/ppk2/dut", json={"on": True}))
@@ -195,7 +211,8 @@ def test_says_it_is_the_mcp_server():
 READ_TOOLS = {"list_sessions", "get_session", "range_stats", "current_over_time", "search_log", "list_events",
               "cycle_summary", "get_cycle", "battery_life", "live_status", "live_window", "list_profiles",
               "test_phase_rules", "test_cycle_types", "save_profile", "usb_console_lines", "list_uploads",
-              "chips_list", "chip_get", "chip_save", "board_chips", "set_board_chips", "bus_decode", "session_bus"}
+              "chips_list", "chip_get", "chip_save", "board_chips", "set_board_chips", "bus_decode", "session_bus",
+              "controllers_list", "controller_get", "controller_save"}
 
 
 def test_tools_are_registered_with_schemas(calls):
@@ -380,3 +397,33 @@ def test_session_bus_for_a_cycle(calls):
     assert r["messages"][0]["chip"] == "SHT4x"
     (_m, _p, q, _b), = [c for c in calls if c[1] == "/api/sessions/2/bus/named"]
     assert q == {"start_s": "180.5", "end_s": "181.25", "chip": "sht", "limit": "300"}
+
+
+def test_controller_library_tools(calls):
+    """Always there (no module needed); writes go to the api, which refuses them unless Settings → Agents allows."""
+    STATE["analyzer"] = False
+    names = {t.name for t in run(server.mcp.list_tools())}
+    assert {"controllers_list", "controller_get", "controller_save"} <= names
+    assert [r["name"] for r in run(server.controllers_list(kind="board"))["controllers"]] == ["XIAO ESP32C6"]
+    assert run(server.controllers_list(search="esp32-c6"))["controllers"][0] == {
+        "name": "ESP32-C6", "kind": "mcu", "vendor": "Espressif", "based_on": None, "mcu": "ESP32-C6", "flash": "esp32",
+        "source": "built-in", "checked": True, "used_by": ["XIAO ESP32C6"]}
+    got = run(server.controller_get("xiao esp32c6"))
+    assert got["pins_can"][0] == {"pin": "D0", "gpio": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}
+    assert got["pins_can"][1] == {"pin": "3V3"} and got["flash"] == "esp32"
+    with pytest.raises(ApiError, match="not in the controller library"):
+        run(server.controller_get("nope"))
+    # a new one is added, an existing one replaced; only the fields of its kind go along, with the agent's name
+    ctx = fake_ctx()
+    entry = server.ControllerEntry(kind="board", name="My board", based_on="ESP32-C6", pins=[server.CtlPin(pin="D0", gpio="GPIO0")],
+                                   default_power="ppk2", gpios=[server.CtlGpio(name="GPIO9")])
+    assert run(server.controller_save(entry, ctx)) == {"added": "My board", "checked": False, "mcu": "ESP32-C6"}
+    sent = json.loads(next(c for c in calls if c[0] == "POST" and c[1] == "/api/controllers")[3])
+    assert sent["flash"] == {"default_power": "ppk2"} and "gpios" not in sent and "flash_family" not in sent and sent["pins"] == [
+        {"pin": "D0", "gpio": "GPIO0", "label": "", "default": [], "notes": ""}]
+    assert run(server.controller_save(entry.model_copy(update={"name": "xiao esp32c6"}), ctx))["updated"] == "xiao esp32c6"
+    assert [c[1] for c in calls if c[0] in ("POST", "PUT")] == ["/api/controllers", "/api/controllers/6"]
+    # a board's own flash family goes into its flash settings
+    run(server.controller_save(entry.model_copy(update={"name": "UF2 board", "flash_family": "none"}), ctx))
+    sent = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    assert sent["flash"] == {"family": "none", "default_power": "ppk2"} and "flash_family" not in sent

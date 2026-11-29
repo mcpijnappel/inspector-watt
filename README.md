@@ -251,19 +251,32 @@ it on (below). It never flashes firmware and can't see the upload token.
 
 Tools: `list_sessions`, `get_session`, `range_stats`, `current_over_time`, `search_log`, `list_events`,
 `cycle_summary`, `get_cycle`, `battery_life`, `live_status`, `live_window`, `usb_console_lines`,
-`list_uploads`, `list_profiles`, `test_phase_rules`, `test_cycle_types`, `save_profile`, `chips_list`, `chip_get`,
-`board_chips`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
+`list_uploads`, `list_profiles`, `test_phase_rules`, `test_cycle_types`, `save_profile`, `controllers_list`,
+`controller_get`, `chips_list`, `chip_get`, `board_chips`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
 
-**Sensor library** (Settings → Devices & sensors → Sensor library): chip tables shared by every board, one
+**Sensor library** (Settings → Library → Chips and sensors): chip tables shared by every board, one
 entry per bus a chip talks on (I2C addresses, or SPI's read/write bit), each with its own registers or commands and
 formulas that turn bytes into readings, so the logic analyzer's Bus panel can name what it decodes. A board lists its chips on the Boards tab of the same
 page. Filter the list by bus, what a chip measures (fixed tags: temperature, humidity, light, current, …), type, who
 made it or whether a board uses it; add and edit chips in a form (formulas are
-checked as you type) or as JSON, and import or export a chip as a JSON file. The built-in tables (28 common chips)
+checked as you type) or as JSON, and import or export a chip as a JSON file. The built-in tables (29 common chips)
 were checked against the datasheet each one names; change one and it's yours, with *Back to built in* to undo that.
-With *Agents may edit the sensor library* on (Settings → Agents, off by default), agents can also use
+With *Agents may edit the library* on (Settings → Agents, off by default), agents can also use
 `chip_save` (e.g. a table from a datasheet) and `set_board_chips`; what they save is marked *not checked* until
 you check it. Agents can't check, restore or delete tables.
+
+**Controller library** (Settings → Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
+(ADC channel, wakes from deep sleep, strapping, USB, JTAG, flash/PSRAM, …), the modules built on them with their
+pads, and dev boards built on a module or a bare chip: pin → GPIO with the label and default bus printed next to
+it, power inputs with the maker's range (battery pads, 5V, 3V3), USB ports (the chip's own USB or a bridge, whether
+it needs 5 V), how it's flashed (esp32, rp2 or *no flash yet*: its chip's, unless the board sets its own) and its onboard parts (LEDs, buttons, RF switch,
+sensors with their chip from the chip library). Built in: every Seeed XIAO (with the Sense and Plus versions), the
+plain Espressif DevKits and the modules they use, and the Raspberry Pi Pico, Pico W, Pico 2 and Pico 2 W, each
+taken from the maker's pinout page or datasheet (linked on the entry) and counted as checked. *Add dev board*
+copies one (Form or JSON); a changed built-in can go *Back to built in*, and built-ins can't be deleted. Agents read
+it with `controllers_list` / `controller_get`, and with the library switch on add or fill entries with
+`controller_save` (marked *not checked*). The library is the base for projects: a project's controller (a real
+board) will point at one of its entries.
 
 **Hardware control** (Settings → Agents, off by default) adds `dut_power`, `power_cycle`, `set_voltage`, `measuring`,
 `start_recording`, `stop_recording`, `save_live_range`, `usb_console`, `usb_key` and `usb_send`. Three locks:
@@ -521,7 +534,7 @@ kinds are bus messages, and which module sources may send lines, comes from ther
 **Without a UART adapter** (saves a USB port): leave `UART_PORT` empty, wire the board's TX (and GND) to a logic
 analyzer channel, pick it as *UART (board's TX)* in Settings → Modules → Logic analyzer → Wiring, and make it the
 main log: `PUT /api/streams` `{"streams": {"analyzer:uart0": {"use": "main"}}}`. It runs at the board's UART speed
-(Settings → Devices & sensors). Its lines are the live log and the session's log like the adapter's were: phases,
+(Settings → Library → Boards). Its lines are the live log and the session's log like the adapter's were: phases,
 resets and markers read them. A sensor on a UART (a GPS) is `{"use": "bus", "baud": 9600}` instead. Picking the
 use in the web UI comes with projects.
 
@@ -530,7 +543,7 @@ use in the web UI comes with projects.
 Defaults are in `compose.yaml`; see `.env.example`. The rest is set in the web UI: the voltage limit (4.2 V
 at first; changing it needs a confirmation, and agents can't), idle power-off, measuring when the PPK2
 connects and raw precision in Settings → Measurement & safety, the free disk to keep in Settings → Storage,
-each board's UART speed in Settings → Devices & sensors.
+each board's UART speed in Settings → Library → Boards.
 
 | Setting | Default | What |
 |---|---|---|

@@ -29,7 +29,7 @@ def test_migrations_build_on_an_empty_database():
             async with pool.connection() as c:
                 q = lambda sql, p=None: c.execute(sql, p)  # noqa: E731
                 done = [r["version"] for r in await (await q("SELECT version FROM schema_migrations ORDER BY 1")).fetchall()]
-                assert done[0] == "000_schema.sql" and "013_log_lines.sql" in done
+                assert done[0] == "000_schema.sql" and "013_log_lines.sql" in done and "014_controller_library.sql" in done
                 assert (await (await q("SELECT to_regclass('uart_lines') AS t")).fetchone())["t"] is None
                 cols = [r["column_name"] for r in await (await q(
                     "SELECT column_name FROM information_schema.columns WHERE table_name = 'log_lines' "
@@ -45,6 +45,23 @@ def test_migrations_build_on_an_empty_database():
                 n = await (await q("SELECT source, count(*) AS n FROM log_lines WHERE session_id = %s GROUP BY source "
                                    "ORDER BY 1", (sid,))).fetchall()
                 assert [(r["source"], r["n"]) for r in n] == [("uart", 1), ("usb", 1)]
+                # the controller library: the built-ins go in with their based_on links, twice is a no-op
+                from psycopg.types.json import Jsonb
+
+                from api import controllers
+
+                async def q_one(sql, p=None):
+                    return await (await q(sql, p)).fetchone()
+                assert await controllers.seed(q_one, Jsonb) == len(controllers.BUILT_IN)
+                assert await controllers.seed(q_one, Jsonb) == 0
+                kit = await q_one("SELECT b.name AS module, c.name AS mcu FROM controller_types k JOIN controller_types b "
+                                  "ON b.id = k.based_on JOIN controller_types c ON c.id = b.based_on "
+                                  "WHERE k.name = 'ESP32-C6-DevKitC-1'")
+                assert (kit["module"], kit["mcu"]) == ("ESP32-C6-WROOM-1", "ESP32-C6")
+                with pytest.raises(Exception):  # an MCU can't go while something is built on it
+                    await q("DELETE FROM controller_types WHERE name = 'ESP32-C6'")
+                with pytest.raises(Exception):  # a board needs what it's built on
+                    await q("INSERT INTO controller_types (kind, name, body) VALUES ('board', 'x', '{}')")
         finally:
             await pool.close()
 

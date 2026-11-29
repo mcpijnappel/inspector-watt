@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A board's chips on its I2C bus (Settings → Devices & sensors): where each sits (main bus or a port of an I2C switch), its
+  // A board's chips on its I2C bus (Settings → Library → Boards): where each sits (main bus or a port of an I2C switch), its
   // address, its type from the sensor library and its name on this board. The Bus panel uses this to name what it
   // decodes; agents can set it too when Settings → Agents allows them.
   import { api, type BoardChip, type Device } from '../../lib/api';
