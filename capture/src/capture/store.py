@@ -53,11 +53,14 @@ class Store:
             return False
 
     def active_device(self) -> dict | None:
-        """The device on the bench (settings.device), with its voltage limit. The tables come from the api's
-        migrations, so this can fail until the api has started once."""
+        """The board on the bench as capture knows it: {id, name, max_mv} (its voltage limit), which the api keeps
+        in settings.bench.device whenever it tells capture (capture knows nothing of projects). None: no board, or
+        no limit known (the tracker's own applies). The table comes from the api's migrations, so this can fail
+        until the api has started once."""
         return self._run(lambda c: c.execute(
-            "SELECT d.id, d.name, d.max_mv FROM settings s JOIN devices d ON d.id = (s.value->>'id')::bigint "
-            "WHERE s.key = 'device'").fetchone())
+            "SELECT (value->'device'->>'id')::bigint AS id, value->'device'->>'name' AS name, "
+            "(value->'device'->>'max_mv')::int AS max_mv FROM settings "
+            "WHERE key = 'bench' AND value->'device'->>'max_mv' IS NOT NULL").fetchone())
 
     def saved_settings(self) -> dict | None:
         """Capture settings saved by the api (settings.capture): they override the environment's defaults."""

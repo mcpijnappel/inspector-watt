@@ -927,6 +927,8 @@ async def push_bench(b: dict | None) -> dict:
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text)
     await push_streams(bench=b)
+    # what's on the bench, and what capture was told about it: capture reads it back after its own restart
+    await save_setting("bench", {"controller_id": b["controller"]["id"] if b else None, "device": body or None})
     return r.json()
 
 
@@ -1008,8 +1010,7 @@ async def set_bench(body: BenchIn):
             raise HTTPException(404, "no such controller")
         if b["revision"]["status"] == "retired":
             raise HTTPException(409, f"{b['revision']['name']} is retired: its boards can't go on the bench")
-    await push_bench(b)  # first capture: if it refuses, nothing changes
-    await save_setting("bench", {"controller_id": body.controller_id})
+    await push_bench(b)  # first capture: if it refuses, nothing changes (it saves the setting)
     return b
 
 
