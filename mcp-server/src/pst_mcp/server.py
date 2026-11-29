@@ -326,7 +326,9 @@ def flash_brief(f: dict | None) -> dict | None:
             **{k: f.get("meta", {}).get(k) for k in ("project", "env", "version", "git", "host")},
             "started": iso(f.get("created")), "finished": iso(f.get("finished")),
             "seconds": round(f["finished"] - f["created"], 1) if f.get("finished") else None,
-            "power_cycled": f.get("power_cycled"), "recording": f.get("session_id"), "choice": f.get("choice")}
+            "power_cycled": f.get("power_cycled"), "recording": f.get("session_id"), "choice": f.get("choice"),
+            "board": (f.get("board") or {}).get("label"),
+            "waiting_for_bench": (f.get("question") or {}).get("from") if f.get("status") == "waiting_bench" else None}
 
 
 @mcp.tool()
@@ -910,8 +912,10 @@ async def usb_console_lines(
 async def list_uploads(
     job_id: Annotated[int | None, Field(description="One upload, with its esptool log")] = None,
 ) -> dict:
-    """Firmware uploads from PlatformIO through the tracker since it started (newest first): what, from where,
-    result, how long, whether the board was power-cycled or a recording marked. With job_id: that upload's log."""
+    """Firmware uploads from PlatformIO through the tracker since it started (newest first): what, for which board
+    (each board has its own upload token), from where, result, how long, whether the board was power-cycled or a
+    recording marked. An upload for a board that isn't on the bench waits for the user to switch the bench (status
+    waiting_bench): agents can't answer that. With job_id: that upload's log."""
     if job_id is not None:
         j = await api.get(f"/api/flash/{job_id}")
         return {**flash_brief(j), "log": j.get("log", [])}

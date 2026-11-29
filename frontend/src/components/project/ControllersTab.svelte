@@ -1,10 +1,15 @@
 <script lang="ts">
   // The revision's controllers (mockup screen 4): one card per real board, with where each value comes from
-  // ("project", "revision" or its "own"), what flashing it takes, its sessions; put it on the bench, edit, delete.
+  // ("project", "revision" or its "own"), what flashing it takes, its upload token and the firmware on it, its
+  // sessions; put it on the bench, edit, delete.
   import ControllerEditor from './ControllerEditor.svelte';
+  import TokenRow from '../TokenRow.svelte';
   import { api, type CtlSummary, type Level, type Profile, type Project, type ProjectController, type Revision } from '../../lib/api';
   import { bench } from '../../lib/bench.svelte';
   import { flashText, usbText, volts } from '../../lib/controllers';
+  import { fwText } from '../../lib/firmware';
+  import { fmtStarted } from '../../lib/format';
+  import { uploads } from '../../lib/uploads.svelte';
   import { live } from '../../lib/live.svelte';
   import { KIND_WORDS, LEVEL_NAMES, ma, projectHref } from '../../lib/projects';
 
@@ -20,6 +25,11 @@
   $effect(() => {
     api.controllers().then((t) => (types = t)).catch((e) => (error = (e as Error).message));
     api.profiles().then((p) => (profiles = p)).catch(() => {});
+  });
+  // the tokens: again when the controllers change (a new board has one)
+  $effect(() => {
+    void rev.controllers.length;
+    uploads.refresh();
   });
 
   const recording = $derived(!!live.status?.session?.active);
@@ -83,6 +93,8 @@
           <dt>Log speed</dt><dd>{c.settings.log_baud} {@render from(c.from.log_baud)}</dd>
           <dt>Phase rules</dt><dd>{profileName(c.settings.profile_id)} {@render from(c.from.profile_id)}</dd>
           <dt>Flash</dt><dd>{flashText(c.type.flash_family, c.type.default_power)}</dd>
+          {#if c.type.flash_family && !retired}<dt>Upload token</dt><dd><TokenRow controllerId={c.id} name={c.name} compact /></dd>{/if}
+          <dt>Firmware</dt><dd>{#if c.firmware}<span class="fw">{fwText(c.firmware, true)}</span><span class="sub">flashed {fmtStarted(c.firmware.at)}</span>{:else}<span class="faint">unknown: not flashed by the tracker</span>{/if}</dd>
           {#if c.type.usb[0]}<dt>USB</dt><dd>{usbText(c.type.usb[0])}</dd>{/if}
           <dt>Sessions</dt><dd>{#if c.sessions}<a href={`${projectHref(project.id, 'sessions', rev.id)}&controller=${c.id}`}>{c.sessions}</a>{:else}0{/if}</dd>
           {#if c.notes}<dt>Notes</dt><dd class="notes">{c.notes}</dd>{/if}
@@ -110,7 +122,7 @@
     {#if editing !== 'new'}<div class="panel s-empty">No controllers in {rev.name} yet. Add the boards this revision runs on, from the controller library.</div>{/if}
   {/each}
 </div>
-<p class="small faint">"project" means the value comes from the project, "revision" from {rev.name}, "own" from the controller itself. The Firmware page's ESP32 | RP2040 switch follows the controller on the bench.</p>
+<p class="small faint">"project" means the value comes from the project, "revision" from {rev.name}, "own" from the controller itself. Each board has its own upload token: an upload with it is for that board, and asks to switch the bench to it when it isn't there. Settings › <a href="#/settings/firmware">Firmware upload</a> shows the platformio.ini for each.{retired ? ` ${rev.name} is retired: its boards' tokens don't work.` : ''}</p>
 
 <style>
   .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -130,4 +142,5 @@
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
   .bench { font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: 4px; padding: 1px 5px; letter-spacing: 0.04em; }
   .faint { color: var(--faint); }
+  .sub { display: block; color: var(--faint); font-size: 12px; }
 </style>

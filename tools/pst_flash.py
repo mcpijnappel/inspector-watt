@@ -20,6 +20,8 @@ As PlatformIO's upload command (platformio.ini, this file next to it):
     upload_protocol = custom
     extra_scripts = post:pst_flash.py
     custom_tracker_url = http://<tracker host>:8080
+    custom_tracker_token = <this board's upload token>
+    ; custom_tracker_switch_bench = ask    ; yes | no | ask, when this board isn't the one on the bench
     ; custom_tracker_on_recording = ask    ; ask | keep | stop | after | cancel, when a recording is running
     ; custom_tracker_when_asleep = wait    ; wait (then power-cycle) | always (only wait) | cycle (power-cycle now)
     ; custom_tracker_full_flash = yes      ; write every image, also those already on the board
@@ -27,9 +29,14 @@ As PlatformIO's upload command (platformio.ini, this file next to it):
 
 The same for an RP2040 / RP2350 (arduino-pico): extends = env:seeed_xiao_rp2040 (or your pico environment).
 
-The token comes from the environment variable PST_FLASH_TOKEN (the tracker's upload token: Settings → Firmware
-upload). PST_URL sets the tracker (or --url, or custom_tracker_url).
+Each board has its own upload token (Projects › the project › Controllers, or Settings → Firmware upload): it says
+which board the upload is for, and the tracker checks that the build's chip fits that board. One PlatformIO env per
+board: custom_tracker_token, else --token or the environment variable PST_FLASH_TOKEN. PST_URL sets the tracker (or
+--url, or custom_tracker_url).
 
+If that board isn't the one on the bench, the tracker asks to switch the bench to it (which powers the board on the
+bench off): answer here (s/c + Enter) or in the tracker's web UI, or ahead of time with switch_bench yes or no (an
+agent running `pio run -t upload` uses that). Switching needs the recording stopped.
 If a recording is running and on_recording is "ask", answer here (k/s/a/c + Enter) or in the tracker's web UI.
 "after" queues the upload until the recording stops: this command then ends right away and the tracker flashes
 later (see its web UI).
@@ -53,6 +60,9 @@ POLL_S = 0.5
 ON_RECORDING = ("ask", "keep", "stop", "after", "cancel")
 WHEN_ASLEEP = ("wait", "always", "cycle")
 POWER = ("ppk2", "usb")
+SWITCH_BENCH = ("yes", "no", "ask")
+RECORDING_KEYS = {"k": "keep", "s": "stop", "a": "after", "c": "cancel"}
+BENCH_KEYS = {"s": "switch", "c": "cancel"}
 # ESP image format: the chip an image was built for (esptool's IMAGE_CHIP_ID per target).
 CHIP_IDS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6", 16: "esp32h2",
             18: "esp32p4", 20: "esp32c61", 23: "esp32c5", 25: "esp32h21", 28: "esp32h4"}
@@ -81,11 +91,11 @@ class Upload:
         self.meta.setdefault("source", source)
         self.meta.setdefault("host", socket.gethostname())
 
-    def payload(self, on_recording="ask", when_asleep="", full_flash=False, power=""):
+    def payload(self, on_recording="ask", when_asleep="", full_flash=False, power="", switch_bench="ask"):
         return {"family": self.family, "chip": self.chip, **self.options,
                 "images": [{"offset": off, "data_b64": base64.b64encode(data).decode()} for off, data, _ in self.images],
                 "on_recording": on_recording, "when_asleep": when_asleep, "full_flash": full_flash, "power": power,
-                "meta": {k: v for k, v in self.meta.items() if v}}
+                "switch_bench": switch_bench, "meta": {k: v for k, v in self.meta.items() if v}}
 
     def describe(self):
         if self.family == "rp2":
@@ -351,43 +361,67 @@ def _request(method, url, token, data=None):
         raise UploadError(f"can't reach the tracker at {url}: {e.reason}") from None
 
 
-def _ask_in_terminal(state):
-    """Read k/s/a/c from the terminal while the tracker waits; the web UI may answer first."""
+def _ask_in_terminal(state, keys):
+    """Read one of keys (k/s/a/c, or s/c for the bench) from the terminal while the tracker waits; the web UI may
+    answer first."""
     if not sys.stdin or not sys.stdin.isatty():
         return
     try:
         line = sys.stdin.readline().strip().lower()
     except Exception:
         return
-    state["answer"] = {"k": "keep", "s": "stop", "a": "after", "c": "cancel"}.get(line[:1])
+    state["answer"] = keys.get(line[:1])
 
 
-def send(upload, url, token, on_recording="ask", when_asleep="", full_flash=False, power=""):
-    """Upload, follow the job's log, answer the recording question. 0 when flashed (or queued), else 1."""
+def _question_text(job):
+    """What the terminal says for a job that waits for an answer, and the keys it takes."""
+    q = job.get("question") or {}
+    if job["status"] == "waiting_bench":
+        return (f"  This upload is for {q.get('to')}, but the bench has {q.get('from') or 'no board'}. "
+                "[s] switch the bench (powers the board on it off) and flash, [c] cancel "
+                "(type + Enter here, or answer in the tracker UI)"), BENCH_KEYS
+    if q.get("switching"):
+        return ("  A recording is running, and switching the bench needs it stopped. [s] stop it, [a] flash after it "
+                "stops, [c] cancel (type + Enter here, or answer in the tracker UI)"), \
+            {k: v for k, v in RECORDING_KEYS.items() if k != "k"}
+    return ("  A recording is running. [k] keep it and mark the flash, [s] stop it, [a] flash after it "
+            "stops, [c] cancel (type + Enter here, or answer in the tracker UI)"), RECORDING_KEYS
+
+
+def send(upload, url, token, on_recording="ask", when_asleep="", full_flash=False, power="", switch_bench="ask"):
+    """Upload, follow the job's log, answer the recording and bench questions. 0 when flashed (or queued), else 1."""
     url = (url or "").rstrip("/")
     if not url:
         sys.stderr.write("Say which tracker: --url, PST_URL or custom_tracker_url (like http://tracker:8080).\n")
         return 1
     if not token:
-        sys.stderr.write("Set PST_FLASH_TOKEN to the tracker's upload token (Settings → Firmware upload).\n")
+        sys.stderr.write("Give this board's upload token (Settings → Firmware upload): custom_tracker_token in "
+                         "platformio.ini, --token or PST_FLASH_TOKEN.\n")
         return 1
     print(f"Tracker: {url}  {upload.describe()}")
     try:
-        job = _request("POST", f"{url}/api/flash", token, upload.payload(on_recording, when_asleep, full_flash, power))
+        job = _request("POST", f"{url}/api/flash", token,
+                       upload.payload(on_recording, when_asleep, full_flash, power, switch_bench))
+        board = (job.get("board") or {}).get("label")
+        if board:
+            print(f"Board: {board}")
         seen = 0
-        asked = False
+        asked = None  # the question asked in the terminal (its status)
         state = {"answer": None}
         while True:
             job = _request("GET", f"{url}/api/flash/{job['id']}?after={seen}", token)
             for line in job.get("log", []):
                 print("  " + line)
             seen = job.get("log_total", seen)
-            if job["status"] == "waiting_choice" and job.get("question"):
-                if not asked:
-                    asked = True
-                    print("  A recording is running. [k] keep it and mark the flash, [s] stop it, [a] flash after it "
-                          "stops, [c] cancel (type + Enter here, or answer in the tracker UI)")
-                    threading.Thread(target=_ask_in_terminal, args=(state,), daemon=True).start()
+            q = job.get("question") or {}
+            waiting = job["status"] in ("waiting_choice", "waiting_bench") and q and not q.get("auto")
+            if waiting:
+                if asked != job["status"]:
+                    asked = job["status"]
+                    text, keys = _question_text(job)
+                    print(text)
+                    state["answer"] = None
+                    threading.Thread(target=_ask_in_terminal, args=(state, keys), daemon=True).start()
                 if state["answer"]:
                     try:
                         _request("POST", f"{url}/api/flash/{job['id']}/answer", token, {"choice": state["answer"]})
@@ -424,10 +458,13 @@ def main(argv=None):
         description="Upload firmware through Inspector Watt (the tracker flashes the board over its own USB port).",
         epilog="SOURCE: an ESP-IDF build folder or its flasher_args.json, a folder with a *.merged.bin or a *.uf2, a\n"
                "merged or app .bin, a .uf2 (RP2040/RP2350), or offset/file pairs (0x0 boot.bin 0x10000 app.bin).\n"
-               "PST_URL and PST_FLASH_TOKEN (the tracker's upload token) come from the environment.")
+               "PST_URL and PST_FLASH_TOKEN (the board's upload token, or --token) come from the environment.")
     p.add_argument("source", nargs="+", metavar="SOURCE")
     p.add_argument("--url", default=os.environ.get("PST_URL", ""), help="the tracker, like http://tracker:8080")
     p.add_argument("--chip", help="the chip (default: from the build or the image), like esp32c6 or rp2040")
+    p.add_argument("--token", default="", help="this board's upload token (default: PST_FLASH_TOKEN)")
+    p.add_argument("--switch-bench", choices=SWITCH_BENCH, default="ask",
+                   help="when this board isn't the one on the bench: switch to it (yes), refuse (no) or ask")
     p.add_argument("--on-recording", choices=ON_RECORDING, default="ask", help="when a recording is running")
     p.add_argument("--when-asleep", choices=WHEN_ASLEEP, default="", help="default: the tracker's setting")
     p.add_argument("--full-flash", action="store_true", help="write every image, also those already on the board")
@@ -452,8 +489,8 @@ def main(argv=None):
         print(f"Would upload ({upload.meta.get('source')}): {upload.describe()}")
         print(f"  options {upload.options or '-'}; meta {json.dumps({k: v for k, v in upload.meta.items() if v})}")
         return 0
-    return send(upload, a.url, os.environ.get("PST_FLASH_TOKEN", ""), a.on_recording, a.when_asleep, a.full_flash,
-                a.power)
+    return send(upload, a.url, a.token or os.environ.get("PST_FLASH_TOKEN", ""), a.on_recording, a.when_asleep,
+                a.full_flash, a.power, a.switch_bench)
 
 
 # PlatformIO -----------------------------------------------------------------------------------------------------
@@ -472,10 +509,15 @@ def _pio_upload(source, target, env):
         return 1
     url = os.environ.get("PST_URL") or _pio_option(env, "custom_tracker_url")
     full = str(_pio_option(env, "custom_tracker_full_flash", "")).strip().lower() in ("yes", "true", "1", "on")
-    return send(upload, url, os.environ.get("PST_FLASH_TOKEN", ""),
+    switch = str(_pio_option(env, "custom_tracker_switch_bench", "") or "ask").strip().lower()
+    if switch not in SWITCH_BENCH:
+        sys.stderr.write(f"custom_tracker_switch_bench must be yes, no or ask, not {switch!r}\n")
+        return 1
+    token = str(_pio_option(env, "custom_tracker_token", "") or "").strip() or os.environ.get("PST_FLASH_TOKEN", "")
+    return send(upload, url, token,
                 _pio_option(env, "custom_tracker_on_recording", "ask") or "ask",
                 _pio_option(env, "custom_tracker_when_asleep", "") or "", full,
-                _pio_option(env, "custom_tracker_power", "") or "")
+                _pio_option(env, "custom_tracker_power", "") or "", switch)
 
 
 def _in_platformio():

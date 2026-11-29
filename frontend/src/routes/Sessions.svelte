@@ -1,6 +1,7 @@
 <script lang="ts">
   import Sparkline from '../components/Sparkline.svelte';
   import { api, moduleBadges, type ProjectSummary, type SessionSummary } from '../lib/api';
+  import { fwText, sessionFirmware } from '../lib/firmware';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { router } from '../lib/router.svelte';
@@ -104,6 +105,7 @@
           <th scope="col" class="sel"><span class="sr-only">Select</span></th>
           <th scope="col">Session</th>
           <th scope="col">Board</th>
+          <th scope="col">Firmware</th>
           <th scope="col">Kind</th>
           <th scope="col">Started</th>
           <th scope="col" class="num">Duration</th>
@@ -132,6 +134,7 @@
                 <div class="notes">{[project === 'all' ? s.project_name : null, s.revision_name].filter(Boolean).join(' · ')}</div>
               {:else}<span class="faint">–</span>{/if}
             </td>
+            <td>{#if sessionFirmware(s.config)}<span class="fw">{fwText(sessionFirmware(s.config))}</span>{:else}<span class="faint">unknown</span>{/if}</td>
             <td><span class="badge {s.kind}">{s.kind}</span></td>
             <td class="mono muted">{fmtStarted(s.started_at)}</td>
             <td class="num mono">{fmtSpan(s.duration_s)}</td>
@@ -155,7 +158,7 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="12" class="empty">{loaded ? (sessions.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
+          <tr><td colspan="13" class="empty">{loaded ? (sessions.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
         {/each}
       </tbody>
     </table>

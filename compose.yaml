@@ -88,7 +88,6 @@ services:
       DATA_DIR: /data
       MCP_URL: http://mcp:8300
       MCP_TOKEN: ${MCP_TOKEN:-}  # only the first time: LAN access for agents is then managed in Settings → Agents
-      FLASH_TOKEN: ${FLASH_TOKEN:-}  # only the first time: the upload token (random if empty)
       OTA_PUBLIC_PORT: ${OTA_PORT:-3232}  # shown in Settings → Firmware upload (inside, it's always 3232)
       CGROUP_PREFIX: ${CGROUP_PREFIX:-pst}
     volumes:

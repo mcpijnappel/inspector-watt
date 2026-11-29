@@ -62,21 +62,21 @@ class Uploader:
             self.server.close()
 
 
-def run(image: bytes, accept=True, flash_ok=True, token=TOKEN, **kw):
+def run(image: bytes, accept=True, flash_ok=True, tokens=((TOKEN, 7), ("another-board", 8)), **kw):
     flashed = []
 
-    async def get_token():
-        return token
+    async def get_tokens():
+        return list(tokens)
 
-    async def submit(data, ip):
-        flashed.append(data)
+    async def submit(data, ip, board):
+        flashed.append((data, board))
         return 1 if accept else None
 
     async def result(job_id):
         return flash_ok
 
     async def main():
-        transport, _ = await ota.start(get_token, submit, result, host="127.0.0.1", port=0)
+        transport, _ = await ota.start(get_tokens, submit, result, host="127.0.0.1", port=0)
         port = transport.get_extra_info("sockname")[1]
         try:
             return await asyncio.to_thread(Uploader(port, image, **kw).run)
@@ -91,13 +91,15 @@ IMAGE = bytes(range(256)) * 10 + b"tail"  # not a multiple of 1024
 
 def test_upload_flashes_and_answers_ok():
     result, flashed = run(IMAGE)
-    assert result == "result: OK" and flashed == [IMAGE]
+    assert result == "result: OK" and flashed == [(IMAGE, 7)]  # the board whose token it was
+    result, flashed = run(IMAGE, password="another-board")
+    assert result == "result: OK" and flashed == [(IMAGE, 8)]
 
 
 def test_refused_upload_resets_before_the_last_chunk_is_answered():
     """espota fails at once only while it still sends chunks: a reset after the last chunk reads as success."""
     result, flashed = run(IMAGE, accept=False)
-    assert result == "reset" and flashed == [IMAGE]
+    assert result == "reset" and flashed == [(IMAGE, 7)]
 
 
 def test_failed_flash_gets_no_answer():
@@ -108,8 +110,15 @@ def test_failed_flash_gets_no_answer():
 
 def test_wrong_password_and_refusals():
     assert run(IMAGE, password="nope")[0] == "Authentication Failed"
-    assert run(IMAGE, token=None)[0].startswith("ERR")
+    assert run(IMAGE, tokens=())[0].startswith("ERR")  # no board has a token (none, or all retired)
     assert run(IMAGE, command=ota.SPIFFS)[0].startswith("ERR")
+
+
+def test_find_token():
+    nonce, cnonce = "n" * 64, "c" * 64
+    tokens = [("a", 1), ("b", 2)]
+    assert ota.find_token(tokens, nonce, cnonce, ota.auth_response("b", nonce, cnonce)) == 2
+    assert ota.find_token(tokens, nonce, cnonce, ota.auth_response("x", nonce, cnonce)) is None
 
 
 def test_app_only_job():

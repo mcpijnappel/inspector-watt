@@ -215,7 +215,7 @@ def test_only_safe_writes():
                  ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"),
                  ("POST", "/api/device/sources/usb/send"), ("PUT", "/api/streams"), ("POST", "/api/modules/analyzer/lines"),
                  ("POST", "/api/agents/requests/1/answer"), ("POST", "/api/agents/revoke"), ("PUT", "/api/mcp"),
-                 ("POST", "/api/flash/token"), ("POST", "/api/mcp/tokens"), ("DELETE", "/api/mcp/tokens/1"),
+                 ("POST", "/api/flash/boards/1/token"), ("POST", "/api/mcp/tokens"), ("DELETE", "/api/mcp/tokens/1"),
                  ("POST", "/api/mcp/tokens/1/renew"), ("PUT", "/api/measurement"),
                  ("PUT", "/api/measurement/max-voltage"), ("POST", "/api/modules/analyzer/events"),
                  ("PUT", "/api/modules/analyzer/settings"), ("POST", "/api/modules/analyzer/scan"),

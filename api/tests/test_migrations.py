@@ -30,7 +30,7 @@ def test_migrations_build_on_an_empty_database():
                 q = lambda sql, p=None: c.execute(sql, p)  # noqa: E731
                 done = [r["version"] for r in await (await q("SELECT version FROM schema_migrations ORDER BY 1")).fetchall()]
                 assert done[0] == "000_schema.sql" and "013_log_lines.sql" in done and "014_controller_library.sql" in done
-                assert done[-1] == "015_projects.sql"
+                assert done[-1] == "016_upload_per_board.sql"
                 assert (await (await q("SELECT to_regclass('uart_lines') AS t")).fetchone())["t"] is None
                 cols = [r["column_name"] for r in await (await q(
                     "SELECT column_name FROM information_schema.columns WHERE table_name = 'log_lines' "
@@ -77,6 +77,13 @@ def test_migrations_build_on_an_empty_database():
                                    "RETURNING id", (rid, xiao)))["id"]
                 with pytest.raises(Exception):  # a library entry a real board is built on stays
                     await q("DELETE FROM controller_types WHERE id = %s", (xiao,))
+                # 016: every board gets its own upload token (and a new one per board), and room for its firmware
+                c2 = (await q_one("INSERT INTO controllers (revision_id, name, type_id) VALUES (%s, 'C6 #2', %s) "
+                                  "RETURNING id, upload_token, firmware", (rid, xiao)))
+                t1 = (await q_one("SELECT upload_token FROM controllers WHERE id = %s", (cid,)))["upload_token"]
+                assert len(t1) == 64 and len(c2["upload_token"]) == 64 and t1 != c2["upload_token"] and c2["firmware"] is None
+                with pytest.raises(Exception):  # a token says exactly one board
+                    await q("UPDATE controllers SET upload_token = %s WHERE id = %s", (t1, c2["id"]))
                 await q("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s WHERE id = %s",
                         (pid, rid, cid, sid))
                 # capture reads the bench board back from settings.bench.device: the query of capture/store.py active_device

@@ -2,8 +2,9 @@
 network upload works without a script: upload_protocol = espota, upload_port = <tracker>, upload_flags = --auth=<token>.
 
 The protocol (espota.py, Arduino-ESP32 3.3.1+):
-1. UDP invitation to port 3232: "0 <host port> <size> <md5>".  We answer "AUTH <nonce>" (the upload token is the
-   OTA password), the uploader answers "200 <cnonce> <response>" (PBKDF2-HMAC-SHA256), we answer "OK".
+1. UDP invitation to port 3232: "0 <host port> <size> <md5>".  We answer "AUTH <nonce>" (a board's upload token is
+   the OTA password), the uploader answers "200 <cnonce> <response>" (PBKDF2-HMAC-SHA256), we answer "OK". The
+   response is checked against each board's token: the one that fits says which board the upload is for.
 2. We connect back over TCP to <uploader>:<host port>; it sends the app image in 1 KB chunks and waits for an
    answer after each (anything without "OK").
 3. It then waits up to 10 x 30 s for "OK". Meanwhile the image goes to capture as an app-only flash job (the
@@ -47,20 +48,30 @@ def auth_response(password: str, nonce: str, cnonce: str) -> str:
     return hashlib.sha256(f"{key}:{nonce}:{cnonce}".encode()).hexdigest()
 
 
+def find_token(tokens: list[tuple[str, int]], nonce: str, cnonce: str, response: str) -> int | None:
+    """The board (its id) whose token gives this response, None if none does. PBKDF2 per token: there are few."""
+    found = None
+    for token, board in tokens:
+        if secrets.compare_digest(response, auth_response(token, nonce, cnonce)) and found is None:
+            found = board
+    return found
+
+
 class Invitation:
     def __init__(self, ip: str, port: int, size: int, md5: str):
         self.ip, self.port, self.size, self.md5 = ip, port, size, md5
         self.nonce = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
         self.at = time.monotonic()
+        self.board: int | None = None  # whose token it was
 
 
 class OtaEndpoint(asyncio.DatagramProtocol):
-    """get_token() -> the upload token (None: OTA refused); submit(image, ip) -> a job id, None if refused;
-    result(job id) -> True once flashed."""
+    """get_tokens() -> [(upload token, board id)] (none: OTA refused); submit(image, ip, board id) -> a job id, None if
+    refused; result(job id) -> True once flashed."""
 
-    def __init__(self, get_token: Callable[[], Awaitable[str | None]],
-                 submit: Callable[[bytes, str], Awaitable[int | None]], result: Callable[[int], Awaitable[bool]]):
-        self.get_token = get_token
+    def __init__(self, get_tokens: Callable[[], Awaitable[list[tuple[str, int]]]],
+                 submit: Callable[[bytes, str, int], Awaitable[int | None]], result: Callable[[int], Awaitable[bool]]):
+        self.get_tokens = get_tokens
         self.submit = submit
         self.result = result
         self.transport: asyncio.DatagramTransport | None = None
@@ -92,12 +103,13 @@ class OtaEndpoint(asyncio.DatagramProtocol):
         ip = addr[0]
         if cmd == AUTH and len(parts) == 3:
             inv = self.invites.pop(ip, None)
-            token = await self.get_token()
-            if inv is None or time.monotonic() - inv.at > INVITE_TTL_S or not token:
+            tokens = await self.get_tokens()
+            if inv is None or time.monotonic() - inv.at > INVITE_TTL_S or not tokens:
                 self._reply("Authentication Failed", addr)
                 return
-            if not secrets.compare_digest(parts[2], auth_response(token, inv.nonce, parts[1])):
-                log.warning("OTA upload from %s: wrong password (the tracker's upload token)", ip)
+            inv.board = await asyncio.to_thread(find_token, tokens, inv.nonce, parts[1], parts[2])
+            if inv.board is None:
+                log.warning("OTA upload from %s: wrong password (no board's upload token)", ip)
                 self._reply("Authentication Failed", addr)
                 return
             if self.busy:
@@ -117,8 +129,8 @@ class OtaEndpoint(asyncio.DatagramProtocol):
             if not 0 < size <= MAX_SIZE or not 0 < port < 65536:
                 self._reply("ERR bad size", addr)
                 return
-            if not await self.get_token():
-                self._reply("ERR no upload token on this tracker", addr)
+            if not await self.get_tokens():
+                self._reply("ERR no board with an upload token on this tracker", addr)
                 return
             inv = Invitation(ip, port, size, parts[3].lower())
             self.invites[ip] = inv
@@ -140,7 +152,7 @@ class OtaEndpoint(asyncio.DatagramProtocol):
             if hashlib.md5(data).hexdigest() != inv.md5:
                 log.warning("OTA upload from %s: MD5 mismatch", inv.ip)
                 return
-            job_id = await self.submit(bytes(data), inv.ip)
+            job_id = await self.submit(bytes(data), inv.ip, inv.board)
             if job_id is None:
                 return  # refused: reset while the uploader waits for the last chunk's answer
             writer.write(str(last).encode())
@@ -167,10 +179,10 @@ class OtaEndpoint(asyncio.DatagramProtocol):
                 writer.close()
 
 
-async def start(get_token, submit, result, host: str = "0.0.0.0", port: int = OTA_PORT):
+async def start(get_tokens, submit, result, host: str = "0.0.0.0", port: int = OTA_PORT):
     """Listen for invitations. Returns (transport, endpoint); transport.close() stops it."""
     loop = asyncio.get_running_loop()
-    return await loop.create_datagram_endpoint(lambda: OtaEndpoint(get_token, submit, result), local_addr=(host, port))
+    return await loop.create_datagram_endpoint(lambda: OtaEndpoint(get_tokens, submit, result), local_addr=(host, port))
 
 
 def app_only_job(image: bytes, ip: str) -> dict:

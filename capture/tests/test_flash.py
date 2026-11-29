@@ -220,6 +220,95 @@ def test_recording_stop_and_cancel():
     assert job.status == "cancelled" and not sm.stopped and f.usb.sim_factory.flashed == 0
 
 
+# the board it's for (the api, from the upload token) and the switch-the-bench question -------------------------
+C6 = {"controller_id": 4, "label": "Garden node · C6 #2", "name": "C6 #2", "mcu": "ESP32-C6", "family": "esp32",
+      "chip": "esp32c6"}
+
+
+def bench_req(switch="ask", on_recording="ask", board=C6):
+    return FlashRequest([Image(0x10000, b"app")], "esp32c6", meta={"git": "abc"}, on_recording=on_recording,
+                        board=board, bench={"switch": switch, "from": "Garden node · C6 #1"})
+
+
+def test_the_upload_chip_must_fit_the_board():
+    f = flasher_with(None)
+    for board, msg in (({**C6, "chip": "esp32c3", "mcu": "ESP32-C3"}, "chip is ESP32-C3"),
+                       ({**C6, "family": "rp2", "chip": "rp2040", "mcu": "RP2040"}, "chip is RP2040"),
+                       ({**C6, "family": None, "chip": "", "mcu": "nRF52840"}, "can't flash")):
+        with pytest.raises(FlashError, match=msg):
+            f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", board=board))
+    job = f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", board={**C6, "chip": ""}))  # family only
+    wait_for(lambda: job.done)
+    assert job.status == "done" and job.to_dict()["board"]["label"] == "Garden node · C6 #2"
+    with pytest.raises(FlashError, match="needs the board"):
+        f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", bench={"switch": "ask"}))
+    with pytest.raises(FlashError, match="yes or ask"):
+        f.submit(bench_req(switch="no"))
+
+
+def test_another_board_waits_for_the_bench_switch():
+    f = flasher_with(None)
+    job = f.submit(bench_req())
+    wait_for(lambda: job.status == "waiting_bench")
+    q = job.to_dict()["question"]
+    assert (q["kind"], q["to"], q["from"], q["auto"], q["controller_id"]) == ("bench", "Garden node · C6 #2", "Garden node · C6 #1", False, 4)
+    assert [o["choice"] for o in q["options"]] == ["switch", "cancel"] and f.usb.sim_factory.flashed == 0
+    with pytest.raises(FlashError, match="switch or cancel"):
+        f.answer(job.id, "keep")
+    f.answer(job.id, "switch")  # the api switched the bench
+    wait_for(lambda: job.done)
+    assert job.status == "done" and job.bench_choice == "switch"
+    # cancelled, or nobody answers: refused
+    job = f.submit(bench_req(switch="yes"))
+    wait_for(lambda: job.status == "waiting_bench")
+    assert job.question["auto"]
+    f.answer(job.id, "cancel")
+    wait_for(lambda: job.done)
+    assert job.status == "cancelled" and f.usb.sim_factory.flashed == 1
+    job = f.submit(bench_req())
+    wait_for(lambda: job.status == "waiting_bench")
+    f.cancel(job.id)
+    wait_for(lambda: job.done)
+    assert job.status == "cancelled"
+
+
+def test_switching_the_bench_needs_the_recording_stopped():
+    sm = FakeSessions()
+    f = flasher_with(sm)
+    job = f.submit(bench_req())
+    wait_for(lambda: job.status == "waiting_choice")  # the recording question comes first, without "keep"
+    assert [o["choice"] for o in job.question["options"]] == ["stop", "after", "cancel"] and job.question["switching"]
+    with pytest.raises(FlashError, match="recording stopped"):
+        f.answer(job.id, "keep")
+    f.answer(job.id, "stop")
+    wait_for(lambda: job.status == "waiting_bench")
+    assert sm.stopped and job.choice == "stop"
+    f.answer(job.id, "switch")
+    wait_for(lambda: job.done)
+    assert job.status == "done" and not sm.events
+    # "keep" from the upload: asked instead; on USB power it isn't skipped either
+    sm = FakeSessions()
+    f = flasher_with(sm)
+    job = f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", on_recording="keep", power="usb", board=C6,
+                                bench={"switch": "yes", "from": None}))
+    wait_for(lambda: job.status == "waiting_choice")
+    f.answer(job.id, "after")
+    wait_for(lambda: job.status == "waiting_recording")
+    sm.active = None
+    wait_for(lambda: job.status == "waiting_bench")
+    f.answer(job.id, "switch")
+    wait_for(lambda: job.done)
+    assert job.status == "done"
+
+
+def test_a_flash_in_a_recording_names_the_board():
+    sm = FakeSessions()
+    f = flasher_with(sm)
+    job = f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", on_recording="keep", board=C6))
+    wait_for(lambda: job.done)
+    assert sm.events[0][3]["board"] == "Garden node · C6 #2"
+
+
 # images already on the chip (--skip-flashed) ----------------------------------------------------------------
 from capture.flash import FlashJob  # noqa: E402
 from capture.flash_esp import (OPTIONS, EspBackend, EsptoolOutput, app_desc, app_slot, esptool_args, find_app,  # noqa: E402
