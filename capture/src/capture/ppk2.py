@@ -284,7 +284,8 @@ def encode_samples(current_a: np.ndarray, counter_start: int, logic: np.ndarray 
     fits = counts <= 16000
     rng = np.where(fits.any(axis=1), np.argmax(fits, axis=1), N_RANGES - 1)
     adc = np.clip(np.rint(counts[np.arange(n), rng]), 0, 0x3FFF).astype(np.uint32)
-    counter = (np.arange(n, dtype=np.uint32) + counter_start) & COUNTER_MASK
+    # int64: counter_start is a running sample count and passes 2^32 after ~12 h at 100 kS/s.
+    counter = ((np.arange(n, dtype=np.int64) + counter_start) & COUNTER_MASK).astype(np.uint32)
     lg = np.zeros(n, np.uint32) if logic is None else np.asarray(logic, np.uint32)
     words = adc | (rng.astype(np.uint32) << 14) | (counter << 18) | (lg << 24)
     return words.astype("<u4").tobytes()

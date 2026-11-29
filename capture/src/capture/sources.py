@@ -50,7 +50,7 @@ class Timeline:
         if not self._streaming():
             return None
         if mono is None:
-            mono = time.monotonic() if wall is None else time.monotonic() - (time.time() - wall)
+            mono = time.monotonic() if wall is None else self.clock.mono_of(wall)
         return self.clock.index_at(mono)
 
 
@@ -214,7 +214,7 @@ class ExternalSource(Source):
             idx = self.timeline.stamp(wall=t)
             if idx is None:
                 untimed += 1
-            mono = time.monotonic() - (time.time() - t)
+            mono = self.timeline.clock.mono_of(t)
             self.log.add(t, mono, idx, str(it["text"]).rstrip("\r\n"))
             self.last_at = t if self.last_at is None else max(self.last_at, t)
         return {"added": len(items), "untimed": untimed}

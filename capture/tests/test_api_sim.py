@@ -100,6 +100,51 @@ def test_stalled_stream_reconnects(client):
     assert resumed == ["ppk2_stall"] and st["stream"]["stalls"] == 1 and st["streaming"]
 
 
+def wait_samples(client, more: int, timeout: float = 5.0) -> dict:
+    first = client.get("/status").json()["ppk2"]["stream"]["samples"]
+    deadline = time.time() + timeout
+    while True:
+        st = client.get("/status").json()["ppk2"]
+        if st["stream"]["samples"] >= first + more:
+            return st
+        assert time.time() < deadline, "stream stopped advancing"
+        time.sleep(0.05)
+
+
+def test_stream_keeps_going_past_2_pow_32_sim_samples(client):
+    mgr = client.app.state.svc.ppk2
+    client.post("/ppk2/stream", json={"on": True})
+    wait_samples(client, 10_000)
+    sim = mgr._ser
+    shift = 2**32 - 20_032  # ~0.2 s before the sim's count reaches 2^32; a multiple of 64 keeps the 6-bit counter
+    sim._produced += shift  # first: the reader thread then sees nothing due until _t_ref moves too
+    sim._t_ref -= shift / 100_000
+    st = wait_samples(client, 60_000)
+    assert sim._produced > 2**32
+    assert st["streaming"] and st["stream"]["errors"] == 0 and st["stream"]["reconnects"] == 0
+    assert st["stream"]["lost"] == 0
+
+
+def test_reader_error_reopens_link(client):
+    mgr = client.app.state.svc.ppk2
+    resumed = []
+    mgr.on_resume = lambda start, gap, reason: resumed.append(reason)
+    client.post("/ppk2/stream", json={"on": True})
+    wait_samples(client, 10_000)
+
+    def boom(data):
+        raise ValueError("decoder bug")
+
+    mgr.decoder.feed = boom  # a reconnect makes a new decoder, so this fails once
+    deadline = time.time() + 8
+    while not resumed:
+        assert time.time() < deadline
+        time.sleep(0.1)
+    st = wait_samples(client, 10_000)
+    assert resumed == ["ppk2_error"] and st["stream"]["errors"] == 1 and st["streaming"]
+    assert st["error"] is None and st["stream"]["rate_sps"] > 0
+
+
 def test_session_requires_database(client):
     # The sim test app has no DATABASE_URL: session endpoints say so instead of failing.
     assert client.post("/sessions", json={"name": "x", "kind": "detail"}).status_code == 503

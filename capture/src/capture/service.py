@@ -58,6 +58,7 @@ class StreamStats:
     dropped_bytes: int = 0
     reconnects: int = 0  # times the stream resumed after the PPK2 was replugged or stalled
     stalls: int = 0  # times the PPK2 stopped sending data while still connected
+    errors: int = 0  # times reading or decoding raised something unexpected; the link is reopened
     bytes_read: int = 0
     decode_s: float = 0.0
     started_mono: float | None = None
@@ -78,10 +79,12 @@ class RateMeter:
         while self._pts and t - self._pts[0][0] > self.window_s:
             self._pts.popleft()
 
-    def rate(self) -> float | None:
+    def rate(self, now: float | None = None) -> float | None:
         if len(self._pts) < 2:
             return None
         (t0, n0), (t1, n1) = self._pts[0], self._pts[-1]
+        if (time.monotonic() if now is None else now) - t1 > self.window_s:
+            return 0.0  # no data for a whole window: don't keep showing the last rate
         return (n1 - n0) / (t1 - t0) if t1 > t0 else None
 
     def reset(self) -> None:
@@ -193,16 +196,25 @@ class PPK2Manager:
                 continue
             try:
                 data = self._ser.read(READ_SIZE)
+                now = time.monotonic()
+                if data and self.streaming:
+                    self._last_data = now
+                    self._handle(data, now)
+                    continue
             except (serial.SerialException, OSError) as e:
                 log.warning("PPK2 disconnected: %s", e)
                 self.error = f"disconnected: {e}"
                 self._close()
                 continue
-            now = time.monotonic()
-            if data and self.streaming:
-                self._last_data = now
-                self._handle(data, now)
-            elif self.streaming and now - self._last_data > STALL_S:
+            except Exception as e:  # a bug must not end this thread: the stream would freeze with no sign of it
+                log.exception("PPK2 reader failed; reopening the link")
+                self.stats.errors += 1
+                self.error = f"reader error: {e}"
+                self._drop_reason = "ppk2_error"
+                self._close()
+                self._stop.wait(RETRY_S)  # a bug that repeats must not spin
+                continue
+            if self.streaming and now - self._last_data > STALL_S:
                 log.error("PPK2 sent no data for %.1f s while streaming; reconnecting", now - self._last_data)
                 self.stats.stalls += 1
                 self.error = "stream stalled"
@@ -402,6 +414,11 @@ class CaptureService:
         self._streams_file = Path(cfg.data_dir) / "streams.json"
         self._sources_lock = threading.Lock()
         self._load_streams()
+        # The board on the bench (its voltage limit), as the api last said. Kept here too, so a restart of capture
+        # alone doesn't drop the limit; the database's (SessionManager._load_device) wins once it can be read.
+        self._device_file = Path(cfg.data_dir) / "device.json"
+        self.device_pushed = False  # the api said which board is on the bench since this start
+        self._load_device()
 
         self.idle = IdlePowerOff(self.ppk2, cfg.idle_power_off_s)
         # Firmware uploads to a sleeping board: wait for its next wake (power-cycle after wake_wait_s), always wait
@@ -409,9 +426,23 @@ class CaptureService:
         self.flash_when_asleep = "wait"
         self.flash_wake_wait_s = 90.0
 
-    def set_device(self, device: dict | None) -> None:
-        """The board on the bench: its voltage limit (PPK2)."""
+    def set_device(self, device: dict | None, pushed: bool = True) -> None:
+        """The board on the bench: its voltage limit (PPK2). pushed=False: from what was kept or the database."""
         self.ppk2.set_device({k: device[k] for k in ("id", "name", "max_mv")} if device and device.get("max_mv") else None)
+        self.device_pushed |= pushed
+        self._save_json(self._device_file, self.ppk2.device, "the bench board")
+
+    def _load_device(self) -> None:
+        try:
+            saved = json.loads(self._device_file.read_text())
+        except (OSError, ValueError):
+            return
+        try:
+            self.set_device(saved, pushed=False)
+        except (DeviceError, KeyError, TypeError, AttributeError) as e:
+            log.warning("saved bench board ignored: %s", e)
+            return
+        log.info("bench board: %s", saved)
 
     # serial sources --------------------------------------------------------------------------------------
     @property
@@ -461,14 +492,18 @@ class CaptureService:
 
     def _save_streams(self) -> None:
         """Kept in DATA_DIR, so a restart (or a recording resumed after one) has them before the api says again."""
-        if not self._streams_file.parent.is_dir():
+        self._save_json(self._streams_file, self.streams, "the stream uses")
+
+    @staticmethod
+    def _save_json(path: Path, value, what: str) -> None:
+        if not path.parent.is_dir():
             return
         try:
-            tmp = self._streams_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.streams))
-            tmp.replace(self._streams_file)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(value))
+            tmp.replace(path)
         except OSError as e:
-            log.warning("could not keep the stream uses: %s", e)
+            log.warning("could not keep %s: %s", what, e)
 
     def _load_streams(self) -> None:
         try:
