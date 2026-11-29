@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { compareHref as compareLink, router, tabHref } from '../lib/router.svelte';
   import { untrack } from 'svelte';
   import BatteryPanel from '../components/BatteryPanel.svelte';
   import BatteryPicker from '../components/BatteryPicker.svelte';
@@ -209,7 +210,7 @@
     const before = insts.filter((c) => c.t1 <= e.t).at(-1);
     const after = insts.find((c) => c.t0 >= end);
     if (!before || !after) return null;
-    let h = `#/compare?a=${id}:${before.k + 1}&b=${id}:${after.k + 1}`;
+    let h = compareLink(`a=${id}:${before.k + 1}&b=${id}:${after.k + 1}`);
     if (tview?.key) h += `&type=${encodeURIComponent(tview.key)}`;
     return h;
   }
@@ -225,6 +226,11 @@
     try {
       const prevDur = s?.duration_s ?? 0;
       s = await api.session(id);
+      // a link that didn't know the session's project (Settings › Storage): open it inside its own
+      if (s.project_id != null && router.route.name === 'session' && router.route.id !== s.project_id) {
+        const q = router.route.query.toString();
+        location.replace(`#/p/${s.project_id}/sessions/${id}${q ? `?${q}` : ''}`);
+      }
       error = '';
       if (first) {
         view = { a: 0, b: Math.max(s.duration_s, 0.001) };
@@ -420,7 +426,7 @@
   /** Compare this cycle of the chosen type with another one of that type; a stretch or period is lined up on
    *  the phase it begins at. */
   const compareHref = $derived.by(() => {
-    let h = `#/compare?a=${id}:${(cycle?.k ?? 0) + 1}&b=${id}`;
+    let h = compareLink(`a=${id}:${(cycle?.k ?? 0) + 1}&b=${id}`);
     if (!tview?.key) return h;
     h += `&type=${encodeURIComponent(tview.key)}`;
     const begin = phasesRes?.profile?.types.find((t) => t.name === tview.key)?.begin;
@@ -488,7 +494,7 @@
   async function remove() {
     try {
       await api.deleteSession(id);
-      location.hash = '#/sessions';
+      location.hash = router.projectId != null ? tabHref(router.projectId, 'sessions') : '#/';
     } catch (err) {
       error = (err as Error).message;
     }
@@ -504,7 +510,7 @@
   {#if s}
     <div class="titlebar">
       <div class="title">
-        <div class="crumb"><a href="#/sessions">Sessions</a> / #{s.id}</div>
+        <div class="crumb"><a href={router.projectId != null ? tabHref(router.projectId, 'sessions') : '#/'}>Sessions</a> / #{s.id}</div>
         {#if editing}
           <form class="edit" onsubmit={saveEdit}>
             <input class="input" type="text" bind:value={editName} aria-label="Session name" />
@@ -518,7 +524,7 @@
             {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
             {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
           </h1>
-          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href="#/projects/{s.project_id}{s.revision_id != null ? `?rev=${s.revision_id}` : ''}">{boardOf(s)}</a>{s.revision_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
+          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
         {/if}
       </div>
       {#if !editing}

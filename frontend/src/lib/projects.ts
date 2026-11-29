@@ -1,5 +1,6 @@
 // Words and helpers the Projects pages share.
 import type { Level, Project, Revision } from './api';
+import { tabHref } from './router.svelte';
 
 export const BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 export const STATUS_NAMES: Record<Revision['status'], string> = { current: 'current', old: 'old', retired: 'retired' };
@@ -17,9 +18,9 @@ export function pickRevision(p: Project, rev: string | null): Revision | null {
   return p.revisions.find((r) => String(r.id) === rev) ?? p.revisions[0] ?? null;
 }
 
-/** Link to a project's tab, keeping the revision picked. */
-export function projectHref(pid: number, tab: string, rev?: number | null): string {
-  return `#/projects/${pid}/${tab}${rev != null ? `?rev=${rev}` : ''}`;
+/** Link to a project's tab, keeping the revision picked. Controllers, sensors and logs are on the Hardware tab. */
+export function projectHref(pid: number, tab: 'overview' | 'hardware' | 'sessions' | 'phases' | 'controllers' | 'sensors' | 'logs', rev?: number | null): string {
+  return tabHref(pid, tab === 'controllers' || tab === 'sensors' || tab === 'logs' ? 'hardware' : tab, rev);
 }
 
 /** A name for the next revision: Rev B after Rev A, 0.4 after 0.3, else "<name> 2". */

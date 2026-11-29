@@ -2,6 +2,7 @@
   // The project's home (mockup choice D): per controller of the revision, what its last session measured (sleep,
   // average, charge per wake, battery life); the parts and whether they answered on the bus; the phases of the
   // bench board's last session.
+  import { sessionHref } from '../../lib/router.svelte';
   import { api, type Overview, type Project, type Revision } from '../../lib/api';
   import { bus } from '../../lib/bus.svelte';
   import { fwText } from '../../lib/firmware';
@@ -52,7 +53,7 @@
             <td class="num mono">{s?.avg_a != null ? fmtAmps(s.avg_a) : '–'}</td>
             <td class="num mono">{s?.wake_c != null ? fmtCharge(s.wake_c) : '–'}</td>
             <td class="num mono">{days(s?.battery_days)}</td>
-            <td>{#if s}<a href="#/sessions/{s.id}">#{s.id} {s.name}</a><span class="sub">{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{s.profile ? '' : ' · no phase rules'}</span>{:else}<span class="faint">no sessions yet</span>{/if}</td>
+            <td>{#if s}<a href={sessionHref({ id: s.id, project_id: project.id })}>#{s.id} {s.name}</a><span class="sub">{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{s.profile ? '' : ' · no phase rules'}</span>{:else}<span class="faint">no sessions yet</span>{/if}</td>
           </tr>
         {:else}
           <tr><td colspan="7" class="s-empty">{ov ? `No controllers in ${rev.name} yet.` : 'Loading…'} {#if ov}<a href={projectHref(project.id, 'controllers', rev.id)}>Add one</a>{/if}</td></tr>

@@ -1,5 +1,6 @@
 <script lang="ts">
   // Record menu: one click with the last settings, presets, or the full form.
+  import { tabHref } from '../lib/router.svelte';
   import { api, type BatteryForm, type Chemistry, type Preset, type SessionForm } from '../lib/api';
   import { batteryLabel, loadChemistries, maxStartSoc, socToMv } from '../lib/battery';
   import { autoName } from '../lib/format';
@@ -174,7 +175,7 @@
       <span class="dot" style="background:#fff"></span>Record
     </button>
     <div class="hint center">{last ? `${lastName ? 'Last settings' : 'Project defaults'}: ${summary(last)}` : `Defaults: ${summary(DEFAULTS)}`}</div>
-    {#if bench.now}<div class="hint center">for <strong>{bench.now.label}</strong> · <a href="#/projects/{bench.now.project.id}/controllers">change</a></div>{/if}
+    {#if bench.now}<div class="hint center">for <strong>{bench.now.label}</strong> · <a href={tabHref(bench.now.project.id, 'hardware')}>change</a></div>{/if}
   </div>
 
   {#if presets.length}

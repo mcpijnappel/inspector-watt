@@ -1,6 +1,9 @@
 <script lang="ts">
-  // One project: its name and notes, the hardware revision shown (current first; switch, add a copy, edit), and the
-  // tabs Overview | Controllers | Sensors | Logs and buses | Phases | Sessions (#/projects/<id>/<tab>?rev=<revision id>).
+  // One project, and the frame's five tabs inside it (#/p/<id>/<tab>, lib/router.svelte.ts):
+  //   Overview, Hardware, Phases: the project's name and notes, the hardware revision shown (current first; switch, add
+  //     a copy, edit; ?rev=<revision id>), then the tab. Hardware stacks Controllers, Sensors and Logs and buses.
+  //   Live: the bench's Live when this project's board is on the bench, else "not on the bench" (Put on the bench).
+  //   Sessions: this project's sessions; a session (#/p/<id>/sessions/<sid>) and Compare (#/p/<id>/compare?…) open here.
   import ControllersTab from '../components/project/ControllersTab.svelte';
   import LogsTab from '../components/project/LogsTab.svelte';
   import OverviewTab from '../components/project/OverviewTab.svelte';
@@ -8,24 +11,30 @@
   import ProjectForm from '../components/project/ProjectForm.svelte';
   import RevisionForm from '../components/project/RevisionForm.svelte';
   import SensorsTab from '../components/project/SensorsTab.svelte';
-  import SessionsTab from '../components/project/SessionsTab.svelte';
+  import NotOnBench from '../components/project/NotOnBench.svelte';
+  import Compare from './Compare.svelte';
+  import Live from './Live.svelte';
+  import Session from './Session.svelte';
+  import Sessions from './Sessions.svelte';
   import RecordMenu from '../components/RecordMenu.svelte';
   import { api, type Project } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
   import { bus } from '../lib/bus.svelte';
   import { live } from '../lib/live.svelte';
-  import { nextRevisionName, pickRevision, projectHref } from '../lib/projects';
-  import { router } from '../lib/router.svelte';
+  import { nextRevisionName, pickRevision } from '../lib/projects';
+  import { projects } from '../lib/projectlist.svelte';
+  import { router, tabHref, type Tab } from '../lib/router.svelte';
   import '../components/settings/settings.css';
 
-  let { id, tab }: { id: number; tab?: string } = $props();
+  let { id }: { id: number } = $props();
 
-  const TABS = [
-    { id: 'overview', label: 'Overview' }, { id: 'controllers', label: 'Controllers' }, { id: 'sensors', label: 'Sensors' },
-    { id: 'logs', label: 'Logs and buses' },
-    { id: 'phases', label: 'Phases' }, { id: 'sessions', label: 'Sessions' },
-  ];
-  const current = $derived(TABS.some((t) => t.id === tab) ? tab! : 'overview');
+  const r = $derived(router.route);
+  /** What is shown: a tab, a session or Compare. */
+  const view = $derived(r.name === 'project' ? r.tab : r.name === 'session' || r.name === 'compare' ? r.name : 'overview');
+  /** The tab a revision link keeps (Overview, Hardware, Phases). */
+  const current = $derived<Tab>(view === 'hardware' || view === 'phases' ? view : 'overview');
+  const withHead = $derived(view === 'overview' || view === 'hardware' || view === 'phases');
+  const onBench = $derived(bench.projectId === id);
 
   let project = $state<Project | null>(null);
   let error = $state('');
@@ -41,6 +50,7 @@
       error = '';
     } catch (e) {
       error = (e as Error).message;
+      router.forget(id); // deleted, or never there: the landing page won't come back to it
     }
   }
   $effect(() => { void id; void load(); });
@@ -57,10 +67,11 @@
     editing = null;
     confirm = null;
     bench.refresh();
+    projects.refresh();
     bus.chipsOf = null;
   }
   function go(revId: number | null) {
-    location.hash = projectHref(id, current, revId);
+    location.hash = tabHref(id, current, revId);
   }
   async function act(fn: () => Promise<Project | void>) {
     busy = true;
@@ -86,6 +97,8 @@
     await act(async () => {
       await api.deleteProject(id);
       bench.refresh();
+      projects.refresh();
+      router.forget(id);
       location.hash = '#/projects';
     });
   }
@@ -99,11 +112,24 @@
   }
 </script>
 
+{#if view === 'live' && onBench}
+  <Live />
+{:else if view === 'sessions'}
+  {#key r.query.toString()}<Sessions projectId={id} />{/key}
+{:else if r.name === 'session'}
+  {#key r.session}<Session id={r.session} />{/key}
+{:else if view === 'compare'}
+  <!-- keyed: following a new compare link (e.g. from the session list) starts fresh -->
+  {#key r.query.toString()}<Compare />{/key}
+{:else if view === 'live' && project && bench.loaded}
+  <NotOnBench {project} />
+{:else if view === 'live'}
+  <div class="page"><p class="muted">{error || 'Loading…'}</p></div>
+{:else}
 <div class="page settings">
   {#if !project}
     {#if error}<div class="s-banner">{error}</div><a href="#/projects">All projects</a>{:else}<p class="muted">Loading…</p>{/if}
   {:else}
-    <div class="crumbs"><a href="#/projects">Projects</a> ›</div>
     <div class="head">
       <div class="txt">
         <h1>{project.name}</h1>
@@ -173,30 +199,25 @@
     {/if}
     {#if rev?.status === 'retired'}<div class="s-banner warn">{rev.name} is retired: readable with its sessions, but its boards can't go on the bench.</div>{/if}
 
-    <div class="tabs" role="tablist" aria-label="Project">
-      {#each TABS as t (t.id)}
-        <a role="tab" href={projectHref(id, t.id, rev && rev.id !== project.revisions[0]?.id ? rev.id : null)} aria-selected={current === t.id}>{t.label}</a>
-      {/each}
-    </div>
-
-    {#if rev}
+    {#if rev && withHead}
       {#key rev.id}
         {#if current === 'overview'}<OverviewTab {project} {rev} />
-        {:else if current === 'controllers'}<ControllersTab {project} {rev} onchange={changed} />
-        {:else if current === 'sensors'}<SensorsTab {project} {rev} onchange={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />
-        {:else if current === 'logs'}<LogsTab {project} {rev} onchange={() => load().then(() => bench.refresh())} />
-        {:else if current === 'phases'}<PhasesTab {project} {rev} onchange={changed} />
-        {:else}<SessionsTab {project} {rev} />{/if}
+        {:else if current === 'hardware'}
+          <h2 class="sec" id="controllers">Controllers</h2>
+          <ControllersTab {project} {rev} onchange={changed} />
+          <h2 class="sec" id="sensors">Sensors</h2>
+          <SensorsTab {project} {rev} onchange={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />
+          <h2 class="sec" id="logs">Logs and buses</h2>
+          <LogsTab {project} {rev} onchange={() => load().then(() => bench.refresh())} />
+        {:else}<PhasesTab {project} {rev} onchange={changed} />{/if}
       {/key}
     {/if}
   {/if}
 </div>
+{/if}
 
 <style>
   .page { max-width: 1180px; margin: 0 auto; padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
-  .crumbs { font-size: var(--fs-body); margin-bottom: -10px; }
-  .crumbs a { color: var(--muted); text-decoration: none; }
-  .crumbs a:hover { color: var(--text); text-decoration: underline; }
   .head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
   .txt { flex: 1; min-width: min(280px, 100%); display: flex; flex-direction: column; gap: 4px; }
   h1 { margin: 0; font-size: var(--fs-title); }
@@ -207,9 +228,6 @@
   .revs button.retired { color: var(--faint); }
   .newrev { max-width: 520px; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; }
-  .tabs { display: flex; gap: 4px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; overflow-x: auto; }
-  .tabs a { padding: 6px 0 8px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); font-size: var(--fs-body); text-decoration: none; white-space: nowrap; }
-  .tabs a:hover { color: var(--text); }
-  .tabs a[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+  .sec { margin: 12px 0 -4px; padding-top: 12px; border-top: 1px solid var(--line); font-size: var(--fs-heading); font-weight: 600; }
   @media (max-width: 720px) { .page { padding: 12px; } }
 </style>

@@ -1,29 +1,34 @@
 <script lang="ts">
   import Sparkline from '../components/Sparkline.svelte';
-  import { api, moduleBadges, type ProjectSummary, type SessionSummary } from '../lib/api';
+  import { api, moduleBadges, type SessionSummary } from '../lib/api';
   import { fwText, sessionFirmware } from '../lib/firmware';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
-  import { router } from '../lib/router.svelte';
+  import { compareHref, router, sessionHref } from '../lib/router.svelte';
 
   let sessions = $state<SessionSummary[]>([]);
   let loaded = $state(false);
   let error = $state('');
   let query = $state('');
   let kind = $state<'all' | 'detail' | 'soak'>('all');
-  /** Project and controller filters: from a project's link (?project=&controller=), or picked here. */
-  let project = $state<number | 'all'>(Number(router.route.query.get('project')) || 'all');
+  /** The project's sessions (the Sessions tab), with revision and controller filters (?rev=, ?controller=). */
+  let { projectId }: { projectId: number } = $props();
+  let revision = $state<number | 'all'>(Number(router.route.query.get('rev')) || 'all');
   let controller = $state<number | 'all'>(Number(router.route.query.get('controller')) || 'all');
-  let projects = $state<ProjectSummary[]>([]);
-  $effect(() => void api.projects().then((p) => (projects = p)).catch(() => {}));
-  /** The controllers this project's sessions ran on (also ones deleted since: their sessions keep the name). */
+  const mine = $derived(sessions.filter((s) => s.project_id === projectId));
+  /** The revisions and controllers this project's sessions ran on (also ones deleted since: their sessions keep the name). */
+  const revisions = $derived.by(() => {
+    const seen = new Map<number, string>();
+    for (const s of mine) if (s.revision_id != null && !seen.has(s.revision_id)) seen.set(s.revision_id, s.revision_name ?? `#${s.revision_id}`);
+    return [...seen].map(([id, label]) => ({ id, label }));
+  });
   const controllers = $derived.by(() => {
     const seen = new Map<number, string>();
-    for (const s of sessions) if (s.project_id === project && s.controller_id != null && !seen.has(s.controller_id))
-      seen.set(s.controller_id, `${s.controller_name}${s.revision_name ? ` (${s.revision_name})` : ''}`);
+    for (const s of mine) if ((revision === 'all' || s.revision_id === revision) && s.controller_id != null && !seen.has(s.controller_id))
+      seen.set(s.controller_id, `${s.controller_name}${revision === 'all' && s.revision_name ? ` (${s.revision_name})` : ''}`);
     return [...seen].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label));
   });
-  $effect(() => { if (project === 'all' || (sessions.length && !controllers.some((c) => c.id === controller))) controller = 'all'; });
+  $effect(() => { if (loaded && controller !== 'all' && !controllers.some((c) => c.id === controller)) controller = 'all'; });
   let picked = $state<number[]>([]);
   let confirmDelete = $state<number | null>(null);
 
@@ -45,9 +50,9 @@
   });
 
   const shown = $derived(
-    sessions.filter((s) => (kind === 'all' || s.kind === kind) && (project === 'all' || s.project_id === project) && (controller === 'all' || s.controller_id === controller) && (!query.trim() || `${s.name} ${s.notes}`.toLowerCase().includes(query.trim().toLowerCase()))),
+    mine.filter((s) => (kind === 'all' || s.kind === kind) && (revision === 'all' || s.revision_id === revision) && (controller === 'all' || s.controller_id === controller) && (!query.trim() || `${s.name} ${s.notes}`.toLowerCase().includes(query.trim().toLowerCase()))),
   );
-  const totalRaw = $derived(sessions.reduce((a, s) => a + (s.raw_bytes ?? 0), 0));
+  const totalRaw = $derived(mine.reduce((a, s) => a + (s.raw_bytes ?? 0), 0));
   const recordingId = $derived(live.status?.session?.active ? live.status.session.session?.id : undefined);
 
   function toggle(id: number) {
@@ -79,20 +84,20 @@
       <button type="button" aria-pressed={kind === 'detail'} onclick={() => (kind = 'detail')}>Detail</button>
       <button type="button" aria-pressed={kind === 'soak'} onclick={() => (kind = 'soak')}>Soak</button>
     </div>
-    {#if projects.length > 1 || project !== 'all'}
-      <select class="devsel" bind:value={project} aria-label="Project">
-        <option value="all">All projects</option>
-        {#each projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+    {#if revisions.length > 1 || revision !== 'all'}
+      <select class="devsel" bind:value={revision} aria-label="Revision">
+        <option value="all">All revisions</option>
+        {#each revisions as r (r.id)}<option value={r.id}>{r.label}</option>{/each}
       </select>
     {/if}
-    {#if project !== 'all' && controllers.length > 1}
+    {#if controllers.length > 1 || controller !== 'all'}
       <select class="devsel" bind:value={controller} aria-label="Controller">
         <option value="all">All controllers</option>
         {#each controllers as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
       </select>
     {/if}
     <span class="spacer"></span>
-    <a class="btn" class:primary={picked.length === 2} href={picked.length === 2 ? `#/compare?a=${picked[0]}&b=${picked[1]}` : undefined}
+    <a class="btn" class:primary={picked.length === 2} href={picked.length === 2 ? compareHref(`a=${picked[0]}&b=${picked[1]}`) : undefined}
       aria-disabled={picked.length !== 2}>Compare selected ({picked.length}/2)</a>
   </div>
 
@@ -122,7 +127,7 @@
           <tr>
             <td class="sel"><input type="checkbox" checked={picked.includes(s.id)} onchange={() => toggle(s.id)} aria-label="Select {s.name} for comparing" /></td>
             <td>
-              <a class="name" href="#/sessions/{s.id}">{s.name}</a>
+              <a class="name" href={sessionHref(s)}>{s.name}</a>
               {#if s.status === 'running'}<span class="badge rec">{s.id === recordingId ? 'recording' : 'running'}</span>{/if}
               {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
               {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
@@ -131,7 +136,7 @@
             <td class="board">
               {#if s.controller_name || s.project_name}
                 <span class="ctl">{s.controller_name ?? '–'}</span>
-                <div class="notes">{[project === 'all' ? s.project_name : null, s.revision_name].filter(Boolean).join(' · ')}</div>
+                <div class="notes">{s.revision_name ?? ''}</div>
               {:else}<span class="faint">–</span>{/if}
             </td>
             <td>{#if sessionFirmware(s.config)}<span class="fw">{fwText(sessionFirmware(s.config))}</span>{:else}<span class="faint">unknown</span>{/if}</td>
@@ -158,12 +163,12 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="13" class="empty">{loaded ? (sessions.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
+          <tr><td colspan="13" class="empty">{loaded ? (mine.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
         {/each}
       </tbody>
     </table>
   </div>
-  <div class="foot muted">{sessions.length} sessions · {fmtBytes(totalRaw)} raw data · gaps (restarts, replugs) show as breaks in the charts</div>
+  <div class="foot muted">{mine.length} session{mine.length === 1 ? '' : 's'} · {fmtBytes(totalRaw)} raw data · gaps (restarts, replugs) show as breaks in the charts</div>
 </div>
 
 <style>
