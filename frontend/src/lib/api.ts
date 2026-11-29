@@ -185,11 +185,39 @@ export type BatteryForm = {
 
 /** Settings a revision or a controller may set over its project's. */
 export type Overrides = { profile_id?: number | null; wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null };
-export type StreamUse = { use: 'main' | 'extra' | 'bus' | 'off'; baud?: number };
+export type StreamUse = { use: SourceUse; baud?: number };
+/** A stream use as a level sets it: a revision or controller may change only the use, or only the speed. */
+export type StreamSet = { use?: SourceUse; baud?: number };
 export type Level = 'project' | 'revision' | 'controller';
 /** The settings that apply to a controller, and where each comes from. */
 export type Resolved = { profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
-export type ResolvedFrom = { profile_id: Level; wake_threshold_ua: Level; log_baud: Level; streams: Record<string, Level> };
+export type ResolvedFrom = { profile_id: Level; wake_threshold_ua: Level; log_baud: Level; streams: Record<string, Level>; stream_baud: Record<string, Level> };
+/** One row of the Logs and buses tab: a serial source or a bus this bench has (or that a level names). */
+export type StreamSource = {
+  id: string; kind: 'serial' | 'bus'; label: string; module: string | null;
+  /** Where it comes from: the UART adapter's port, the analyzer's pins, … */
+  comes_from: string;
+  /** On this bench now (a module installed, a port set up). */
+  present: boolean;
+  /** It has a speed to set (a UART). */
+  speed: boolean;
+  /** Capture's status of a serial source (null: not there now); a bus: its module's health and whether it's wired. */
+  status: (SourceStatus & Record<string, unknown>) | { health: { ok: boolean; detail: string } | null; wired: boolean } | null;
+};
+/** One level of the Logs and buses tab: what it sets, and what applies there (with where each value comes from). */
+export type StreamLevel = {
+  level: Level; id: number; name: string; on_bench: boolean;
+  set: Record<string, StreamSet>; log_baud_set: number | null;
+  log_baud: number; log_baud_from: Level;
+  streams: Record<string, StreamUse>;
+  /** Where each use comes from ("default": the tracker's own). */
+  from: Record<string, Level | 'default'>;
+  /** Where each speed comes from ("log": the log speed; "default": none, the module's own). */
+  baud_from: Record<string, Level | 'log' | 'default'>;
+};
+export type StreamsView = { project: { id: number; name: string }; revision: { id: number; name: string; status: Revision['status'] };
+  levels: StreamLevel[]; sources: StreamSource[] };
+export type StreamsIn = { level: Level; id?: number; streams: Record<string, StreamSet>; log_baud: number | null };
 export type PowerOption = { name: string; min_mv: number | null; max_mv: number | null; charger: boolean };
 /** A controller library entry as a project's controller shows it. */
 export type CtlType = { id: number; kind: 'mcu' | 'module' | 'board'; name: string; vendor: string; mcu: string | null; family: string | null;
@@ -664,6 +692,9 @@ export const api = {
   project: (id: number) => req<Project>('GET', `/api/projects/${id}`),
   createProject: (p: ProjectForm & { revision: string }) => req<Project>('POST', '/api/projects', p),
   updateProject: (id: number, p: ProjectForm) => req<Project>('PUT', `/api/projects/${id}`, p),
+  projectStreams: (id: number, rev?: number | null) => req<StreamsView>('GET', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`),
+  setProjectStreams: (id: number, body: StreamsIn, rev?: number | null) =>
+    req<StreamsView>('PUT', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`, body),
   deleteProject: (id: number) => req<{ deleted: number }>('DELETE', `/api/projects/${id}`),
   newRevision: (pid: number, name: string, copy_from: number | null) => req<Project>('POST', `/api/projects/${pid}/revisions`, { name, copy_from }),
   updateRevision: (rid: number, r: RevisionForm) => req<Project>('PUT', `/api/revisions/${rid}`, r),

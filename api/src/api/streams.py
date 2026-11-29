@@ -20,20 +20,21 @@ class StreamsError(ValueError):
     pass
 
 
-def check_streams(streams: dict) -> dict:
-    """The setting as saved: {id: {use, baud?}}, each use known, a speed in range, at most one main log."""
+def check_streams(streams: dict, partial: bool = False) -> dict:
+    """The setting as saved: {id: {use, baud?}}, each use known, a speed in range, at most one main log. partial: a
+    revision's or controller's overrides, where an entry may change only the speed ({baud}) and keep the use above."""
     out = {}
     for sid, v in streams.items():
-        use = (v or {}).get("use") if isinstance(v, dict) else None
-        if use not in USES:
+        use = v.get("use") if isinstance(v, dict) else None
+        if not (partial and isinstance(v, dict) and use is None and v.get("baud") is not None) and use not in USES:
             raise StreamsError(f"{sid}: use must be one of {', '.join(USES)}")
-        out[sid] = {"use": use}
+        out[sid] = {"use": use} if use is not None else {}
         baud = v.get("baud")
         if baud is not None:
             if isinstance(baud, bool) or not isinstance(baud, int) or not BAUD_RANGE[0] <= baud <= BAUD_RANGE[1]:
                 raise StreamsError(f"{sid}: baud must be a whole number from {BAUD_RANGE[0]} to {BAUD_RANGE[1]}")
             out[sid]["baud"] = baud
-    mains = [sid for sid, v in out.items() if v["use"] == "main"]
+    mains = [sid for sid, v in out.items() if v.get("use") == "main"]
     if len(mains) > 1:
         raise StreamsError(f"only one main log ({', '.join(mains)})")
     return out
@@ -48,12 +49,13 @@ def resolve_streams(saved: dict | None, log_baud: int | None) -> dict:
     another device: its speed is set with its use (else the module's default)."""
     saved = saved or {}
     out = {sid: dict(v) for sid, v in DEFAULT.items()}
-    if any(v["use"] == "main" for v in saved.values()):
+    if any(v.get("use") == "main" for v in saved.values()):
         for sid, v in out.items():
-            if v["use"] == "main" and sid not in saved:
+            if v["use"] == "main" and (saved.get(sid) or {}).get("use") is None:
                 v["use"] = "extra"
     for sid, v in saved.items():
-        out[sid] = {"use": v["use"], **({"baud": int(v["baud"])} if v.get("baud") else {})}
+        use = v.get("use") or (out.get(sid) or {}).get("use") or "off"  # a speed alone keeps the default use
+        out[sid] = {"use": use, **({"baud": int(v["baud"])} if v.get("baud") else {})}
     board = int(log_baud) if log_baud else None
     if board:
         out.setdefault("uart", {"use": "off"})

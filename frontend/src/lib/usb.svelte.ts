@@ -13,15 +13,16 @@ export const risky = (label: string) => /clear|reset|erase|factory|format|wipe/i
 
 export type ConsoleLine = LogLine & { sent?: boolean; note?: boolean };
 
-/** 'uart': the main log's tab (the UART adapter's by default); 'usb': the board's USB console. */
-export type LogTab = 'uart' | 'usb';
+/** The Live page's log tab: 'main' (the main log, whichever source it is), 'usb' (the board's USB console), or
+ * another source's id (an extra log, or one that's off but has lines). */
+export type LogTab = string;
 
 function loadTab(): LogTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    return t === 'usb' ? t : 'uart';
+    return !t || t === 'uart' ? 'main' : t; // 'uart': the main log's tab before there were more
   } catch {
-    return 'uart';
+    return 'main';
   }
 }
 

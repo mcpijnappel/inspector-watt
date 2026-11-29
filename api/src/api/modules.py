@@ -96,8 +96,17 @@ def check_provides(items) -> list[dict]:
 class Modules:
     """What the rest of the api asks about modules."""
 
-    def __init__(self, provides):
+    def __init__(self, provides, about=None):
         self.provides = provides  # async (kind=None) -> [{kind, id, label, module}]
+        self.about = about  # async (name) -> {title, installed, health, settings, values}
+
+
+def wiring_of(about: dict, sid: str) -> list[str]:
+    """The pins a module's signal is wired to: its wiring settings named after it (i2c_sda, i2c_scl for "i2c";
+    uart0_rx for "uart0"), those not off."""
+    vals = about.get("values") or {}
+    return [str(vals.get(x["key"])) for x in about.get("settings") or []
+            if x.get("group") == "wiring" and x["key"].startswith(f"{sid}_") and vals.get(x["key"]) not in (None, "off")]
 
 
 def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, streams=None) -> Modules:
@@ -261,4 +270,10 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
             raise HTTPException(502, f"module {name} unreachable: {e}") from e
         return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
-    return Modules(provides)
+    async def about(name: str) -> dict:
+        d, _ = await describe(name)
+        return {"title": (d or {}).get("title") or TITLES.get(name, name), "installed": d is not None,
+                "health": (d or {}).get("health"), "settings": (d or {}).get("settings", []),
+                "values": await values(name, d)}
+
+    return Modules(provides, about)

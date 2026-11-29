@@ -60,6 +60,16 @@ class ProjectIn(BaseModel):
     streams: dict[str, dict] = Field(default_factory=dict, max_length=20)
 
 
+class StreamsIn(BaseModel):
+    """One level's stream uses and log speed (the Logs and buses tab): the project's, one of its revisions', or one
+    of its controllers' (id: the revision's or controller's). A revision or controller sets only what differs: a
+    source it doesn't name and a null log_baud follow the level above; an entry may set only a speed."""
+    level: Literal["project", "revision", "controller"]
+    id: int | None = None
+    streams: dict[str, dict] = Field(default_factory=dict, max_length=20)
+    log_baud: int | None = Field(None, ge=300, le=12_000_000)
+
+
 class NewProjectIn(ProjectIn):
     revision: str = Field("Rev A", min_length=1, max_length=30, pattern=NAME)  # its first hardware revision
 
@@ -131,25 +141,28 @@ def check_overrides(o: Overrides | dict | None) -> dict:
         return {}
     d = (o if isinstance(o, Overrides) else Overrides(**o)).model_dump(exclude_none=True)
     if "streams" in d:
-        d["streams"] = check_streams(d["streams"])
+        d["streams"] = check_streams(d["streams"], partial=True)
         if not d["streams"]:
             del d["streams"]
     return d
 
 
-def check_streams(s: dict) -> dict:
+def check_streams(s: dict, partial: bool = False) -> dict:
+    """partial: a revision's or controller's overrides, where an entry may set only a speed."""
     for sid in s:
         if not re.match(stream_uses.SOURCE_ID, sid):
             raise ProjectError(f"not a source id: {sid!r}")
     try:
-        return stream_uses.check_streams(s)
+        return stream_uses.check_streams(s, partial)
     except stream_uses.StreamsError as e:
         raise ProjectError(str(e)) from e
 
 
 def resolve(project: dict, revision: dict | None = None, controller: dict | None = None) -> tuple[dict, dict]:
     """The settings that apply to a controller, and where each comes from ("project", "revision", "controller").
-    Stream uses merge per source; a level that names a main log makes the main logs above it extra logs."""
+    Stream uses merge per source and per field (a level may change a source's use, its speed, or both): `from.streams`
+    says where each use comes from, `from.stream_baud` where each speed set with a use does. A level that names a
+    main log makes the main logs above it extra logs."""
     levels = [("revision", (revision or {}).get("overrides") or {}), ("controller", (controller or {}).get("overrides") or {})]
     out: dict = {}
     src: dict = {}
@@ -160,15 +173,43 @@ def resolve(project: dict, revision: dict | None = None, controller: dict | None
                 out[k], src[k] = o[k], lvl
     streams: dict = {}
     ssrc: dict = {}
+    bsrc: dict = {}
     for lvl, d in [("project", project.get("streams") or {}), *[(lvl, o.get("streams") or {}) for lvl, o in levels]]:
         if any(v.get("use") == "main" for v in d.values()):
             for sid, v in streams.items():
-                if v.get("use") == "main" and sid not in d:
+                if v.get("use") == "main" and (d.get(sid) or {}).get("use") is None:
                     streams[sid] = {**v, "use": "extra"}
         for sid, v in d.items():
-            streams[sid], ssrc[sid] = dict(v), lvl
-    out["streams"], src["streams"] = streams, ssrc
+            cur = streams.setdefault(sid, {})
+            if v.get("use") is not None:
+                cur["use"], ssrc[sid] = v["use"], lvl
+            if v.get("baud") is not None:
+                cur["baud"], bsrc[sid] = v["baud"], lvl
+    out["streams"], src["streams"], src["stream_baud"] = streams, ssrc, bsrc
     return out, src
+
+
+def streams_view(project: dict, revision: dict, controllers: list[dict]) -> list[dict]:
+    """The Logs and buses tab, per level (the project, the revision, each of its controllers): what's set there
+    (`set`, `log_baud_set`), and what applies there once resolve_streams() adds the defaults and the log speed
+    (`streams` {id: {use, baud?}}), with where each use, speed and the log speed come from (a level; "default": the
+    tracker's own, no level sets it; "log": the speed is the log speed)."""
+    out = []
+    rows = [("project", project, (project,)), ("revision", revision, (project, revision)),
+            *[("controller", c, (project, revision, c)) for c in controllers]]
+    for level, obj, args in rows:
+        s, src = resolve(*args)
+        applied = stream_uses.resolve_streams(s["streams"], s["log_baud"])
+        own = project if level == "project" else (obj.get("overrides") or {})
+        out.append({
+            "level": level, "id": obj["id"], "name": obj["name"],
+            "set": own.get("streams") or {}, "log_baud_set": own.get("log_baud"),
+            "log_baud": s["log_baud"], "log_baud_from": src["log_baud"], "streams": applied,
+            "from": {sid: src["streams"].get(sid, "default") for sid in applied},
+            "baud_from": {sid: src["stream_baud"].get(sid) or ("log" if "baud" in v else "default")
+                          for sid, v in applied.items()},
+        })
+    return out
 
 
 # power ----------------------------------------------------------------------------------------------------------------
@@ -404,13 +445,14 @@ STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 class Deps:
     """What the routes need from main.py."""
 
-    def __init__(self, q_one, q_all, Jsonb, mcp_settings, bench_id, bench_changed, recording, overview):
+    def __init__(self, q_one, q_all, Jsonb, mcp_settings, bench_id, bench_changed, recording, overview, sources=None):
         self.q_one, self.q_all, self.Jsonb = q_one, q_all, Jsonb
         self.mcp_settings = mcp_settings  # async () -> dict
         self.bench_id = bench_id  # async () -> controller id on the bench, or None
         self.bench_changed = bench_changed  # async (controller id | None) -> None: push the bench again
         self.recording = recording  # async () -> bool
         self.overview = overview  # async (revision view, capacity_mah) -> {controllers: [...], sensors: {...} | None}
+        self.sources = sources  # async () -> the serial sources and buses this bench has (main.py: stream_sources)
 
 
 async def library_rows(q_all) -> tuple[dict[int, dict], dict[str, dict]]:
@@ -802,6 +844,96 @@ def setup(app, d: Deps) -> None:
         if r is None:
             raise HTTPException(404, "no such controller in this project")
         return await full(pid)
+
+    # logs and buses: the stream uses and log speed per level
+    def applied(p: dict, r: dict, c: dict) -> dict:
+        s, _ = resolve(p, r, c)
+        return stream_uses.resolve_streams(s["streams"], s["log_baud"])
+
+    async def streams_of(pid: int, revision_id: int | None) -> dict:
+        p = await get_project(pid)
+        revs = await q_all(f"SELECT {R_COLS} FROM revisions WHERE project_id = %s", (pid,))
+        revs.sort(key=lambda r: (STATUS_ORDER[r["status"]], -r["id"]))
+        rev = next((r for r in revs if r["id"] == revision_id), None) if revision_id is not None else (revs[0] if revs else None)
+        if rev is None:
+            raise HTTPException(404, "no such revision in this project")
+        ctls = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = %s ORDER BY id", (rev["id"],))
+        bench = await d.bench_id()
+        levels = streams_view(p, rev, ctls)
+        for lv in levels:
+            lv["on_bench"] = lv["level"] == "controller" and lv["id"] == bench
+        sources = list(await d.sources()) if d.sources else []
+        known = {x["id"] for x in sources}
+        for sid in sorted({sid for lv in levels for sid in lv["streams"]} - known):  # named, but not on this bench now
+            sources.append({"id": sid, "kind": "serial", "label": sid, "module": sid.split(":")[0] if ":" in sid else None,
+                            "comes_from": "", "present": False, "speed": True, "status": None})
+        return {"project": {"id": p["id"], "name": p["name"]},
+                "revision": {"id": rev["id"], "name": rev["name"], "status": rev["status"]},
+                "levels": levels, "sources": sources}
+
+    @app.get("/api/projects/{pid:int}/streams")
+    async def get_project_streams(pid: int, revision_id: int | None = None):
+        """The Logs and buses tab for a revision (default: the current one): every source this bench has (and any
+        a level names), and per level (the project, the revision, each of its controllers) what's set and what
+        applies."""
+        return await streams_of(pid, revision_id)
+
+    @app.put("/api/projects/{pid:int}/streams")
+    async def put_project_streams(pid: int, body: StreamsIn, request: Request, revision_id: int | None = None):
+        """One level's stream uses and log speed; the board on the bench gets them at once (not while recording,
+        when what it gets would change). Answers like GET (revision_id: the revision shown)."""
+        people_only(request)
+        p = await get_project(pid)
+        r = c = None
+        if body.level == "project":
+            if body.log_baud is None:
+                raise HTTPException(422, "the project needs a log speed")
+        elif body.level == "revision":
+            r = await q_one(f"SELECT {R_COLS} FROM revisions WHERE id = %s AND project_id = %s", (body.id, pid))
+            if r is None:
+                raise HTTPException(404, "no such revision in this project")
+        else:
+            c = await q_one(f"SELECT {C_COLS} FROM controllers WHERE id = %s", (body.id,))
+            r = await q_one(f"SELECT {R_COLS} FROM revisions WHERE id = %s AND project_id = %s", (c["revision_id"], pid)) if c else None
+            if r is None:
+                raise HTTPException(404, "no such controller in this project")
+        try:
+            streams = check_streams(body.streams, partial=body.level != "project")
+        except ProjectError as e:
+            raise bad(e) from e
+
+        def changed(obj: dict) -> dict:
+            o = {k: v for k, v in (obj.get("overrides") or {}).items() if k not in ("streams", "log_baud")}
+            return {**obj, "overrides": {**o, **({"streams": streams} if streams else {}),
+                                         **({"log_baud": body.log_baud} if body.log_baud is not None else {})}}
+
+        new_p = {**p, "streams": streams, "log_baud": body.log_baud} if body.level == "project" else p
+        new_r = changed(r) if body.level == "revision" else r
+        new_c = changed(c) if body.level == "controller" else c
+        # the board on the bench, if it's this project's: what it gets now, and with this change
+        bid = await d.bench_id()
+        bc = await q_one(f"SELECT {C_COLS} FROM controllers WHERE id = %s", (bid,)) if bid is not None else None
+        br = await q_one(f"SELECT {R_COLS} FROM revisions WHERE id = %s AND project_id = %s", (bc["revision_id"], pid)) if bc else None
+        moves = False
+        if br:
+            after_r = new_r if r and br["id"] == r["id"] else br
+            after_c = new_c if c and bc["id"] == c["id"] else bc
+            moves = applied(p, br, bc) != applied(new_p, after_r, after_c)
+            if moves and await d.recording():
+                raise HTTPException(409, "a session is recording on this project's board: stop it before changing "
+                                         "what its logs are for")
+        if body.level == "project":
+            await q_one("UPDATE projects SET streams = %s, log_baud = %s, updated_at = now() WHERE id = %s RETURNING id",
+                        (Jsonb(streams), body.log_baud, pid))
+        elif body.level == "revision":
+            await q_one("UPDATE revisions SET overrides = %s, updated_at = now() WHERE id = %s RETURNING id",
+                        (Jsonb(new_r["overrides"]), r["id"]))
+        else:
+            await q_one("UPDATE controllers SET overrides = %s, updated_at = now() WHERE id = %s RETURNING id",
+                        (Jsonb(new_c["overrides"]), c["id"]))
+        if moves:
+            await d.bench_changed(bid)
+        return await streams_of(pid, revision_id if revision_id is not None else (r["id"] if r else None))
 
     @app.get("/api/projects/{pid:int}/overview")
     async def overview(pid: int, revision_id: int | None = None, capacity_mah: float = 1000):

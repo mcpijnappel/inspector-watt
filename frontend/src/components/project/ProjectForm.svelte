@@ -1,8 +1,9 @@
 <script lang="ts">
   // A project's own settings: name, notes, and what every revision and controller starts from (phase profile, wake
-  // threshold, log speed). New projects also name their first hardware revision.
+  // threshold; the log speed and stream uses: the Logs and buses tab). New projects also name their first hardware
+  // revision.
   import { api, type Profile, type Project, type ProjectForm } from '../../lib/api';
-  import { BAUDS, parseNum } from '../../lib/projects';
+  import { parseNum } from '../../lib/projects';
 
   let { project, onsaved, oncancel }: { project?: Project; onsaved: (p: Project) => void; oncancel: () => void } = $props();
 
@@ -49,15 +50,9 @@
       <span class="hint">New sessions get these</span>
     </label>
     <label class="field">Wake threshold<span class="input-unit"><input type="text" inputmode="decimal" bind:value={wakeMa} /><span class="muted">mA</span></span><span class="hint">Above this the board counts as awake</span></label>
-    <label class="field">Log speed
-      <select class="input" bind:value={form.log_baud}>
-        {#each BAUDS.includes(form.log_baud) ? BAUDS : [...BAUDS, form.log_baud].sort((a, b) => a - b) as b (b)}<option value={b}>{b} baud</option>{/each}
-      </select>
-      <span class="hint">The board's log UART</span>
-    </label>
     <label class="field wide">Notes<textarea class="input" rows="2" bind:value={form.notes} placeholder="What the node does, how often it wakes…"></textarea></label>
   </div>
-  <p class="hint">Revisions and controllers can override the phase rules, wake threshold and log speed.</p>
+  <p class="hint">Revisions and controllers can override the phase rules and wake threshold. The logs, buses and log speed: the Logs and buses tab.</p>
   {#if error}<div class="error">{error}</div>{/if}
   <div class="actions">
     <button class="btn ghost" type="button" onclick={oncancel}>Cancel</button>

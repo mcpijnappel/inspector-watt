@@ -90,7 +90,7 @@
         <dl class="kv">
           <dt>Power</dt><dd>{[c.power_input, volts(c.voltage_mv)].filter(Boolean).join(' · ')}{#if c.limit_mv}{' '}<span class="faint">(max {volts(c.limit_mv)})</span>{/if}</dd>
           <dt>Wake threshold</dt><dd>{ma(c.settings.wake_threshold_ua)} {@render from(c.from.wake_threshold_ua)}</dd>
-          <dt>Log speed</dt><dd>{c.settings.log_baud} {@render from(c.from.log_baud)}</dd>
+          <dt>Log speed</dt><dd><a href={projectHref(project.id, 'logs', rev.id)} title="Set in Logs and buses">{c.settings.log_baud}</a> {@render from(c.from.log_baud)}</dd>
           <dt>Phase rules</dt><dd>{profileName(c.settings.profile_id)} {@render from(c.from.profile_id)}</dd>
           <dt>Flash</dt><dd>{flashText(c.type.flash_family, c.type.default_power)}</dd>
           {#if c.type.flash_family && !retired}<dt>Upload token</dt><dd><TokenRow controllerId={c.id} name={c.name} compact /></dd>{/if}
