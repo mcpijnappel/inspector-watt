@@ -81,8 +81,8 @@
   .form { display: flex; flex-direction: column; gap: 12px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
   .wide { grid-column: 1 / -1; }
-  .power { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 12px; margin: 0; }
-  .power legend { font-size: 13px; padding: 0 4px; }
+  .power { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 12px 12px; margin: 0; }
+  .power legend { font-size: var(--fs-body); padding: 0 4px; }
   .power .row { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   textarea.input { resize: vertical; font: inherit; padding: 8px 10px; }
   select.input { min-height: 38px; }

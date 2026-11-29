@@ -4,6 +4,7 @@
   import type { PhasesResult } from '../lib/api';
   import { usable, type TypeView } from '../lib/cycletypes';
   import { fmtCharge, fmtSpan } from '../lib/format';
+  import { otherColor } from '../lib/palette';
 
   type Props = { result: PhasesResult; view: TypeView; rule: number; sid: number; current: number | null; ongo: (k: number) => void };
   let { result, view, rule, sid, current, ongo }: Props = $props();
@@ -11,7 +12,7 @@
   type Pt = { i: number; first: number; dur: number; charge: number; out: boolean };
 
   const name = $derived(result.profile?.rules[rule]?.name ?? '');
-  const color = $derived(result.profile?.rules[rule]?.color ?? '#8b949e');
+  const color = $derived(result.profile?.rules[rule]?.color ?? otherColor());
   // Usable cycles of the type that have the phase (summed when a period has it more than once).
   const xs = $derived(usable(view));
   const raw = $derived(
@@ -107,9 +108,9 @@
 <style>
   .spread { display: flex; flex-direction: column; gap: 10px; padding: 6px 0 4px; }
   .metric { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
-  .lbl { font-size: 12px; color: var(--muted); font-family: var(--font); }
+  .lbl { font-size: var(--fs-small); color: var(--muted); font-family: var(--font); }
   .track { position: relative; height: 18px; margin: 0 6px; }
-  .band { position: absolute; top: 4px; height: 10px; background: var(--panel2); border-radius: 3px; }
+  .band { position: absolute; top: 4px; height: 10px; background: var(--raised); border-radius: var(--r-tag); }
   .med { position: absolute; top: 0; width: 2px; height: 18px; margin-left: -1px; background: var(--text); }
   .dot {
     position: absolute; top: 4px; width: 10px; height: 10px; margin-left: -5px; padding: 0; border-radius: 50%;
@@ -118,10 +119,10 @@
   .dot:hover { opacity: 1; transform: scale(1.3); }
   .dot.out { opacity: 1; background: transparent; border: 2px solid var(--warn); }
   .dot.cur { opacity: 1; outline: 2px solid var(--text); outline-offset: 1px; }
-  .axis { grid-column: 2; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
-  .foot { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; font-family: var(--font); }
+  .axis { grid-column: 2; display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-caption); }
+  .foot { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: var(--fs-small); font-family: var(--font); }
   .outs { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
   .out-item { display: inline-flex; gap: 6px; align-items: baseline; }
   .link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
-  p { margin: 0; font-size: 13px; }
+  p { margin: 0; font-size: var(--fs-body); }
 </style>

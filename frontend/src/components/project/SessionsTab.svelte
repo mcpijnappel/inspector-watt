@@ -67,6 +67,6 @@
 
 <style>
   .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .sm { min-height: 34px; padding: 0 8px; font-size: 13px; width: auto; }
-  .rec { color: var(--rec); font-size: 12px; font-weight: 600; }
+  .sm { min-height: 34px; padding: 0 8px; font-size: var(--fs-body); width: auto; }
+  .rec { color: var(--rec); font-size: var(--fs-small); font-weight: 600; }
 </style>

@@ -150,11 +150,11 @@
   .card { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
   .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .name { width: min(320px, 100%); min-height: 34px; font-weight: 600; }
-  h3 { margin: 0; font-size: 15px; font-weight: 600; }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--sel); color: var(--accent); font-weight: 600; }
-  .phases { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+  h3 { margin: 0; font-size: var(--fs-heading); font-weight: 600; }
+  .badge { font-size: var(--fs-caption); padding: 2px 8px; border-radius: var(--r-pill); background: var(--sel); color: var(--accent); font-weight: 600; }
+  .phases { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--fs-small); }
   .ph { display: inline-flex; align-items: center; gap: 6px; }
-  .ph i { width: 10px; height: 10px; border-radius: 2px; }
+  .ph i { width: 10px; height: 10px; border-radius: var(--r-tag); }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .list { display: flex; flex-direction: column; }
   .row { display: flex; align-items: center; gap: 8px; padding: 10px 16px; }

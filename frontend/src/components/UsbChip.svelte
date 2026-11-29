@@ -82,16 +82,16 @@
 <style>
   .anchor { position: relative; }
   .chip.warn { border-color: var(--warn); color: var(--warn); }
-  .chip.flash { border-color: var(--flash); color: var(--flash); }
-  .mini { width: 38px; height: 4px; border-radius: 2px; background: var(--panel2); overflow: hidden; }
-  .mini i { display: block; height: 100%; background: var(--flash); }
-  .menu { right: 0; top: calc(100% + 6px); width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+  .chip.flash { border-color: var(--firmware); color: var(--firmware); }
+  .mini { width: 38px; height: 4px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; }
+  .mini i { display: block; height: 100%; background: var(--firmware); }
+  .menu { right: 0; top: calc(100% + 6px); width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: var(--fs-body); }
   .hd { display: flex; align-items: center; gap: 8px; font-weight: 600; }
   .sub { margin: 0; color: var(--muted); line-height: 1.5; }
   .acts { display: flex; gap: 6px; flex-wrap: wrap; }
   .last { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 4px; }
-  .lbl { font-size: 12px; color: var(--faint); }
-  .small { font-size: 12px; }
+  .lbl { font-size: var(--fs-small); color: var(--faint); }
+  .small { font-size: var(--fs-small); }
   .ok { color: var(--ok); }
   .bad { color: var(--rec); }
   .error { margin: 0; }

@@ -231,7 +231,7 @@
   .lanrow { border-top: 1px solid var(--line); padding-bottom: 0; }
   .single { padding: 0; }
   .tokens { display: flex; flex-direction: column; gap: 8px; }
-  .tok { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .tok { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-panel); }
   .tokhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
   .tokname { display: flex; flex-direction: column; gap: 1px; margin-right: 6px; }
   .addtok { display: flex; gap: 8px; max-width: 420px; }
@@ -245,6 +245,6 @@
   .tools { gap: 0; }
   .tool { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; padding: 8px 0; align-items: baseline; }
   .tool + .tool { border-top: 1px solid var(--line); }
-  .tool code { font-family: var(--mono); font-size: 12px; }
+  .tool code { font-family: var(--mono); font-size: var(--fs-small); }
   @media (max-width: 560px) { .tool { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
 </style>

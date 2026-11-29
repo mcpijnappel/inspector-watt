@@ -119,21 +119,21 @@
 
 <style>
   .services { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; background: var(--panel2); color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: var(--r-pill); font-size: var(--fs-small); background: var(--raised); color: var(--muted); }
   .pill.ok { background: var(--ok-bg); color: var(--ok); }
   .pill.bad { background: var(--rec-bg); color: var(--rec); }
   .pill.warn { background: var(--warn-bg); color: var(--warn); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; align-items: start; }
   .card { padding: 12px 16px; }
-  h3 { margin: 0 0 6px; font-size: 14px; }
+  h3 { margin: 0 0 6px; font-size: var(--fs-heading); }
   /* one divider per row: no column gap, so the label's and the value's lines join */
   dl { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0; }
-  dt, dd { margin: 0; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
+  dt, dd { margin: 0; padding: 6px 0; border-top: 1px solid var(--line); font-size: var(--fs-small); }
   dt:first-of-type, dt:first-of-type + dd { border-top: 0; }
   dt { color: var(--muted); padding-right: 12px; }
   dd { text-align: right; overflow-wrap: anywhere; }
   dd.ok { color: var(--ok); }
   dd.bad { color: var(--rec); }
   dd.warn { color: var(--warn); }
-  pre { margin: 0; font-size: 11px; max-height: 300px; overflow: auto; }
+  pre { margin: 0; font-size: var(--fs-caption); max-height: 300px; overflow: auto; }
 </style>

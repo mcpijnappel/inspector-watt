@@ -1,98 +1,122 @@
-/* Theme tokens. theme.svelte.ts sets data-theme="dark" | "light" on <html>. */
+/* Theme tokens. theme.svelte.ts sets data-theme="dark" | "light" on <html>. What each one means: docs/design.md.
+   Charts read some of these from JavaScript and give them to a canvas, so keep every token a plain colour (no color-mix). */
 :root,
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #0d1117;
-  --panel: #161b22;
-  --panel2: #21262d;
-  --line: #30363d;
-  --text: #e6edf3;
-  --muted: #a1aab5;
-  --faint: #8b949e;
-  --accent: #58a6ff;
-  --on-accent: #0d1117;
-  --trace: #f0a33a;
-  --trace-fill: rgba(240, 163, 58, 0.14);
-  --rec: #ff7b72;
-  --rec-strong: #da3633;
-  --rec-bg: rgba(255, 123, 114, 0.12);
-  --warn: #e3b341;
-  --ok: #3fb950;
-  --grid: #262c34;
-  --sel: rgba(88, 166, 255, 0.16);
+  /* ground (60 %) and ink (30 %) */
+  --bg: #0e0e10;
+  --panel: #161618;
+  --raised: #202023;
+  --line: #2f2f34;
+  --text: #f2f2f0;
+  --muted: #a4a4a9;
+  --faint: #8e8e94;
+  /* signal (10 %): measured current, and what you can click or have selected */
+  --current: #ffb020;
+  --accent: #4c8dff;
+  --on-accent: #0b0d12;
+  /* status */
+  --rec: #ff5f57;
+  --rec-strong: #d8352e;
+  --ok: #4cc38a;
+  --warn: #e8c547;
+  --firmware: #b08cff;
+  /* categories: phases, cycle types, bus lanes, rules, chip lanes (never orange, red or blue) */
+  --cat-1: #4fc3d0;
+  --cat-2: #8fd17a;
+  --cat-3: #e48ac6;
+  --cat-4: #d9c04a;
+  --cat-5: #9fb4c8;
+  --cat-6: #a4a4a9;
+  /* mixed from the colours above */
+  --current-band: rgba(255, 176, 32, 0.18);
+  --sel: rgba(76, 141, 255, 0.16);
+  --grid: rgba(47, 47, 52, 0.7);
+  --rec-bg: rgba(255, 95, 87, 0.12);
+  --ok-bg: rgba(76, 195, 138, 0.12);
+  --warn-bg: rgba(232, 197, 71, 0.12);
+  --firmware-bg: rgba(176, 140, 255, 0.12);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  /* Compare: cycle A / B, and B-A deltas (more / less) */
-  --cmp-a: #f0a33a;
-  --cmp-b: #58a6ff;
-  --more: #f0a33a;
-  --less: #79c0ff;
-  --hl: rgba(219, 97, 162, 0.12);
-  /* firmware flashing (USB), and soft backgrounds for warnings / done */
-  --flash: #bc8cff;
-  --flash-bg: rgba(188, 140, 255, 0.14);
-  --warn-bg: rgba(227, 179, 65, 0.12);
-  --ok-bg: rgba(63, 185, 80, 0.12);
+  --backdrop: rgba(0, 0, 0, 0.45);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg: #f6f8fa;
+  --bg: #f7f7f8;
   --panel: #ffffff;
-  --panel2: #eef1f4;
-  --line: #d0d7de;
-  --text: #1f2328;
-  --muted: #57606a;
-  --faint: #6e7781;
-  --accent: #0969da;
+  --raised: #efeff1;
+  --line: #dadade;
+  --text: #141416;
+  --muted: #54545b;
+  --faint: #6b6b72;
+  --current: #b34d00;
+  --accent: #1a56f0;
   --on-accent: #ffffff;
-  --trace: #bc4c00;
-  --trace-fill: rgba(188, 76, 0, 0.1);
-  --rec: #cf222e;
-  --rec-strong: #cf222e;
-  --rec-bg: rgba(207, 34, 46, 0.08);
-  --warn: #9a6700;
-  --ok: #1a7f37;
-  --grid: #e6e9ed;
-  --sel: rgba(9, 105, 218, 0.1);
-  --shadow: 0 12px 32px rgba(31, 35, 40, 0.15);
-  --cmp-a: #bc4c00;
-  --cmp-b: #0969da;
-  --more: #9a3a00;
-  --less: #0550ae;
-  --hl: rgba(191, 57, 137, 0.08);
-  --flash: #8250df;
-  --flash-bg: rgba(130, 80, 223, 0.1);
-  --warn-bg: rgba(154, 103, 0, 0.1);
-  --ok-bg: rgba(26, 127, 55, 0.1);
+  --rec: #c0282a;
+  --rec-strong: #c0282a;
+  --ok: #1a7a4a;
+  --warn: #856500;
+  --firmware: #7a4ad1;
+  --cat-1: #067784;
+  --cat-2: #3f7d1a;
+  --cat-3: #b0398a;
+  --cat-4: #7a6a00;
+  --cat-5: #56708a;
+  --cat-6: #6b6b72;
+  --current-band: rgba(179, 77, 0, 0.14);
+  --sel: rgba(26, 86, 240, 0.1);
+  --grid: rgba(218, 218, 222, 0.7);
+  --rec-bg: rgba(192, 40, 42, 0.09);
+  --ok-bg: rgba(26, 122, 74, 0.09);
+  --warn-bg: rgba(133, 101, 0, 0.09);
+  --firmware-bg: rgba(122, 74, 209, 0.09);
+  --shadow: 0 12px 32px rgba(20, 20, 22, 0.15);
+  --backdrop: rgba(20, 20, 22, 0.35);
 }
 
 :root {
-  --font: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display: 'Space Grotesk Variable', 'Space Grotesk', var(--font);
+  --mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* type scale: the only six sizes */
+  --fs-caption: 11px;
+  --fs-small: 12px;
+  --fs-body: 13px;
+  --fs-heading: 15px;
+  --fs-title: 18px;
+  --fs-number: 22px;
+  /* corners */
+  --r-tag: 4px;
+  --r-control: 8px;
+  --r-panel: 10px;
+  --r-popover: 12px;
+  --r-pill: 999px;
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: var(--fs-body); }
+/* page and dialog titles: the display face, title size */
+h1 { font-family: var(--display); font-weight: 600; line-height: 1.2; letter-spacing: -0.005em; }
 a { color: var(--accent); }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.mono { font-family: var(--mono); }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .faint { color: var(--faint); }
 /* a firmware version (what the tracker flashed on a board) */
-.fw { font-family: var(--mono); font-size: 12px; background: var(--flash-bg); color: var(--flash); border-radius: 4px; padding: 1px 6px; overflow-wrap: anywhere; white-space: nowrap; }
+.fw { font-family: var(--mono); font-size: var(--fs-small); background: var(--firmware-bg); color: var(--firmware); border-radius: var(--r-tag); padding: 1px 6px; overflow-wrap: anywhere; white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-popover); }
 .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
-.panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.panel-head h2 { margin: 0; font-size: var(--fs-heading); font-weight: 600; }
 .spacer { flex: 1 1 0; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  min-height: 36px; padding: 0 14px; border-radius: 8px;
-  border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+  min-height: 36px; padding: 0 14px; border-radius: var(--r-control);
+  border: 1px solid var(--line); background: var(--raised); color: var(--text);
   font-weight: 600; cursor: pointer; text-decoration: none; white-space: nowrap;
 }
 .btn:hover { border-color: var(--faint); }
@@ -101,16 +125,16 @@ button, input, select { font: inherit; color: inherit; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.record { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
 .btn.icon { min-width: 36px; padding: 0; }
-.btn.small { min-height: 30px; padding: 0 10px; font-size: 12px; }
+.btn.small { min-height: 30px; padding: 0 10px; font-size: var(--fs-small); }
 
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.seg button { padding: 6px 10px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
-.seg button[aria-pressed='true'] { background: var(--panel2); color: var(--text); font-weight: 600; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r-control); overflow: hidden; }
+.seg button { min-height: 32px; padding: 0 10px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: var(--fs-body); }
+.seg button[aria-pressed='true'] { background: var(--raised); color: var(--text); font-weight: 600; }
 
 .chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; min-height: 30px;
-  border: 1px solid var(--line); border-radius: 999px; background: transparent;
-  font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap;
+  border: 1px solid var(--line); border-radius: var(--r-pill); background: transparent;
+  font-family: var(--mono); font-size: var(--fs-small); color: var(--muted); white-space: nowrap;
 }
 button.chip { cursor: pointer; color: var(--text); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
@@ -118,29 +142,35 @@ button.chip { cursor: pointer; color: var(--text); }
 .dot.bad { background: var(--rec); }
 .dot.rec { background: var(--rec); width: 9px; height: 9px; }
 .dot.warn { background: var(--warn); }
-.dot.flash { background: var(--flash); }
+.dot.flash { background: var(--firmware); }
 .dot.pulse { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .dot.pulse { animation: none; } }
 
-.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-body); font-weight: 500; }
 .input {
-  min-height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line);
+  min-height: 38px; padding: 0 10px; border-radius: var(--r-control); border: 1px solid var(--line);
   background: var(--bg); color: var(--text); width: 100%;
 }
-.input-unit { display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
+.input-unit { display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 10px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); }
 .input-unit input { flex: 1 1 0; min-width: 0; border: 0; background: transparent; outline: none; font-family: var(--mono); }
-.hint { font-size: 11px; color: var(--faint); font-weight: 400; }
-.check { display: flex; align-items: center; gap: 10px; font-size: 13px; min-height: 32px; }
+.hint { font-size: var(--fs-caption); color: var(--faint); font-weight: 400; }
+.check { display: flex; align-items: center; gap: 10px; font-size: var(--fs-body); min-height: 32px; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
 
 .popover {
   position: absolute; z-index: 50; background: var(--panel); border: 1px solid var(--line);
-  border-radius: 14px; box-shadow: var(--shadow);
+  border-radius: var(--r-popover); box-shadow: var(--shadow);
 }
-.error { color: var(--rec); font-size: 13px; }
+.error { color: var(--rec); font-size: var(--fs-body); }
 
-.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
-.kpi .label { font-size: 12px; color: var(--muted); }
-.kpi .value { font-family: var(--mono); font-size: 22px; font-weight: 600; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kpi .sub { font-size: 12px; color: var(--faint); margin-top: 2px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 12px 14px; min-width: 0; }
+.kpi .label { font-size: var(--fs-small); color: var(--muted); }
+.kpi .value { font-family: var(--mono); font-size: var(--fs-number); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi .sub { font-size: var(--fs-small); color: var(--faint); margin-top: 2px; }
+
+/* Phones and other touch screens: every tap target at least 44 px (docs/design.md). */
+@media (pointer: coarse) {
+  .btn, .btn.small, .seg button, button.chip, .input, .input-unit { min-height: 44px; }
+  .btn.icon { min-width: 44px; }
+}

@@ -132,15 +132,15 @@
   .card { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
   .card.on { border-color: var(--ok); }
   .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  h3 { margin: 0; font-size: 15px; }
-  .kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 10px; font-size: 13px; margin: 0; }
+  h3 { margin: 0; font-size: var(--fs-heading); }
+  .kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 10px; font-size: var(--fs-body); margin: 0; }
   .kv dt { color: var(--faint); }
   .kv dd { margin: 0; min-width: 0; }
   .notes { white-space: pre-wrap; }
-  .lvl { font-size: 10.5px; color: var(--faint); background: var(--panel2); border-radius: 4px; padding: 0 5px; margin-left: 4px; font-weight: 600; }
+  .lvl { font-size: var(--fs-caption); color: var(--faint); background: var(--raised); border-radius: var(--r-tag); padding: 0 5px; margin-left: 4px; font-weight: 600; }
   .lvl.own { color: var(--accent); background: var(--sel); }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
-  .bench { font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: 4px; padding: 1px 5px; letter-spacing: 0.04em; }
+  .bench { font-size: var(--fs-caption); font-weight: 700; color: var(--ok); background: var(--ok-bg); border-radius: var(--r-tag); padding: 1px 5px; letter-spacing: 0.04em; }
   .faint { color: var(--faint); }
-  .sub { display: block; color: var(--faint); font-size: 12px; }
+  .sub { display: block; color: var(--faint); font-size: var(--fs-small); }
 </style>

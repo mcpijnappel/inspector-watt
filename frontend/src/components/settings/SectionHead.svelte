@@ -16,6 +16,6 @@
 <style>
   .s-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
   .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  h2 { margin: 0; font-size: 18px; font-weight: 600; }
-  p { margin: 0; font-size: 13px; color: var(--muted); max-width: 75ch; }
+  h2 { margin: 0; font-size: var(--fs-title); font-weight: 600; }
+  p { margin: 0; font-size: var(--fs-body); color: var(--muted); max-width: 75ch; }
 </style>

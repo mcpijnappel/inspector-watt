@@ -64,15 +64,15 @@
 
 <style>
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-  h3 { margin: 0; font-size: 14px; }
-  .small { font-size: 12px; }
+  h3 { margin: 0; font-size: var(--fs-heading); }
+  .small { font-size: var(--fs-small); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; padding: 12px 16px; }
-  .mod { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .mod { border: 1px solid var(--line); border-radius: var(--r-panel); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .mod.absent { border-style: dashed; }
   .mod.absent h4 { color: var(--muted); }
-  h4 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  h4 { margin: 0; font-size: var(--fs-heading); display: flex; align-items: center; gap: 8px; }
   dl { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0; }
-  dt, dd { margin: 0; padding: 5px 0; border-top: 1px solid var(--line); font-size: 12px; }
+  dt, dd { margin: 0; padding: 5px 0; border-top: 1px solid var(--line); font-size: var(--fs-small); }
   dt:first-of-type, dt:first-of-type + dd { border-top: 0; }
   dt { color: var(--muted); padding-right: 12px; }
   dd { text-align: right; overflow-wrap: anywhere; }

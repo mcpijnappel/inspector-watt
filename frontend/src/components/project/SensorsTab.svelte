@@ -147,15 +147,15 @@
   .intro { margin: 0; }
   .parts { min-width: 940px; }
   .parts td { vertical-align: middle; }
-  .sm { min-height: 30px; padding: 0 8px; font-size: 12.5px; width: auto; max-width: 100%; }
+  .sm { min-height: 30px; padding: 0 8px; font-size: var(--fs-body); width: auto; max-width: 100%; }
   .role { width: 190px; }
   .addr { width: 72px; }
   tr.clash td { background: var(--warn-bg); }
   tr.gone td { color: var(--faint); }
-  .st { white-space: nowrap; font-size: 12px; }
+  .st { white-space: nowrap; font-size: var(--fs-small); }
   .chg { color: var(--accent); }
   .add { color: var(--ok); }
-  .tag { font-size: 10.5px; padding: 0 6px; border-radius: 999px; margin-left: 6px; }
+  .tag { font-size: var(--fs-caption); padding: 0 6px; border-radius: var(--r-pill); margin-left: 6px; }
   .tag.warn { background: var(--warn-bg); color: var(--warn); }
   .faint { color: var(--faint); }
 </style>

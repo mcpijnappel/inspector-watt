@@ -134,5 +134,5 @@
   .pins { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; flex: 2; min-width: min(100%, 300px); }
   .pin { display: flex; flex-direction: column; gap: 3px; }
   .pin .input { min-height: 32px; padding: 0 6px; }
-  code { font-family: var(--mono); font-size: 12px; }
+  code { font-family: var(--mono); font-size: var(--fs-small); }
 </style>

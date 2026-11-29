@@ -5,6 +5,7 @@ import type { BusEvent } from './bus.svelte';
 import { switchesOf, toItems, type Chips, type Item } from './busfold';
 import { namer, type Namer } from './busnames';
 import { library, onBus } from './chips.svelte';
+import { catColor } from './palette';
 
 const MS_PER_IDX = 0.01; // the PPK2's 100 kS/s: stream and session indexes alike
 const PREF = 'pst.lanes';
@@ -20,8 +21,7 @@ export type ChartScale = { min: number; max: number; left: number; width: number
 /** A stretch the analyzer decoded, or couldn't (missed: why), in chart x. */
 export type LaneWindow = { a: number; b: number; missed?: string };
 
-// Chip colours: apart from each other and from the NACK red, readable on light and dark
-export const CHIP_COLORS = ['#8250df', '#0969da', '#1a7f37', '#d4760a', '#bf3989', '#0a8a9c', '#7d6200', '#5a6ad6', '#a0522d', '#6e7781'];
+// Chip colours: the category colours (lib/palette.ts), apart from the NACK red and the accent of a selected chip
 
 /** Lanes shown under the charts (on unless switched off; kept in the browser). */
 export function lanesPref(): boolean {
@@ -60,7 +60,7 @@ export function lanesOf(items: Item[], nm: Namer, xOf: (idx: number) => number, 
 
 /** Messages (as the analyzer sends them) -> lanes, named from the board's chips and the sensor library. */
 export function lanesFor(events: BusEvent[], chips: Chips, xOf: (idx: number) => number,
-  colorOf: (chip: string, i: number) => string = (_c, i) => CHIP_COLORS[i % CHIP_COLORS.length]): Lane[] {
+  colorOf: (chip: string, i: number) => string = (_c, i) => catColor(i)): Lane[] {
   if (!events.length) return [];
   const switches = switchesOf(events, chips, library.switchTypes);
   const spi = onBus(library.get(chips.spi?.type), 'spi') as { read_bit: number } | undefined;
@@ -70,7 +70,7 @@ export function lanesFor(events: BusEvent[], chips: Chips, xOf: (idx: number) =>
 /** Compare: A's and B's lanes, a chip keeping one colour on both sides. */
 export function pairLanes(events: [BusEvent[], BusEvent[]], chips: [Chips, Chips], xOf: [(idx: number) => number, (idx: number) => number]): Lane[] {
   const colors = new Map<string, string>();
-  const colorOf = (chip: string) => colors.get(chip) ?? colors.set(chip, CHIP_COLORS[colors.size % CHIP_COLORS.length]).get(chip)!;
+  const colorOf = (chip: string) => colors.get(chip) ?? colors.set(chip, catColor(colors.size)).get(chip)!;
   const a = lanesFor(events[0], chips[0], xOf[0], colorOf).map((l) => ({ ...l, side: 'a' as const }));
   const b = lanesFor(events[1], chips[1], xOf[1], colorOf).map((l) => ({ ...l, side: 'b' as const }));
   return [...a, ...b];

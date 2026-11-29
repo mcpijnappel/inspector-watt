@@ -2,6 +2,7 @@
   // Cycle types of a profile: per type the phase list with a role for each phase (begin, end, must have, excluded),
   // a plain sentence of what it does, and how many cycles it finds in this session.
   import { api, type CycleType, type Rule, type TypeResult } from '../lib/api';
+  import { CAT_COUNT } from '../lib/palette';
 
   /** reasons: the wake reasons in this session's log (for "Woken by"). */
   type Props = { sessionId: number; rules: Rule[]; types: CycleType[]; phasesChanged: boolean; reasons?: string[] };
@@ -9,7 +10,6 @@
 
   type Role = '' | 'begin' | 'must' | 'exclude' | 'stop' | 'end';
   const ROLES: [Role, string][] = [['', '—'], ['begin', 'Begin'], ['must', 'Must have'], ['exclude', 'Excluded'], ['stop', 'End: stop before it'], ['end', 'End: include it']];
-  const COLORS = ['#39c5cf', '#f0883e', '#bc8cff', '#3fb950', '#ff7b72', '#e3b341', '#58a6ff'];
 
   let cur = $state(0);
   let found = $state<TypeResult[] | null>(null);
@@ -95,7 +95,7 @@
       {#each types as x, i (i)}
         {@const r = result(i)}
         <button type="button" class="item" role="option" aria-selected={i === cur} onclick={() => (cur = i)}>
-          <span class="sw" style:background={COLORS[i % COLORS.length]}></span>
+          <span class="sw" style:background={`var(--cat-${(i % CAT_COUNT) + 1})`}></span>
           <span class="tx"><span class="tn">{x.name || 'Unnamed'}</span><span class="kind">{kindOf(x)}</span></span>
           <span class="mono count" class:bad={!!r?.error || missing(x).length > 0}>{missing(x).length || r?.error ? '!' : r ? r.instances.length : '…'}</span>
         </button>
@@ -163,36 +163,36 @@
 
 <style>
   .types { display: flex; flex-direction: column; }
-  .intro { margin: 0; padding: 10px 16px; font-size: 13px; color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
+  .intro { margin: 0; padding: 10px 16px; font-size: var(--fs-body); color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
   .split { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 14px; padding: 12px 16px; max-height: 58vh; overflow: auto; }
   @media (max-width: 640px) { .split { grid-template-columns: minmax(0, 1fr); } }
   .list { display: flex; flex-direction: column; gap: 4px; }
-  .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-  .item:hover { background: var(--panel2); }
+  .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: var(--r-control); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .item:hover { background: var(--raised); }
   .item[aria-selected='true'] { border-color: var(--accent); background: var(--sel); }
   .tx { display: flex; flex-direction: column; flex: 1; min-width: 0; }
   .tn { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .kind { font-size: 11px; color: var(--faint); }
-  .count { color: var(--muted); font-size: 12px; }
+  .kind { font-size: var(--fs-caption); color: var(--faint); }
+  .count { color: var(--muted); font-size: var(--fs-small); }
   .count.bad { color: var(--rec); font-weight: 700; }
-  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); flex: none; }
   .add { border-style: dashed; margin-top: 4px; }
-  .empty { margin: 0; font-size: 13px; padding: 4px 2px; }
+  .empty { margin: 0; font-size: var(--fs-body); padding: 4px 2px; }
   .edit { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .name { width: 220px; min-height: 32px; font-weight: 600; }
-  .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
-  .roles { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .tag { font-size: var(--fs-caption); padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--muted); }
+  .roles { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
   .roles td { padding: 4px 8px; border-top: 1px solid var(--line); }
   .roles td:first-child { padding-left: 4px; }
   .roles tr.on td { background: var(--sel); }
   .ph { white-space: nowrap; }
   .ph .sw { margin-right: 8px; vertical-align: -1px; }
-  .input.small { min-height: 30px; width: auto; font-size: 12px; }
-  .sentence { padding: 8px 12px; border-radius: 8px; background: var(--panel2); font-size: 13px; }
+  .input.small { min-height: 30px; width: auto; font-size: var(--fs-small); }
+  .sentence { padding: 8px 12px; border-radius: var(--r-control); background: var(--raised); font-size: var(--fs-body); }
   .found { color: var(--muted); }
   .woken { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .chip { min-height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+  .chip { min-height: 28px; padding: 0 10px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: var(--fs-small); cursor: pointer; }
   .chip[aria-pressed='true'] { border: 2px solid var(--accent); background: var(--sel); font-weight: 600; }
-  .small { font-size: 12px; }
+  .small { font-size: var(--fs-small); }
 </style>

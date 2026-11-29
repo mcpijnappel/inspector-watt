@@ -46,8 +46,8 @@
 {/if}
 
 <style>
-  .mini { background: transparent; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 12px; padding: 1px 4px; }
+  .mini { background: transparent; border: 1px solid var(--line); border-radius: var(--r-control); color: var(--muted); font-size: var(--fs-small); padding: 1px 4px; }
   input.mini { width: 70px; }
   .add, .pick { display: inline-flex; gap: 4px; align-items: center; }
-  .x { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 14px; padding: 0 4px; }
+  .x { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: var(--fs-body); padding: 0 4px; }
 </style>

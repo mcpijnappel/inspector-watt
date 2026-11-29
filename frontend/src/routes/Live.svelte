@@ -292,29 +292,29 @@
   .sub.bad { color: var(--rec); display: block; text-decoration: none; }
   a.sub.bad:hover { text-decoration: underline; }
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
-  .banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }
+  .banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--line); background: var(--panel); }
   .banner.bad { border-color: var(--rec); color: var(--rec); background: var(--rec-bg); }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .body { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
   .maincol { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .chartpanel { min-width: 0; display: flex; flex-direction: column; }
-  .sub-bar, .sel-bar, .info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
-  .sub-bar { background: var(--panel2); }
+  .sub-bar, .sel-bar, .info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
+  .sub-bar { background: var(--raised); }
   .sel-bar { background: var(--sel); }
   .info { color: var(--muted); }
   .warn { color: var(--warn); }
   .chartwrap { padding: 8px 12px 0 4px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: 12px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
   .legend span, .toggle { display: inline-flex; align-items: center; gap: 6px; }
-  .toggle { border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font-size: 12px; }
+  .toggle { border: 1px solid var(--line); border-radius: var(--r-control); background: transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font-size: var(--fs-small); }
   .lanetog { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .lanetog input { margin: 0; accent-color: var(--accent); }
   .toggle[aria-pressed='false'] { opacity: 0.5; text-decoration: line-through; }
   .sw { display: inline-block; }
-  .sw.line { width: 16px; height: 2px; background: var(--trace); }
-  .sw.band { width: 16px; height: 10px; background: var(--trace-fill); }
+  .sw.line { width: 16px; height: 2px; background: var(--current); }
+  .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
-  .sw.flash { width: 12px; height: 10px; background: var(--flash-bg); border-left: 2px solid var(--flash); }
+  .sw.flash { width: 12px; height: 10px; background: var(--firmware-bg); border-left: 2px solid var(--firmware); }
   /* As tall as the chart (and the Bus panel under it), never taller: its lines scroll */
   .logwrap { flex: 1 1 380px; min-width: 0; display: flex; min-height: 600px; contain: size; }
   .logwrap > :global(*) { flex: 1 1 0; }
@@ -323,7 +323,7 @@
     .page { padding: 12px; gap: 12px; }
     .kpis { gap: 8px; }
     .kpis :global(.kpi) { padding: 10px 12px; }
-    .kpis :global(.kpi .value) { font-size: 18px; }
+    .kpis :global(.kpi .value) { font-size: var(--fs-title); }
     .logwrap { min-height: 0; height: 420px; }
   }
 </style>

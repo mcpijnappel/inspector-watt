@@ -68,9 +68,9 @@
     const x1 = Math.min(left + width, Math.max(u.valToPos(shade.b, 'x', true), start + 3 * dpr));
     if (x1 <= x0) return;
     ctx.save();
-    ctx.fillStyle = css('--flash-bg');
+    ctx.fillStyle = css('--firmware-bg');
     ctx.fillRect(x0, top, x1 - x0, h);
-    ctx.fillStyle = css('--flash');
+    ctx.fillStyle = css('--firmware');
     if (start >= left) ctx.fillRect(Math.round(start), top, Math.max(1, 1.5 * dpr), h);
     if (shade.label) {
       ctx.font = `600 ${11 * dpr}px ${css('--font') || 'sans-serif'}`;
@@ -161,8 +161,8 @@
       },
       series: [
         {},
-        { stroke: css('--cmp-a'), width: 1.5, points: { show: false } },
-        { stroke: css('--cmp-b'), width: 1.5, points: { show: false } },
+        { stroke: css('--current'), width: 1.5, points: { show: false } },
+        { stroke: css('--accent'), width: 1.5, points: { show: false } },
       ],
       axes: [
         { ...axis, splits, values: (_u, s) => s.map(tick) },
@@ -248,8 +248,8 @@
   {#if hover}
     <div class="tip mono" class:flip={hover.flip} style:left="{hover.left}px">
       <div class="muted">{fmtX(hover.x)}</div>
-      <div><i class="sw" style:background="var(--cmp-a)"></i>A {fmtAmps(hover.va)}</div>
-      <div><i class="sw" style:background="var(--cmp-b)"></i>B {fmtAmps(hover.vb)}</div>
+      <div><i class="sw" style:background="var(--current)"></i>A {fmtAmps(hover.va)}</div>
+      <div><i class="sw" style:background="var(--accent)"></i>B {fmtAmps(hover.vb)}</div>
     </div>
   {/if}
 </div>
@@ -257,8 +257,8 @@
 <style>
   .chart { position: relative; min-width: 0; }
   .tip {
-    position: absolute; top: 10px; margin-left: 10px; pointer-events: none; font-size: 12px;
-    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; box-shadow: var(--shadow);
+    position: absolute; top: 10px; margin-left: 10px; pointer-events: none; font-size: var(--fs-small);
+    background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-control); padding: 6px 9px; box-shadow: var(--shadow);
     display: flex; flex-direction: column; gap: 2px; white-space: nowrap;
   }
   .tip.flip { transform: translateX(-100%); margin-left: -10px; }

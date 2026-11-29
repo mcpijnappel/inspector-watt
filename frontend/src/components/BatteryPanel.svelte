@@ -95,9 +95,9 @@
   .v { fill: none; stroke: var(--accent); stroke-width: 1.75; }
   .cut { stroke: var(--rec); stroke-dasharray: 4 3; stroke-width: 1; }
   .dot { fill: var(--warn); }
-  .axis { display: flex; justify-content: space-between; font-size: 11px; }
-  .small { font-size: 12px; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 6px 0 0; font-size: 13px; }
+  .axis { display: flex; justify-content: space-between; font-size: var(--fs-caption); }
+  .small { font-size: var(--fs-small); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 6px 0 0; font-size: var(--fs-body); }
   dt { color: var(--muted); }
   dd { margin: 0; }
 </style>

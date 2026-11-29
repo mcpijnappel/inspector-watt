@@ -331,22 +331,22 @@
 <style>
   .menu { right: 0; top: calc(100% + 8px); width: 460px; }
   .top { padding: 16px 16px 12px; display: flex; flex-direction: column; gap: 8px; }
-  .big { min-height: 46px; font-size: 15px; }
+  .big { min-height: 46px; font-size: var(--fs-heading); }
   .center { text-align: center; }
   .sect { border-top: 1px solid var(--line); padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
-  .title { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .title { font-size: var(--fs-small); font-weight: 600; color: var(--muted); }
   .preset { display: flex; align-items: center; gap: 4px; }
-  .pick { flex: 1 1 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 44px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: transparent; cursor: pointer; text-align: left; }
+  .pick { flex: 1 1 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 44px; padding: 6px 10px; border-radius: var(--r-control); border: 1px solid var(--line); background: transparent; cursor: pointer; text-align: left; }
   .pick:hover { border-color: var(--faint); }
   .pname { font-weight: 600; }
   .link { background: none; border: 0; padding: 4px 0; color: var(--accent); cursor: pointer; text-align: left; font-weight: 500; }
   .form { display: flex; flex-direction: column; gap: 12px; margin-top: 6px; }
   .kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .kind { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: transparent; cursor: pointer; text-align: left; font-weight: 400; }
+  .kind { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border-radius: var(--r-panel); border: 1px solid var(--line); background: transparent; cursor: pointer; text-align: left; font-weight: 400; }
   .kind[aria-pressed='true'] { border: 2px solid var(--accent); background: var(--sel); }
-  .bat { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+  .bat { border: 1px solid var(--line); border-radius: var(--r-panel); padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 10px; }
   .curve { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 10px; align-items: center; }
-  .curve svg { width: 140px; height: 48px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .curve svg { width: 140px; height: 48px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-control); }
   .curve .v { fill: none; stroke: var(--accent); stroke-width: 1.5; }
   .curve .cut { stroke: var(--faint); stroke-dasharray: 3 3; stroke-width: 1; }
   .curve .limit { stroke: var(--rec); stroke-width: 1; }
@@ -354,8 +354,8 @@
   .warnt { color: var(--warn); }
   .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
-  .adv { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 10px; }
-  .adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .adv { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 10px; display: flex; flex-direction: column; gap: 10px; }
+  .adv summary { cursor: pointer; color: var(--muted); font-size: var(--fs-body); }
   .adv[open] > :not(summary) { margin-top: 10px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
   .save { display: flex; gap: 6px; flex: 1 1 220px; }

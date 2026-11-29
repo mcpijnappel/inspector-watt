@@ -156,11 +156,11 @@
 {/if}
 
 <style>
-  .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 24px; border-bottom: 1px solid var(--line); font-size: 13px; background: var(--panel2); }
+  .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 24px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); background: var(--raised); }
   .banner.ask { background: var(--warn-bg); }
   .banner.ask .ic { color: var(--warn); }
-  .banner.prog { background: var(--flash-bg); }
-  .banner.prog .ic { color: var(--flash); }
+  .banner.prog { background: var(--firmware-bg); }
+  .banner.prog .ic { color: var(--firmware); }
   .banner.done { background: var(--ok-bg); }
   .banner.done .ic { color: var(--ok); }
   .banner.bad { background: var(--rec-bg); }
@@ -171,11 +171,11 @@
   .s { color: var(--muted); overflow-wrap: anywhere; }
   .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .full { flex-basis: 100%; }
-  .small { font-size: 12px; }
-  .progress { width: 180px; height: 6px; border-radius: 3px; background: var(--panel); overflow: hidden; }
-  .progress i { display: block; height: 100%; background: var(--flash); transition: width 0.3s; }
-  .log { flex-basis: 100%; max-height: 240px; overflow: auto; margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line);
-    font-family: var(--mono); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+  .small { font-size: var(--fs-small); }
+  .progress { width: 180px; height: 6px; border-radius: var(--r-tag); background: var(--panel); overflow: hidden; }
+  .progress i { display: block; height: 100%; background: var(--firmware); transition: width 0.3s; }
+  .log { flex-basis: 100%; max-height: 240px; overflow: auto; margin: 0; padding: 8px 12px; border-radius: var(--r-control); background: var(--panel); border: 1px solid var(--line);
+    font-family: var(--mono); font-size: var(--fs-small); line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
   @media (max-width: 720px) {
     .banner { padding: 10px 12px; }
     .progress { width: 120px; }

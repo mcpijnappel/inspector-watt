@@ -2,6 +2,7 @@
   // Phase rules of a profile: edit, reorder, test live against this session, save (or save as new profile).
   import { api, type CycleType, type Profile, type Rule } from '../lib/api';
   import { outside } from '../lib/outside';
+  import { SAVED_COLORS } from '../lib/palette';
   import type { DraftRule } from '../lib/types';
   import CycleTypesEditor from './CycleTypesEditor.svelte';
 
@@ -20,7 +21,7 @@
   // svelte-ignore state_referenced_locally
   let view = $state<'phases' | 'types'>(tab);
 
-  const PALETTE = ['#a371f7', '#db61a2', '#58a6ff', '#3fb950', '#d29922', '#8b949e', '#f0883e', '#39c5cf', '#ff7b72', '#bc8cff'];
+  const PALETTE = SAVED_COLORS;
 
   let profiles = $state<Profile[]>([]);
   let current = $state<number | null>(null);
@@ -105,7 +106,7 @@
 
   function add() {
     const used = new Set(rules.map((r) => r.color));
-    rules = [...rules, { name: 'New phase', color: PALETTE.find((c) => !used.has(c)) ?? '#8b949e', match: 'contains', pattern: '', snap: false }];
+    rules = [...rules, { name: 'New phase', color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[rules.length % PALETTE.length], match: 'contains', pattern: '', snap: false }];
     highlight = rules.length - 1;
   }
 
@@ -235,28 +236,28 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px; overflow: auto; }
+  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px; overflow: auto; }
   .dialog { width: min(820px, 100%); box-shadow: var(--shadow); }
-  .prof { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-  .small { font-size: 12px; }
+  .prof { display: flex; align-items: center; gap: 6px; font-size: var(--fs-body); color: var(--muted); }
+  .small { font-size: var(--fs-small); }
   .input.small { min-height: 32px; width: auto; }
-  .intro { margin: 0; padding: 10px 16px; font-size: 13px; color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
+  .intro { margin: 0; padding: 10px 16px; font-size: var(--fs-body); color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
   .rules { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; max-height: 58vh; overflow: auto; }
-  .rule { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .rule { border: 1px solid var(--line); border-radius: var(--r-panel); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
   .rule.hl { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .top, .bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .bottom { padding-left: 24px; }
-  .n { width: 16px; color: var(--faint); font-size: 12px; }
-  .color { width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+  .n { width: 16px; color: var(--faint); font-size: var(--fs-small); }
+  .color { width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-control); background: none; cursor: pointer; }
   .name { flex: 1 1 160px; min-height: 32px; font-weight: 600; }
   .match { width: 100px; }
   .pattern { flex: 1 1 220px; }
   .pattern.bad { border-color: var(--rec); }
-  .found { font-family: var(--mono); font-size: 12px; padding: 3px 8px; border-radius: 999px; color: var(--ok); background: rgba(63, 185, 80, 0.14); }
-  .found.low { color: var(--warn); background: rgba(227, 179, 65, 0.14); }
+  .found { font-family: var(--mono); font-size: var(--fs-small); padding: 3px 8px; border-radius: var(--r-pill); color: var(--ok); background: var(--ok-bg); }
+  .found.low { color: var(--warn); background: var(--warn-bg); }
   .add { border-style: dashed; }
   .wake .top { gap: 8px; }
-  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: 13px; }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: var(--fs-body); }
   .status { color: var(--muted); }
   .newname { width: 180px; }
 </style>

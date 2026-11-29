@@ -58,8 +58,8 @@
 
 <style>
   .row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
-  .tok { font-family: var(--mono); font-size: 12px; background: var(--panel2); border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere; }
-  .compact .tok { font-size: 11.5px; }
+  .tok { font-family: var(--mono); font-size: var(--fs-small); background: var(--raised); border-radius: var(--r-tag); padding: 2px 6px; overflow-wrap: anywhere; }
+  .compact .tok { font-size: var(--fs-small); }
   .compact .btn { padding-inline: 6px; }
   .confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .err { color: var(--rec); flex-basis: 100%; }
