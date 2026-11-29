@@ -1,6 +1,7 @@
 <script lang="ts">
   // Phase-rule profiles (one per firmware): rename, edit rules and cycle types, duplicate, delete; and the record
   // presets.
+  import { sessionHref } from '../../lib/router.svelte';
   import { api, type Preset, type Profile, type ProjectSummary, type SessionSummary } from '../../lib/api';
   import RulesEditor from '../RulesEditor.svelte';
   import SectionHead from './SectionHead.svelte';
@@ -100,7 +101,7 @@
       <div class="small">
         {#if used.length}
           {@const list = usedOpen === p.id ? used : used.slice(0, 3)}
-          Used by {used.length} session{used.length === 1 ? '' : 's'}: {#each list as s, i (s.id)}{i ? ', ' : ''}<a href="#/sessions/{s.id}">#{s.id} {s.name}</a>{/each}
+          Used by {used.length} session{used.length === 1 ? '' : 's'}: {#each list as s, i (s.id)}{i ? ', ' : ''}<a href={sessionHref(s)}>#{s.id} {s.name}</a>{/each}
           {#if used.length > 3}<button class="linkbtn" type="button" onclick={() => (usedOpen = usedOpen === p.id ? null : p.id)}>{usedOpen === p.id ? 'Show 3' : 'Show all'}</button>{/if}
         {:else}<span class="faint">No sessions use it.</span>{/if}
       </div>

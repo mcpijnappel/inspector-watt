@@ -1,6 +1,7 @@
 <script lang="ts">
   // One phase over all cycles of the chosen type: a dot per cycle for duration and charge, the typical value and
   // usual range, and the outliers. A dot shows that cycle; an outlier can be compared with a typical cycle.
+  import { compareHref as compareLink } from '../lib/router.svelte';
   import type { PhasesResult } from '../lib/api';
   import { usable, type TypeView } from '../lib/cycletypes';
   import { fmtCharge, fmtSpan } from '../lib/format';
@@ -52,7 +53,7 @@
   const compareHref = (p: Pt) => {
     const ph = encodeURIComponent(`phase:${name}`);
     const type = view.key ? `&type=${encodeURIComponent(view.key)}` : '';
-    return `#/compare?a=${sid}:${(typical?.k ?? 0) + 1}&b=${sid}:${p.i + 1}&show=${ph}&align=${ph}${type}`;
+    return compareLink(`a=${sid}:${(typical?.k ?? 0) + 1}&b=${sid}:${p.i + 1}&show=${ph}&align=${ph}${type}`);
   };
 
   const pos = (v: number, s: { min: number; max: number }) => (s.max > s.min ? ((v - s.min) / (s.max - s.min)) * 100 : 50);

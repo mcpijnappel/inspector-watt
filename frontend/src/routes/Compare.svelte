@@ -16,7 +16,7 @@
   import { ALL, asCycleRow, avgRows, flatPhases, statsFor, typeViews, typicalIndex, usable, type FlatPhase, type TypeView, type UnitRow } from '../lib/cycletypes';
   import { fmtAmps, fmtCharge, fmtSpan } from '../lib/format';
   import type { Range } from '../lib/live.svelte';
-  import { router } from '../lib/router.svelte';
+  import { compareHref, router } from '../lib/router.svelte';
   import type { ChartBand, Series } from '../lib/types';
 
   type Side = { sid: number | null; cycle: number | null };
@@ -424,7 +424,7 @@
     if (align === 'line' && lineText) p.set('line', lineText);
     if (align === 'current' && thrText) p.set('thr', thrText);
     if (nudge) p.set('n', String(nudge));
-    const hash = `#/compare?${p.toString()}`;
+    const hash = compareHref(p.toString(), router.inProject ? router.projectId : null);
     if (location.hash !== hash) history.replaceState(null, '', hash);
   });
 

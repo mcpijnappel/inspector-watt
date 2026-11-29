@@ -1,16 +1,19 @@
 <script lang="ts">
   // Projects: one sensor node each, across its hardware revisions. A card per project: its revisions, the current
   // revision's controllers (the real boards) and its sessions. New projects start with one revision.
+  import { router, tabHref } from '../lib/router.svelte';
   import ProjectForm from '../components/project/ProjectForm.svelte';
   import { api, type ProjectSummary } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
+  import { projects } from '../lib/projectlist.svelte';
   import { fmtStarted } from '../lib/format';
   import '../components/settings/settings.css';
 
   let list = $state<ProjectSummary[]>([]);
   let loaded = $state(false);
   let error = $state('');
-  let adding = $state(false);
+  /** The switcher's "+ New project" opens this page with ?new=1. */
+  let adding = $state(router.route.query.get('new') === '1');
 
   async function load() {
     try {
@@ -29,7 +32,7 @@
 <div class="page settings">
   <div class="head">
     <div class="txt">
-      <h1>Projects</h1>
+      <h1>All projects</h1>
       <p class="muted">One sensor node each: its hardware revisions, the boards it runs on, its parts and its sessions.</p>
     </div>
     <button class="btn primary" type="button" disabled={adding} onclick={() => (adding = true)}>New project</button>
@@ -37,14 +40,14 @@
   {#if error}<div class="s-banner">{error}</div>{/if}
   {#if adding}
     <section class="panel s-card">
-      <ProjectForm oncancel={() => (adding = false)} onsaved={(p) => { bench.refresh(); location.hash = `#/projects/${p.id}/controllers`; }} />
+      <ProjectForm oncancel={() => (adding = false)} onsaved={(p) => { bench.refresh(); projects.refresh(); location.hash = tabHref(p.id, 'hardware'); }} />
     </section>
   {/if}
 
   <div class="cards">
     {#each list as p (p.id)}
       {@const onBench = bench.projectId === p.id}
-      <a class="panel card" class:on={onBench} href="#/projects/{p.id}">
+      <a class="panel card" class:on={onBench} href={tabHref(p.id, 'overview')}>
         <div class="top">
           <h2>{p.name}</h2>
           {#if onBench}<span class="bench">BENCH</span>{/if}

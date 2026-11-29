@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { bench } from '../lib/bench.svelte';
+  import { sessionHref } from '../lib/router.svelte';
   import BatteryPicker from '../components/BatteryPicker.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
   import LogPanel from '../components/LogPanel.svelte';
@@ -173,7 +175,7 @@
       <div class="value">{session ? fmtDuration(session.duration_s) : 'not recording'}</div>
       <div class="sub">{session ? `${session.kind} · average ${fmtAmps(sessionAvg)}` : 'Record, or Save… afterwards'}</div>
       {#if session && resets?.count}
-        <a class="sub bad" href="#/sessions/{session.id}" title="Unexpected resets of the board in this recording: open the session to see them">⚠ {resets.count} {resets.count === 1 ? 'reset' : 'resets'} · {resets.groups.slice(0, 2).map((g) => `${g.count}× ${g.label}`).join(', ')}{resets.groups.length > 2 ? ', …' : ''}</a>
+        <a class="sub bad" href={sessionHref({ id: session.id, project_id: bench.projectId })} title="Unexpected resets of the board in this recording: open the session to see them">⚠ {resets.count} {resets.count === 1 ? 'reset' : 'resets'} · {resets.groups.slice(0, 2).map((g) => `${g.count}× ${g.label}`).join(', ')}{resets.groups.length > 2 ? ', …' : ''}</a>
       {/if}
     </div>
     {#if session?.battery}

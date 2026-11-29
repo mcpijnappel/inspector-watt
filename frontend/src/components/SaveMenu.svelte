@@ -1,5 +1,7 @@
 <script lang="ts">
   // Keep live data that wasn't recorded: the last few minutes, or the selected range.
+  import { bench } from '../lib/bench.svelte';
+  import { sessionHref } from '../lib/router.svelte';
   import { api } from '../lib/api';
   import { autoName } from '../lib/format';
   import { live, PERIOD } from '../lib/live.svelte';
@@ -51,7 +53,7 @@
     <p class="muted">A session is recording, so this data is already being stored.</p>
   {:else if saved}
     <p>Saved {saved.s.toFixed(1)} s as session #{saved.id}.</p>
-    <div class="row"><a class="btn" href="#/sessions/{saved.id}" onclick={onclose}>Open</a><button class="btn ghost" type="button" onclick={onclose}>Close</button></div>
+    <div class="row"><a class="btn" href={sessionHref({ id: saved.id, project_id: bench.projectId })} onclick={onclose}>Open</a><button class="btn ghost" type="button" onclick={onclose}>Close</button></div>
   {:else}
     <form onsubmit={save}>
       <div class="title">Save live data as a session</div>

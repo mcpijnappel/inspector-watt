@@ -5,7 +5,8 @@
   import { live } from '../lib/live.svelte';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
-  import { router } from '../lib/router.svelte';
+  import { bench } from '../lib/bench.svelte';
+  import { router, tabHref } from '../lib/router.svelte';
   import { usb } from '../lib/usb.svelte';
 
   let open = $state(false);
@@ -14,7 +15,9 @@
   const f = $derived(live.status?.flash);
   const flashing = $derived(!!f && ['preparing', 'waking', 'flashing'].includes(f.status));
   const asking = $derived(f?.status === 'waiting_choice');
-  const consoleShown = $derived(router.route.name === 'live' && usb.tab === 'usb');
+  /** Live (the bench project's Live tab) shows the console. */
+  const onLive = $derived(router.route.name === 'project' && router.route.tab === 'live' && router.route.id === bench.projectId);
+  const consoleShown = $derived(onLive && usb.tab === 'usb');
 
   const label = $derived.by(() => {
     if (!u) return '';
@@ -34,12 +37,14 @@
   function showConsole() {
     usb.setTab('usb');
     open = false;
-    if (router.route.name !== 'live') location.hash = '#/live';
+    const pid = bench.projectId ?? router.projectId;
+    if (!onLive && pid != null) location.hash = tabHref(pid, 'live');
   }
 </script>
 
 {#if u}
-  <div class="anchor">
+  <!-- idle: nothing going on; the phone top bar leaves it out -->
+  <div class="anchor" class:idle={tone === '' && !open}>
     <button class="chip" class:warn={tone === 'warn'} class:flash={tone === 'flash'} type="button" aria-expanded={open} onclick={() => (open = !open)}
       title="The board's own USB port (console and flashing)">
       <span class="dot" class:warn={tone === 'warn'} class:flash={tone === 'flash'} class:pulse></span>USB · {label}

@@ -2,7 +2,6 @@
   // Pick the board on the bench: a project's controller, grouped by project and revision (retired ones aren't here).
   // Changing it while the board is powered switches the board off first (the next board may not take the same
   // voltage); not possible while a session records. The new board's voltage limit applies at once.
-  import { api } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
   import { volts } from '../lib/controllers';
   import { live } from '../lib/live.svelte';
@@ -28,9 +27,7 @@
     busy = true;
     error = '';
     try {
-      if (switchOff) await api.setDut(false);
-      await bench.put(p.id);
-      await live.pollStatus();
+      await bench.switchTo(p.id, switchOff);
       onclose();
     } catch (e) {
       error = (e as Error).message;
@@ -75,7 +72,7 @@
     {#if recording}<p class="hint pad">A session is recording: stop it to change the board.</p>{/if}
   {/if}
   {#if error}<p class="error pad">{error}</p>{/if}
-  <a class="manage" href="#/projects" onclick={onclose}>Manage projects…</a>
+  <a class="manage" href="#/projects" onclick={onclose}>All projects…</a>
 </div>
 
 <style>

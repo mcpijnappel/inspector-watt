@@ -5,7 +5,7 @@
   import { api, type Profile, type Project, type ProjectForm } from '../../lib/api';
   import { parseNum } from '../../lib/projects';
 
-  let { project, onsaved, oncancel }: { project?: Project; onsaved: (p: Project) => void; oncancel: () => void } = $props();
+  let { project, onsaved, oncancel }: { project?: Project; onsaved: (p: Project) => void; oncancel?: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
   const start = project;
@@ -55,7 +55,7 @@
   <p class="hint">Revisions and controllers can override the phase rules and wake threshold. The logs, buses and log speed: the Logs and buses tab.</p>
   {#if error}<div class="error">{error}</div>{/if}
   <div class="actions">
-    <button class="btn ghost" type="button" onclick={oncancel}>Cancel</button>
+    {#if oncancel}<button class="btn ghost" type="button" onclick={oncancel}>Cancel</button>{/if}
     <button class="btn primary" type="submit" disabled={busy}>{start ? 'Save' : 'Add project'}</button>
   </div>
 </form>
