@@ -224,13 +224,34 @@ instead of a fixed voltage.
 - Sag under load isn't emulated (the PPK2 can't follow millisecond peaks); a small resistor in series
   (0.2–1 Ω) gives a real one. The session page shows the voltage over time.
 
+### Projects
+
+**Projects** in the top bar: one sensor node each, across its life.
+
+- A project has **hardware revisions** (Rev A on breakouts, Rev B on a carrier PCB, …): one is current, old ones
+  stay, a retired one stays readable with its sessions but can't go on the bench. A new revision starts as a copy
+  of another (controllers, parts, settings).
+- A revision has **controllers**: the real boards ("C6 #1"), each a dev board, module or bare chip from the
+  controller library, with its power input, default voltage and a **voltage limit that the capture service
+  enforces** (at most the input's highest voltage, never above the tracker's own limit). A revision on a bare chip
+  or module has one controller (its power input is set on the revision); one on dev boards may have several.
+- A revision has **sensors**: the parts list, each with a role (what it measures), the chip from the sensor library
+  (or a plain part such as a soil probe) and where it sits (I2C main bus or switch port and address, SPI, no bus).
+  Against the revision before, a part shows as replaced, moved or removed; two chips at one I2C address are flagged.
+- **Settings** (phase rules, wake threshold, log speed, stream uses) are the project's; a revision and then a
+  controller can override them. Each controller card says where a value comes from.
+- The **bench menu** in the top bar ("Garden node · C6 #1") picks the controller being measured: a powered board is
+  switched off first, it's refused while recording, and the new limit applies at once. Sessions remember project,
+  revision and controller, and keep the settings used in `config.bench`.
+- The **Overview** tab: per controller its last session's sleep and average current, charge per wake and battery
+  life, the parts (with the analyzer: whether each answered, and its last readings) and the phases.
+
 ### Settings
 
 The gear icon in the top bar:
 
-- **Devices:** the board on the bench, with its default voltage, a **maximum voltage that the capture
-  service enforces** (never above the tracker's voltage limit), wake threshold, UART baud (the log runs at it while the board is on the bench) and phase rules. Sessions
-  remember their device. Changing the device is refused while recording.
+- **Library:** the controller library (MCUs, modules, dev boards with their pinouts) and, with the logic analyzer,
+  the sensor library.
 - **Phase profiles:** rename, edit rules and cycle types, duplicate, delete; record presets.
 - **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes), battery
   sizes; the `.env`-only limits are shown read-only.
@@ -252,17 +273,17 @@ it on (below). It never flashes firmware and can't see the upload token.
 Tools: `list_sessions`, `get_session`, `range_stats`, `current_over_time`, `search_log`, `list_events`,
 `cycle_summary`, `get_cycle`, `battery_life`, `live_status`, `live_window`, `usb_console_lines`,
 `list_uploads`, `list_profiles`, `test_phase_rules`, `test_cycle_types`, `save_profile`, `controllers_list`,
-`controller_get`, `chips_list`, `chip_get`, `board_chips`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
+`controller_get`, `project_list`, `project_get`, `project_sensors`, `chips_list`, `chip_get`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
 
 **Sensor library** (Settings → Library → Chips and sensors): chip tables shared by every board, one
 entry per bus a chip talks on (I2C addresses, or SPI's read/write bit), each with its own registers or commands and
-formulas that turn bytes into readings, so the logic analyzer's Bus panel can name what it decodes. A board lists its chips on the Boards tab of the same
-page. Filter the list by bus, what a chip measures (fixed tags: temperature, humidity, light, current, …), type, who
-made it or whether a board uses it; add and edit chips in a form (formulas are
+formulas that turn bytes into readings, so the logic analyzer's Bus panel can name what it decodes. A project revision lists its chips on its Sensors tab
+(Projects). Filter the list by bus, what a chip measures (fixed tags: temperature, humidity, light, current, …), type, who
+made it or whether a project uses it; add and edit chips in a form (formulas are
 checked as you type) or as JSON, and import or export a chip as a JSON file. The built-in tables (29 common chips)
 were checked against the datasheet each one names; change one and it's yours, with *Back to built in* to undo that.
 With *Agents may edit the library* on (Settings → Agents, off by default), agents can also use
-`chip_save` (e.g. a table from a datasheet) and `set_board_chips`; what they save is marked *not checked* until
+`chip_save` (e.g. a table from a datasheet) and `set_project_sensors` (a revision's parts); tables they save are marked *not checked* until
 you check it. Agents can't check, restore or delete tables.
 
 **Controller library** (Settings → Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
@@ -533,8 +554,8 @@ kinds are bus messages, and which module sources may send lines, comes from ther
 
 **Without a UART adapter** (saves a USB port): leave `UART_PORT` empty, wire the board's TX (and GND) to a logic
 analyzer channel, pick it as *UART (board's TX)* in Settings → Modules → Logic analyzer → Wiring, and make it the
-main log: `PUT /api/streams` `{"streams": {"analyzer:uart0": {"use": "main"}}}`. It runs at the board's UART speed
-(Settings → Library → Boards). Its lines are the live log and the session's log like the adapter's were: phases,
+main log in the project's stream uses: `PUT /api/projects/{id}` with `"streams": {"analyzer:uart0": {"use": "main"}}`
+(a revision or controller can override it). It runs at the project's log speed. Its lines are the live log and the session's log like the adapter's were: phases,
 resets and markers read them. A sensor on a UART (a GPS) is `{"use": "bus", "baud": 9600}` instead. Picking the
 use in the web UI comes with projects.
 
@@ -543,7 +564,7 @@ use in the web UI comes with projects.
 Defaults are in `compose.yaml`; see `.env.example`. The rest is set in the web UI: the voltage limit (4.2 V
 at first; changing it needs a confirmation, and agents can't), idle power-off, measuring when the PPK2
 connects and raw precision in Settings → Measurement & safety, the free disk to keep in Settings → Storage,
-each board's UART speed in Settings → Library → Boards.
+each project's log speed in Projects.
 
 | Setting | Default | What |
 |---|---|---|
@@ -573,8 +594,11 @@ each board's UART speed in Settings → Library → Boards.
 | `GET /api/sessions/{id}/cycles?type=&index=` | cycle summary per type, or one cycle |
 | `GET /api/sessions/{id}/battery?capacity_mah=&sleep_s=&without=&type=&every=` | battery life with what-ifs |
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
-| `/api/profiles`, `/api/presets`, `/api/devices`, `/api/devices/active` | phase profiles, record presets, devices |
-| `GET`, `PUT /api/streams` `{"streams": {"analyzer:uart0": {"use": "main"}}}` | what each serial source is for, and a UART's `baud` (not while recording) |
+| `/api/profiles`, `/api/presets` | phase profiles, record presets |
+| `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors` | projects, their hardware revisions, controllers (real boards) and parts |
+| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller its last session's numbers, and which parts answered |
+| `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
+| `GET /api/streams` | what each serial source is for with the bench board (set on its project: `streams`, a UART's `baud`) |
 | `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |
 | `POST /api/modules/{name}/events`, `.../lines` | from modules only (refused through the web port): events, and lines of a serial source they provide |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |

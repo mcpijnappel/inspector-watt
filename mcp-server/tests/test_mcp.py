@@ -12,10 +12,27 @@ from pst_mcp.client import Api, ApiError, allowed
 
 SESSIONS = [
     {"id": 2, "name": "1 day test", "notes": "soak", "kind": "soak", "status": "stopped", "started_at": "2026-11-01T10:00:00Z",
-     "duration_s": 86400, "avg_current_a": 0.0022, "charge_c": 192, "device_name": "XIAO ESP32-C6", "profile_id": 1, "wakes": 141},
+     "duration_s": 86400, "avg_current_a": 0.0022, "charge_c": 192, "project_name": "Garden node", "revision_name": "Rev B", "controller_name": "C6 #1", "profile_id": 1, "wakes": 141},
     {"id": 1, "name": "first test", "notes": "", "kind": "detail", "status": "stopped", "started_at": "2026-10-31T10:00:00Z",
-     "duration_s": 3600, "avg_current_a": 0.009, "charge_c": 33, "device_name": "Other board", "profile_id": 1, "wakes": 49},
+     "duration_s": 3600, "avg_current_a": 0.009, "charge_c": 33, "project_name": "Door sensor", "revision_name": "Rev A", "controller_name": "RP2040", "profile_id": 1, "wakes": 49},
 ]
+
+
+CONTROLLER = {"id": 1, "name": "C6 #1", "type": {"name": "XIAO ESP32C6", "kind": "board", "mcu": "ESP32-C6", "flash_family": "esp32"},
+              "power_input": "Battery pads", "voltage_mv": 3700, "limit_mv": 4200, "notes": "", "on_bench": True,
+              "settings": {"profile_id": 1, "wake_threshold_ua": 5000, "log_baud": 115200, "streams": {}},
+              "from": {"profile_id": "project", "wake_threshold_ua": "project", "log_baud": "project", "streams": {}},
+              "sessions": 3, "last_session": {"id": 2}}
+BENCH = {"controller": CONTROLLER, "revision": {"id": 9, "name": "Rev B", "status": "current"},
+         "project": {"id": 4, "name": "Garden node"}, "settings": CONTROLLER["settings"], "from": CONTROLLER["from"],
+         "label": "Garden node · C6 #1"}
+PROJECT = {"id": 4, "name": "Garden node", "notes": "", "profile_id": 1, "profile_name": "Default", "wake_threshold_ua": 5000,
+           "log_baud": 115200, "streams": {}, "sessions": 3, "revisions": [
+               {"id": 9, "name": "Rev B", "status": "current", "before": "Rev A", "notes": "", "overrides": {}, "power": None,
+                "sessions": 3, "single": False, "controllers": [CONTROLLER], "removed": [{"label": "TCA9548A"}],
+                "clashes": [], "sensors": [{"id": "s1", "chip": "SHT4x", "bus": "i2c", "address": 68, "place": "0x44", "status": "replaced", "was": "HDC2010"}]},
+               {"id": 8, "name": "Rev A", "status": "retired", "before": None, "notes": "", "overrides": {}, "power": None,
+                "sessions": 0, "single": False, "controllers": [], "removed": [], "clashes": [], "sensors": []}]}
 
 
 def fake_api(calls):
@@ -59,8 +76,20 @@ def fake_api(calls):
             return httpx.Response(200, json={"index": 3, "start_s": 180.5, "end_s": 181.25})
         if p == "/api/sessions/2/bus/named":
             return httpx.Response(200, json={"messages": [{"t_s": 180.6, "chip": "SHT4x", "kind": "cmd"}], "more": False})
-        if p == "/api/devices/active":
-            return httpx.Response(200, json={"id": 1, "voltage_mv": 3700})
+        if p == "/api/bench":
+            return httpx.Response(200, json=BENCH)
+        if p == "/api/projects":
+            return httpx.Response(200, json=[{"id": 4, "name": "Garden node", "notes": "", "revisions": [
+                {"id": 9, "name": "Rev B", "status": "current"}, {"id": 8, "name": "Rev A", "status": "retired"}],
+                "current": "Rev B", "controllers": [{"id": 1, "name": "C6 #1", "type_name": "XIAO ESP32C6"}],
+                "sessions": 3, "last_session_at": None}])
+        if p == "/api/projects/4":
+            return httpx.Response(200, json=PROJECT)
+        if p == "/api/revisions/9/sensors":
+            if req.method == "PUT":
+                return httpx.Response(200, json=json.loads(req.content))
+            return httpx.Response(200, json=[{"id": "s1", "role": "temperature, humidity", "name": "", "chip": "SHT4x", "bus": "i2c", "address": 68},
+                                             {"id": "s2", "role": "light", "name": "old", "chip": "VEML7700", "bus": "i2c", "port": 0, "address": 16}])
         if p == "/api/chips" and req.method == "GET":
             return httpx.Response(200, json=[{"id": 3, "name": "SHT4x", "body": {"name": "SHT4x", "buses": [{"bus": "i2c", "addresses": [68], "style": "commands"}]},
                                               "source": "built-in", "agent": None, "checked": False, "boards": []}])
@@ -68,8 +97,8 @@ def fake_api(calls):
             return httpx.Response(200, json={"name": "SHT4x", "checked": False, "boards": []})
         if p == "/api/chips" and req.method == "POST":
             return httpx.Response(200, json={"name": json.loads(req.content)["name"], "checked": False})
-        if p == "/api/devices/1/bus-chips":
-            return httpx.Response(200, json=json.loads(req.content) if req.method == "PUT" else {"m:68": {"type": "SHT4x"}, "0:16": {"name": "old"}})
+        if p == "/api/revisions/9/bus-chips":
+            return httpx.Response(200, json={"m:68": {"type": "SHT4x"}, "0:16": {"name": "old"}})
         if p == "/api/controllers" and req.method == "GET":
             rows = [CTL_MCU, CTL_BOARD]
             kind = req.url.params.get("kind")
@@ -125,8 +154,10 @@ def run(coro):
 
 
 def test_list_sessions_filters(calls):
-    r = run(server.list_sessions(device="xiao"))
-    assert [s["id"] for s in r["sessions"]] == [2] and r["total"] == 1
+    r = run(server.list_sessions(project="garden"))
+    assert [s["id"] for s in r["sessions"]] == [2] and r["total"] == 1 and r["sessions"][0]["controller"] == "C6 #1"
+    assert [s["id"] for s in run(server.list_sessions(controller="rp2040"))["sessions"]] == [1]
+    assert run(server.list_sessions(revision="rev b"))["total"] == 1
     assert run(server.list_sessions(kind="detail"))["sessions"][0]["id"] == 1
 
 
@@ -175,7 +206,10 @@ def test_rules_and_errors(calls):
 def test_only_safe_writes():
     assert allowed("GET", "/api/device/status")
     for m, p in [("POST", "/api/device/ppk2/dut"), ("POST", "/api/device/ppk2/source"), ("POST", "/api/sessions"),
-                 ("POST", "/api/sessions/stop"), ("PUT", "/api/devices/active"), ("DELETE", "/api/sessions/3"),
+                 ("POST", "/api/sessions/stop"), ("PUT", "/api/bench"), ("DELETE", "/api/sessions/3"),
+                 ("POST", "/api/projects"), ("PUT", "/api/projects/1"), ("DELETE", "/api/projects/1"),
+                 ("POST", "/api/projects/1/revisions"), ("PUT", "/api/revisions/1"), ("POST", "/api/projects/1/controllers"),
+                 ("PUT", "/api/projects/1/controllers/2"), ("DELETE", "/api/revisions/1"),
                  ("DELETE", "/api/profiles/1"), ("POST", "/api/device/sessions/save-buffer"),
                  ("POST", "/api/flash"), ("GET", "/api/flash/settings"), ("POST", "/api/flash/1/answer"),
                  ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"),
@@ -185,7 +219,7 @@ def test_only_safe_writes():
                  ("POST", "/api/mcp/tokens/1/renew"), ("PUT", "/api/measurement"),
                  ("PUT", "/api/measurement/max-voltage"), ("POST", "/api/modules/analyzer/events"),
                  ("PUT", "/api/modules/analyzer/settings"), ("POST", "/api/modules/analyzer/scan"),
-                 ("POST", "/api/chips/3/check"), ("POST", "/api/chips/3/restore"), ("DELETE", "/api/chips/3"), ("PUT", "/api/devices/1"),
+                 ("POST", "/api/chips/3/check"), ("POST", "/api/chips/3/restore"), ("DELETE", "/api/chips/3"),
                  ("POST", "/api/chips/3"), ("PUT", "/api/chips"), ("POST", "/api/controllers/5/check"),
                  ("POST", "/api/controllers/5/restore"), ("DELETE", "/api/controllers/5"), ("PUT", "/api/controllers")]:
         assert not allowed(m, p), (m, p)
@@ -193,7 +227,7 @@ def test_only_safe_writes():
                  ("POST", "/api/sessions/3/types/test"), ("PATCH", "/api/sessions/3"), ("GET", "/api/flash/jobs"),
                  ("GET", "/api/flash/3"), ("POST", "/api/agents/requests"), ("GET", "/api/agents/requests/3"),
                  ("POST", "/api/agents/actions"), ("POST", "/api/chips"), ("PUT", "/api/chips/3"),
-                 ("PUT", "/api/devices/1/bus-chips"), ("POST", "/api/modules/analyzer/decode"),
+                 ("PUT", "/api/revisions/1/sensors"), ("PUT", "/api/revisions/1/bus-chips"), ("POST", "/api/modules/analyzer/decode"),
                  ("POST", "/api/controllers"), ("PUT", "/api/controllers/5")]:
         assert allowed(m, p), (m, p)
     with pytest.raises(ApiError, match="not allowed"):
@@ -211,8 +245,9 @@ def test_says_it_is_the_mcp_server():
 READ_TOOLS = {"list_sessions", "get_session", "range_stats", "current_over_time", "search_log", "list_events",
               "cycle_summary", "get_cycle", "battery_life", "live_status", "live_window", "list_profiles",
               "test_phase_rules", "test_cycle_types", "save_profile", "usb_console_lines", "list_uploads",
-              "chips_list", "chip_get", "chip_save", "board_chips", "set_board_chips", "bus_decode", "session_bus",
-              "controllers_list", "controller_get", "controller_save"}
+              "chips_list", "chip_get", "chip_save", "bus_decode", "session_bus",
+              "controllers_list", "controller_get", "controller_save",
+              "project_list", "project_get", "project_sensors", "set_project_sensors"}
 
 
 def test_tools_are_registered_with_schemas(calls):
@@ -373,9 +408,33 @@ def test_sensor_library_tools(calls):
     assert sent["tags"] == ["acceleration"]
     assert sent["buses"] == [{"bus": "i2c", "addresses": [0x18], "style": "basic", "reg_bytes": 1, "byte_order": "big", "registers": [], "commands": []},
                              {"bus": "spi", "addresses": [], "inc_bit": 0x40, "style": "basic", "reg_bytes": 1, "byte_order": "big", "registers": [], "commands": []}]
-    # board chips: changes merge, removals drop, the rest stays
-    r = run(server.set_board_chips({"1:16": server.BoardChip(type="VEML7700", name="Light 1")}, remove=["0:16"]))
-    assert r["chips"] == {"m:68": {"type": "SHT4x"}, "1:16": {"type": "VEML7700", "name": "Light 1"}}
+    # project sensors (the bench's revision): changes merge by id or name, removals drop, new ones add, the rest stays
+    r = run(server.set_project_sensors([server.SensorEdit(id="s1", name="Air"), server.SensorEdit(name="Soil probe", role="soil moisture")],
+                                       remove=["old"]))
+    assert r["revision"] == "Rev B" and r["sensors"] == [
+        {"id": "s1", "role": "temperature, humidity", "name": "Air", "chip": "SHT4x", "bus": "i2c", "address": 68},
+        {"name": "Soil probe", "role": "soil moisture"}]
+    r = run(server.set_project_sensors([server.SensorEdit(id="s2", chip="SHT4x")]))
+    assert r["sensors"][1]["role"] == "" and r["sensors"][1]["chip"] == "SHT4x"  # a new chip: its own tags
+    with pytest.raises(ApiError, match="no part"):
+        run(server.set_project_sensors(remove=["nope"]))
+
+
+def test_project_tools(calls):
+    r = run(server.project_list())
+    assert r["bench"]["controller"] == "C6 #1" and r["projects"][0]["revisions"] == ["Rev B (current)", "Rev A (retired)"]
+    g = run(server.project_get("garden node"))
+    assert [x["name"] for x in g["revisions"]] == ["Rev B", "Rev A"] and g["settings"]["profile"] == "Default"
+    c = g["revisions"][0]["controllers"][0]
+    assert c["limit_mv"] == 4200 and c["from"]["wake_threshold_ua"] == "project" and c["flash"] == "esp32"
+    assert [x["name"] for x in run(server.project_get("4", revision="rev a"))["revisions"]] == ["Rev A"]
+    with pytest.raises(ApiError, match="no revision"):
+        run(server.project_get("Garden node", revision="Rev Z"))
+    with pytest.raises(ApiError, match="no project"):
+        run(server.project_get("Nope"))
+    s = run(server.project_sensors())  # the bench's
+    assert s["revision"] == "Rev B" and s["sensors"][0] == {"id": "s1", "chip": "SHT4x", "bus": "i2c", "address": 68,
+                                                            "place": "0x44", "status": "replaced", "was": "HDC2010"}
 
 
 def test_sensor_library_tools_only_with_a_bus_module(calls):

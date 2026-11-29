@@ -18,15 +18,15 @@ T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 def test_resolve_streams_defaults_setting_and_board():
     assert resolve_streams(None, None) == {"uart": {"use": "main"}, "usb": {"use": "off"}}
     # the board's UART speed comes along for the UART
-    assert resolve_streams({}, {"uart_baud": 921600})["uart"] == {"use": "main", "baud": 921600}
+    assert resolve_streams({}, 921600)["uart"] == {"use": "main", "baud": 921600}
     # the setting picks another main log: the default one stays stored, as an extra log
-    got = resolve_streams({"usb": {"use": "main"}}, {"uart_baud": 115200})
+    got = resolve_streams({"usb": {"use": "main"}}, 115200)
     assert got == {"uart": {"use": "extra", "baud": 115200}, "usb": {"use": "main"}}
     assert resolve_streams({"usb": {"use": "main"}, "uart": {"use": "off"}}, None)["uart"] == {"use": "off"}
     # a module's source, by its id
     assert resolve_streams({"analyzer:uart0": {"use": "extra"}}, None)["analyzer:uart0"] == {"use": "extra"}
     # its speed: the setting's, else the board's while it's a log (the board's TX on an analyzer pin)
-    board = {"uart_baud": 230400}
+    board = 230400
     assert resolve_streams({"analyzer:uart0": {"use": "main"}}, board)["analyzer:uart0"] == {"use": "main", "baud": 230400}
     assert resolve_streams({"analyzer:uart0": {"use": "main", "baud": 9600}}, board)["analyzer:uart0"]["baud"] == 9600
     assert resolve_streams({"analyzer:uart0": {"use": "bus"}}, board)["analyzer:uart0"] == {"use": "bus"}  # a GPS
@@ -46,21 +46,25 @@ def test_check_streams():
             check_streams(bad)
 
 
-def test_put_streams(monkeypatch):
-    saved, pushed = {}, []
+def test_bench_streams(monkeypatch):
+    """The board on the bench decides the stream uses (its project → revision → controller) and the log speed; GET
+    /api/streams shows them, a module asks for its own, and the settings key can't be written around it."""
+    pushed = []
+    bench = {"controller": {"id": 7, "limit_mv": 4200}, "label": "Garden node · C6 #1",
+             "settings": {"streams": {"usb": {"use": "main"}}, "log_baud": 230400},
+             "from": {"streams": {"usb": "controller"}}, "revision": {"name": "Rev A", "status": "current"}}
 
     async def recording():
         return False
 
-    async def get_setting_value(key):
-        return saved.get(key)
+    async def active_bench():
+        return bench
+
+    async def bench_of(cid):
+        return bench if cid == 7 else None
 
     async def save_setting(key, value):
-        saved[key] = value
         return value
-
-    async def active_device():
-        return {"id": 1, "uart_baud": 230400}
 
     class Capture:
         async def put(self, path, json):
@@ -70,31 +74,34 @@ def test_put_streams(monkeypatch):
     async def capture_get(path, **params):
         return []
 
-    for name, fn in [("recording", recording), ("get_setting_value", get_setting_value), ("save_setting", save_setting),
-                     ("active_device", active_device), ("capture_get", capture_get)]:
+    for name, fn in [("recording", recording), ("active_bench", active_bench), ("bench_of", bench_of),
+                     ("save_setting", save_setting), ("capture_get", capture_get)]:
         monkeypatch.setattr(main, name, fn)
     monkeypatch.setattr(main, "capture", Capture())
     c = TestClient(main.app)
-    r = c.put("/api/streams", json={"streams": {"usb": {"use": "main"}}})
-    assert r.status_code == 200 and saved["streams"] == {"usb": {"use": "main"}}
-    assert pushed[-1] == ("/streams", {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}})
-    assert r.json()["resolved"]["usb"] == {"use": "main"}
-    assert c.put("/api/streams", json={"streams": {"uart": {"use": "main"}, "usb": {"use": "main"}}}).status_code == 422
-    assert c.put("/api/streams", json={"streams": {"Bad Id": {"use": "off"}}}).status_code == 422
-    assert c.put("/api/settings/streams", json={"value": {}}).status_code == 409  # only through /api/streams
+    r = c.get("/api/streams").json()
+    assert r["resolved"] == {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}}
+    assert r["bench"] == "Garden node · C6 #1" and r["from"] == {"usb": "controller"}
+    assert c.put("/api/bench", json={"controller_id": 7}).status_code == 200
+    assert pushed[0] == ("/ppk2/device", {"id": 7, "name": "Garden node · C6 #1", "max_mv": 4200})
+    assert pushed[1] == ("/streams", {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}})
+    assert c.put("/api/bench", json={"controller_id": 8}).status_code == 404
+    assert c.put("/api/settings/streams", json={"value": {}}).status_code == 409  # on the project
+    assert c.put("/api/settings/bench", json={"value": {}}).status_code == 409  # only through /api/bench
     assert c.put("/api/device/streams", json={}).status_code == 409  # not around the api to capture
     assert c.post("/api/device/modules/lines", json={}).status_code == 403  # modules only, through /api/modules
     # a module asks what its own sources are for
-    r = c.put("/api/streams", json={"streams": {"analyzer:uart0": {"use": "main"}}})
-    assert r.status_code == 200 and pushed[-1][1]["analyzer:uart0"] == {"use": "main", "baud": 230400}
+    bench["settings"]["streams"] = {"analyzer:uart0": {"use": "main"}}
     assert c.get("/api/modules/analyzer/streams").json() == {"uart0": {"use": "main", "baud": 230400}}
     assert c.get("/api/modules/nope/streams").status_code == 404
+    bench["revision"]["status"] = "retired"
+    assert c.put("/api/bench", json={"controller_id": 7}).status_code == 409
 
     async def busy():
         return True
 
     monkeypatch.setattr(main, "recording", busy)
-    assert c.put("/api/streams", json={"streams": {}}).status_code == 409
+    assert c.put("/api/bench", json={"controller_id": None}).status_code == 409
 
 
 class FakeLines:

@@ -14,7 +14,7 @@
   import RulesEditor from '../components/RulesEditor.svelte';
   import WhatIf from '../components/WhatIf.svelte';
   import { api, moduleBadges, type BatteryForm, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
-  import { fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime, fmtSpan, fmtStarted, splitLevel } from '../lib/format';
+  import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime, fmtSpan, fmtStarted, splitLevel } from '../lib/format';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
   import { settings } from '../lib/settings.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
@@ -135,7 +135,7 @@
   /** The analyzer stored messages (or decoded stretches) with this session. */
   const hasBus = $derived(!!(s?.events.i2c || s?.events.spi || s?.events.bus_window));
   $effect(() => {
-    const dev = s?.device_id;
+    const dev = s?.revision_id;
     if (!hasBus) return;
     library.ensure();
     if (dev != null) api.busChips(dev).then((c) => (busChips = c)).catch(() => {});
@@ -158,12 +158,12 @@
       ? `No bus messages here. The analyzer couldn't decode this part: ${busWindows.find((w) => w.missed)?.missed}.`
       : busWindows.length ? 'No bus traffic in this part of the recording (the analyzer decoded it, the bus was quiet).'
         : 'Nothing decoded in this part of the recording (only around wakes, see Settings → Modules: Decode in recordings).',
-    board: s?.device_name ?? undefined,
-    setChip: s?.device_id != null ? saveBusChip : undefined,
+    board: s ? boardOf(s) ?? undefined : undefined,
+    setChip: s?.revision_id != null ? saveBusChip : undefined,
     onhover: (h) => (busShade = h ? { a: h.a * P, b: h.b * P, label: h.label } : null),
   });
   async function saveBusChip(key: string, chip: BoardChip) {
-    const dev = s?.device_id;
+    const dev = s?.revision_id;
     if (dev == null) return;
     const next = { ...busChips };
     const name = (chip.name ?? '').trim();
@@ -517,7 +517,7 @@
             {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
             {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
           </h1>
-          <div class="meta">{#if s.device_name}{s.device_name} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
+          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href="#/projects/{s.project_id}{s.revision_id != null ? `?rev=${s.revision_id}` : ''}">{boardOf(s)}</a>{s.revision_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
         {/if}
       </div>
       {#if !editing}
@@ -787,6 +787,8 @@
   .crumb a { color: var(--muted); }
   h1 { margin: 4px 0 0; font-size: 22px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .meta { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .meta .board { color: var(--text); text-decoration: none; font-weight: 500; }
+  .meta .board:hover { text-decoration: underline; }
   .edit { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .edit .input { width: auto; flex: 1 1 200px; }
   .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

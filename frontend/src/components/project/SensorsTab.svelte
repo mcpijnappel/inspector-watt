@@ -1,0 +1,161 @@
+<script lang="ts">
+  // The revision's parts list (always shown, with or without the analyzer): each part's role, what fills it (a chip
+  // from the sensor library, or a plain part such as a soil probe), its name on the board and where it sits. Against
+  // the revision before: replaced, moved, added, and what's gone. Two chips at one I2C address are a clash. The Bus
+  // panel names what it decodes from this list.
+  import { api, type Project, type Revision, type Sensor } from '../../lib/api';
+  import { bus } from '../../lib/bus.svelte';
+  import { library, onBus } from '../../lib/chips.svelte';
+  import { hex } from '../../lib/projects';
+
+  let { project, rev, onchange }: { project: Project; rev: Revision; onchange: () => void } = $props();
+
+  // the library's "measures" tags, plus what non-sensors are for
+  const ROLES = ['temperature', 'humidity', 'pressure', 'gas', 'co2', 'light', 'spectral', 'uv', 'infrared', 'acceleration', 'rotation',
+    'magnetic', 'distance', 'current', 'voltage', 'power', 'battery', 'analog', 'switch', 'memory', 'clock', 'display', 'soil moisture', 'button'];
+  type Where = 'm' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | 'spi' | 'none';
+  type Row = { id?: string; role: string; name: string; chip: string; where: Where; addr: string; switch?: boolean; notes: string };
+  const WHERE: { id: Where; label: string }[] = [
+    { id: 'm', label: 'I2C main bus' }, ...[0, 1, 2, 3, 4, 5, 6, 7].map((p) => ({ id: String(p) as Where, label: `I2C switch port ${p}` })),
+    { id: 'spi', label: 'SPI (chip select)' }, { id: 'none', label: 'no bus' },
+  ];
+
+  // svelte-ignore state_referenced_locally
+  let rows = $state<Row[]>(toRows(rev.sensors));
+  let dirty = $state(false);
+  let busy = $state(false);
+  let error = $state('');
+  $effect(() => library.ensure());
+  $effect(() => bus.watch());
+
+  function toRows(list: Sensor[]): Row[] {
+    return list.map((s) => ({
+      id: s.id, role: s.role, name: s.name, chip: s.chip ?? '', notes: s.notes ?? '', switch: s.switch,
+      where: s.bus === 'i2c' ? (s.port == null ? 'm' : (String(s.port) as Where)) : s.bus === 'spi' ? 'spi' : 'none',
+      addr: s.address != null ? hex(s.address) : '',
+    }));
+  }
+  function parseAddr(t: string): number | null {
+    const v = t.trim().toLowerCase();
+    const n = v.startsWith('0x') ? parseInt(v.slice(2), 16) : /^\d+$/.test(v) ? parseInt(v, 10) : NaN;
+    return Number.isInteger(n) && n >= 0x03 && n <= 0x77 ? n : null;
+  }
+  const status = (id?: string) => rev.sensors.find((s) => s.id === id);
+  const clashIds = $derived(new Set(rev.clashes.flatMap((c) => c.ids)));
+
+  function setChip(r: Row, name: string) {
+    r.chip = name;
+    const c = library.get(name);
+    if (c) {
+      if (!r.role || ROLES.includes(r.role) || r.role.includes(',')) r.role = (c.body.tags ?? []).join(', ') || (c.body.category ?? '');
+      const i2c = onBus(c, 'i2c');
+      if (i2c && (r.where === 'none' || r.where === 'spi') && !onBus(c, 'spi')) r.where = 'm';
+      if (!i2c && onBus(c, 'spi')) r.where = 'spi';
+      if (r.where !== 'none' && r.where !== 'spi' && parseAddr(r.addr) == null && i2c?.addresses?.[0] != null) r.addr = hex(i2c.addresses[0]);
+    }
+    dirty = true;
+  }
+  const chipChoices = (r: Row) => {
+    const a = parseAddr(r.addr);
+    const fit = r.where === 'spi' ? library.spi : r.where === 'none' || a == null ? [] : library.at(a);
+    return { fit, rest: library.list.filter((c) => !fit.includes(c)) };
+  };
+
+  async function save() {
+    const out: Sensor[] = [];
+    for (const r of rows) {
+      const i2c = r.where !== 'spi' && r.where !== 'none';
+      const a = i2c ? parseAddr(r.addr) : null;
+      if (i2c && a == null) return void (error = `${r.name || r.chip || 'A part'}: ${r.addr || '(empty)'} is not an I2C address (0x03 to 0x77)`);
+      out.push({
+        ...(r.id ? { id: r.id } : {}), role: r.role.trim(), name: r.name.trim(), ...(r.chip ? { chip: r.chip } : {}), notes: r.notes,
+        bus: i2c ? 'i2c' : r.where === 'spi' ? 'spi' : 'none',
+        ...(i2c ? { address: a!, ...(r.where !== 'm' ? { port: Number(r.where) } : {}), ...(r.switch != null ? { switch: r.switch } : {}) } : {}),
+      });
+    }
+    busy = true;
+    error = '';
+    try {
+      await api.setSensors(rev.id, out);
+      dirty = false;
+      onchange();
+    } catch (e) {
+      error = (e as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<p class="muted small intro">The parts on {rev.name}: pick a chip from the sensor library, or add a plain part (a soil probe, a button).{#if bus.analyzer}{' '}The Bus panel names what it decodes from this list, and the Overview shows which parts answered.{/if}{#if rev.before}{' '}Compared with {rev.before}.{/if}</p>
+{#each rev.clashes as c (c.message)}<div class="s-banner warn">⚠ {c.message}</div>{/each}
+
+<section class="panel">
+  <div class="s-tablewrap">
+    <table class="s-table parts">
+      <thead><tr><th>Role</th><th>Part (sensor library)</th><th>Name on the board</th><th>Where</th><th>Address</th>{#if rev.before}<th>Since {rev.before}</th>{/if}<th>Notes</th><th></th></tr></thead>
+      <tbody>
+        {#each rows as r, i (i)}
+          {@const ch = chipChoices(r)}
+          {@const t = library.get(r.chip)}
+          {@const st = status(r.id)}
+          <tr class:clash={r.id && clashIds.has(r.id)}>
+            <td><input class="input sm role" list="roles" bind:value={r.role} oninput={() => (dirty = true)} placeholder="temperature" aria-label="Role" /></td>
+            <td>
+              <select class="input sm" value={r.chip} onchange={(e) => setChip(r, (e.target as HTMLSelectElement).value)} aria-label="Part">
+                <option value="">plain part</option>
+                {#if ch.fit.length}<optgroup label={r.where === 'spi' ? 'SPI chips' : 'Answers at this address'}>{#each ch.fit as c (c.id)}<option value={c.name}>{c.name}</option>{/each}</optgroup>{/if}
+                <optgroup label="All chips">{#each ch.rest as c (c.id)}<option value={c.name}>{c.name}</option>{/each}</optgroup>
+                {#if r.chip && !t}<option value={r.chip}>{r.chip} (not in the library)</option>{/if}
+              </select>
+              {#if t && !t.checked}<span class="tag warn" title="This table isn't checked yet">not checked</span>{/if}
+            </td>
+            <td><input class="input sm" bind:value={r.name} placeholder={r.chip || 'name'} maxlength="40" oninput={() => (dirty = true)} aria-label="Name" /></td>
+            <td><select class="input sm" bind:value={r.where} onchange={() => (dirty = true)} aria-label="Where">
+              {#each WHERE as w (w.id)}<option value={w.id}>{w.label}</option>{/each}
+            </select></td>
+            <td>{#if r.where === 'spi' || r.where === 'none'}<span class="faint">–</span>{:else}<input class="input sm mono addr" bind:value={r.addr} oninput={() => (dirty = true)} aria-label="Address" />{/if}</td>
+            {#if rev.before}
+              <td class="st">{#if !r.id || dirty && !st}<span class="faint">–</span>{:else if st?.status === 'replaced'}<span class="chg">replaced {st.was}</span>{:else if st?.status === 'moved'}<span class="chg">moved from {st.was}</span>{:else if st?.status === 'added'}<span class="add">added</span>{:else if st}<span class="faint">same</span>{/if}</td>
+            {/if}
+            <td><input class="input sm" bind:value={r.notes} maxlength="300" oninput={() => (dirty = true)} aria-label="Notes" /></td>
+            <td><button class="btn small ghost" type="button" aria-label="Remove" onclick={() => { rows.splice(i, 1); dirty = true; }}>×</button></td>
+          </tr>
+        {:else}
+          <tr><td colspan="8" class="s-empty">No parts yet. Add the sensors and chips on this revision, or let an agent do it from the schematic.</td></tr>
+        {/each}
+        {#each rev.removed as g (g.label + g.place)}
+          <tr class="gone"><td>{g.role || '–'}</td><td colspan={rev.before ? 4 : 4}><s>{g.label}</s> <span class="faint">{g.place}</span></td><td><span class="faint">removed in {rev.name}</span></td><td colspan="2"></td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+  <datalist id="roles">{#each ROLES as r (r)}<option value={r}></option>{/each}</datalist>
+  <div class="s-foot">
+    <button class="btn small" type="button" onclick={() => { rows.push({ role: '', name: '', chip: '', where: 'm', addr: '', notes: '' }); dirty = true; }}>Add part</button>
+    <span class="spacer"></span>
+    {#if error}<span class="error">{error}</span>{/if}
+    {#if dirty}
+      <button class="btn small ghost" type="button" onclick={() => { rows = toRows(rev.sensors); dirty = false; error = ''; }}>Undo</button>
+      <button class="btn small primary" type="button" disabled={busy} onclick={save}>Save parts</button>
+    {/if}
+  </div>
+</section>
+<p class="small faint">The role is what the part is there for: a part with the same role in the next revision shows as replaced. Agents can fill this list too (MCP <span class="mono">set_project_sensors</span>, with library edits allowed in Settings → Agents).</p>
+
+<style>
+  .intro { margin: 0; }
+  .parts { min-width: 940px; }
+  .parts td { vertical-align: middle; }
+  .sm { min-height: 30px; padding: 0 8px; font-size: 12.5px; width: auto; max-width: 100%; }
+  .role { width: 190px; }
+  .addr { width: 72px; }
+  tr.clash td { background: var(--warn-bg); }
+  tr.gone td { color: var(--faint); }
+  .st { white-space: nowrap; font-size: 12px; }
+  .chg { color: var(--accent); }
+  .add { color: var(--ok); }
+  .tag { font-size: 10.5px; padding: 0 6px; border-radius: 999px; margin-left: 6px; }
+  .tag.warn { background: var(--warn-bg); color: var(--warn); }
+  .faint { color: var(--faint); }
+</style>

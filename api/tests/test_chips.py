@@ -75,7 +75,9 @@ class FakeDb:
     """Just enough of the database for the chip routes."""
 
     def __init__(self):
-        self.rows, self.devices, self.mcp = {}, [{"id": 1, "name": "XIAO", "bus_chips": {"m:68": {"type": "SHT4x"}}}], {}
+        self.rows, self.mcp = {}, {}
+        self.revisions = [{"id": 1, "project_id": 1, "name": "Rev A", "status": "current", "notes": "", "overrides": {},
+                           "power": None, "sensors": [{"id": "s1", "role": "", "name": "", "chip": "SHT4x", "bus": "i2c", "address": 68}]}]
 
     async def q_one(self, sql, p=None):
         r = await self.q_all(sql, p)
@@ -83,13 +85,18 @@ class FakeDb:
 
     async def q_all(self, sql, p=None):
         s = " ".join(sql.split())
-        if s.startswith("SELECT name, bus_chips FROM devices"):
-            return self.devices
-        if s.startswith("SELECT id, bus_chips FROM devices"):
-            return self.devices
-        if s.startswith("UPDATE devices SET bus_chips"):
-            next(d for d in self.devices if d["id"] == p[1])["bus_chips"] = p[0].obj
-            return [{"id": p[1], "bus_chips": p[0].obj}]
+        if s.startswith("SELECT p.name || ' · ' || r.name AS name, r.sensors FROM revisions"):
+            return [{"name": f"XIAO · {r['name']}", "sensors": r["sensors"]} for r in self.revisions]
+        if s.startswith("SELECT id, sensors FROM revisions"):
+            return self.revisions
+        if s.startswith("UPDATE revisions SET sensors"):
+            r = next((d for d in self.revisions if d["id"] == p[1]), None)
+            if r is None:
+                return []
+            r["sensors"] = p[0].obj
+            return [{"id": p[1], "sensors": p[0].obj}]
+        if "FROM revisions WHERE id = %s" in s:
+            return [r for r in self.revisions if r["id"] == p[0]]
         if s.startswith("SELECT lower(name) AS n, name, body FROM chip_types"):
             return [{"n": r["name"].lower(), "name": r["name"], "body": r["body"]} for r in self.rows.values()]
         if "lower(name) = lower(%s) AND id <>" in s:
@@ -162,15 +169,15 @@ def test_people_and_agents_write_differently(db):
     assert c.put(f"/api/chips/{r['id']}", json=SHT, headers=AGENT).json()["checked"] is False
     assert c.put(f"/api/chips/{r['id']}", json=SHT).json()["checked"] is True
     # the boards that use it
-    assert c.get("/api/chips").json()[0]["boards"] == ["XIAO"]
+    assert c.get("/api/chips").json()[0]["boards"] == ["XIAO · Rev A"]
 
 
 def test_a_new_name_follows_on_the_boards(db):
     c = TestClient(main.app)
     cid = c.post("/api/chips", json=SHT).json()["id"]
-    assert c.put(f"/api/chips/{cid}", json={**SHT, "name": "SHT40"}).json()["boards"] == ["XIAO"]
-    assert db.devices[0]["bus_chips"] == {"m:68": {"type": "SHT40"}}
-    assert c.delete(f"/api/chips/{cid}").json() == {"deleted": cid, "boards": ["XIAO"]}
+    assert c.put(f"/api/chips/{cid}", json={**SHT, "name": "SHT40"}).json()["boards"] == ["XIAO · Rev A"]
+    assert db.revisions[0]["sensors"][0]["chip"] == "SHT40"
+    assert c.delete(f"/api/chips/{cid}").json() == {"deleted": cid, "boards": ["XIAO · Rev A"]}
 
 
 def test_seeding_adds_only_missing_chips(db):
@@ -212,18 +219,22 @@ def test_built_ins_are_checked_and_can_be_restored(db):
     assert own["built_in"] is False and c.post(f"/api/chips/{own['id']}/restore").status_code == 409
 
 
-def test_board_chip_keys():
-    from api.main import BusChip, check_bus_chips
-    assert check_bus_chips({"spi": BusChip(type="LIS3DH"), "m:68": BusChip(name="t")}) == {"spi": {"name": "", "type": "LIS3DH"}, "m:68": {"name": "t"}}
-    with pytest.raises(Exception):
-        check_bus_chips({"spi:2": BusChip(type="x")})
-
-
 def test_a_board_chip_needs_its_bus_in_the_library(db):
     c = TestClient(main.app)
     c.post("/api/chips", json=SHT)
     c.post("/api/chips", json={"name": "LIS3DH", "buses": [{"bus": "i2c", "addresses": [0x18]}, {"bus": "spi", "inc_bit": 0x40}]})
-    assert c.put("/api/devices/1/bus-chips", json={"spi": {"type": "sht4x"}}).status_code == 422  # SHT4x: I2C only
-    r = c.put("/api/devices/1/bus-chips", json={"spi": {"type": "lis3dh"}, "m:68": {"type": "SHT4X"}})
+    assert c.put("/api/revisions/1/bus-chips", json={"spi": {"type": "sht4x"}}).status_code == 422  # SHT4x: I2C only
+    r = c.put("/api/revisions/1/bus-chips", json={"spi": {"type": "lis3dh"}, "m:68": {"type": "SHT4X"}})
     assert r.json() == {"spi": {"name": "", "type": "LIS3DH"}, "m:68": {"name": "", "type": "SHT4x"}}  # the library's spelling
-    assert c.put("/api/devices/1/bus-chips", json={"m:68": {"type": "Nope"}}).status_code == 422
+    assert db.revisions[0]["sensors"][1] == {"id": "s2", "role": "", "name": "", "chip": "LIS3DH", "bus": "spi", "notes": ""}
+    assert c.put("/api/revisions/1/bus-chips", json={"m:68": {"type": "Nope"}}).status_code == 422
+    assert c.put("/api/revisions/2/bus-chips", json={}).status_code == 404
+    assert c.put("/api/revisions/1/bus-chips", json={"z:68": {"name": "x"}}).status_code == 422
+    # agents: only with library edits allowed (Settings → Agents), and never the rest of a project
+    assert c.put("/api/revisions/1/sensors", json=[], headers=AGENT).status_code == 403
+    assert c.put("/api/revisions/1/bus-chips", json={}, headers=AGENT).status_code == 403
+    db.mcp["library"] = True
+    assert c.put("/api/revisions/1/sensors", json=[{"name": "Soil probe", "role": "soil moisture"}], headers=AGENT).json() == [
+        {"id": "s1", "role": "soil moisture", "name": "Soil probe", "bus": "none", "notes": ""}]
+    assert c.put("/api/revisions/1", json={"name": "Rev A"}, headers=AGENT).status_code == 403
+    assert c.post("/api/projects", json={"name": "x"}, headers=AGENT).status_code == 403

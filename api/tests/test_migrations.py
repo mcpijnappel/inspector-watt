@@ -30,6 +30,7 @@ def test_migrations_build_on_an_empty_database():
                 q = lambda sql, p=None: c.execute(sql, p)  # noqa: E731
                 done = [r["version"] for r in await (await q("SELECT version FROM schema_migrations ORDER BY 1")).fetchall()]
                 assert done[0] == "000_schema.sql" and "013_log_lines.sql" in done and "014_controller_library.sql" in done
+                assert done[-1] == "015_projects.sql"
                 assert (await (await q("SELECT to_regclass('uart_lines') AS t")).fetchone())["t"] is None
                 cols = [r["column_name"] for r in await (await q(
                     "SELECT column_name FROM information_schema.columns WHERE table_name = 'log_lines' "
@@ -62,6 +63,25 @@ def test_migrations_build_on_an_empty_database():
                     await q("DELETE FROM controller_types WHERE name = 'ESP32-C6'")
                 with pytest.raises(Exception):  # a board needs what it's built on
                     await q("INSERT INTO controller_types (kind, name, body) VALUES ('board', 'x', '{}')")
+                # projects (015): devices are gone; a project → revisions → controllers, sessions point at them
+                assert (await q_one("SELECT to_regclass('devices') AS t"))["t"] is None
+                pid = (await q_one("INSERT INTO projects (name) VALUES ('Garden node') RETURNING id"))["id"]
+                rid = (await q_one("INSERT INTO revisions (project_id, name) VALUES (%s, 'Rev A') RETURNING id", (pid,)))["id"]
+                with pytest.raises(Exception):  # one current revision per project
+                    await q("INSERT INTO revisions (project_id, name) VALUES (%s, 'Rev B')", (pid,))
+                await q("INSERT INTO revisions (project_id, name, status) VALUES (%s, 'Rev B', 'old')", (pid,))
+                with pytest.raises(Exception):  # names are unique per project, whatever the case
+                    await q("INSERT INTO revisions (project_id, name, status) VALUES (%s, 'rev b', 'old')", (pid,))
+                xiao = (await q_one("SELECT id FROM controller_types WHERE name = 'XIAO ESP32C6'"))["id"]
+                cid = (await q_one("INSERT INTO controllers (revision_id, name, type_id) VALUES (%s, 'C6 #1', %s) "
+                                   "RETURNING id", (rid, xiao)))["id"]
+                with pytest.raises(Exception):  # a library entry a real board is built on stays
+                    await q("DELETE FROM controller_types WHERE id = %s", (xiao,))
+                await q("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s WHERE id = %s",
+                        (pid, rid, cid, sid))
+                await q("DELETE FROM projects WHERE id = %s", (pid,))  # its revisions and boards go, the session stays
+                s = await q_one("SELECT project_id, revision_id, controller_id FROM sessions WHERE id = %s", (sid,))
+                assert s == {"project_id": None, "revision_id": None, "controller_id": None}
         finally:
             await pool.close()
 

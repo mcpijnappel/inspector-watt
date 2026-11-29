@@ -4,6 +4,8 @@
   import TopBar from './components/TopBar.svelte';
   import Compare from './routes/Compare.svelte';
   import Live from './routes/Live.svelte';
+  import Project from './routes/Project.svelte';
+  import Projects from './routes/Projects.svelte';
   import Session from './routes/Session.svelte';
   import Sessions from './routes/Sessions.svelte';
   import Settings from './routes/Settings.svelte';
@@ -34,6 +36,10 @@
   {#key router.route.query.toString()}<Sessions />{/key}
 {:else if router.route.name === 'settings'}
   <Settings section={router.route.section} />
+{:else if router.route.name === 'projects'}
+  <Projects />
+{:else if router.route.name === 'project' && router.route.id != null}
+  {#key router.route.id}<Project id={router.route.id} tab={router.route.section} />{/key}
 {:else}
   <!-- keyed: following a new compare link (e.g. from the session list) starts fresh -->
   {#key router.route.query.toString()}<Compare />{/key}

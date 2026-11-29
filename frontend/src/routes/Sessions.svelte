@@ -1,8 +1,7 @@
 <script lang="ts">
   import Sparkline from '../components/Sparkline.svelte';
-  import { api, moduleBadges, type SessionSummary } from '../lib/api';
+  import { api, moduleBadges, type ProjectSummary, type SessionSummary } from '../lib/api';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
-  import { devices } from '../lib/devices.svelte';
   import { live } from '../lib/live.svelte';
   import { router } from '../lib/router.svelte';
 
@@ -11,9 +10,19 @@
   let error = $state('');
   let query = $state('');
   let kind = $state<'all' | 'detail' | 'soak'>('all');
-  /** Device filter: from the Devices page link (?device=), or picked here. */
-  let device = $state<number | 'all'>(Number(router.route.query.get('device')) || 'all');
-  $effect(() => devices.ensure());
+  /** Project and controller filters: from a project's link (?project=&controller=), or picked here. */
+  let project = $state<number | 'all'>(Number(router.route.query.get('project')) || 'all');
+  let controller = $state<number | 'all'>(Number(router.route.query.get('controller')) || 'all');
+  let projects = $state<ProjectSummary[]>([]);
+  $effect(() => void api.projects().then((p) => (projects = p)).catch(() => {}));
+  /** The controllers this project's sessions ran on (also ones deleted since: their sessions keep the name). */
+  const controllers = $derived.by(() => {
+    const seen = new Map<number, string>();
+    for (const s of sessions) if (s.project_id === project && s.controller_id != null && !seen.has(s.controller_id))
+      seen.set(s.controller_id, `${s.controller_name}${s.revision_name ? ` (${s.revision_name})` : ''}`);
+    return [...seen].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label));
+  });
+  $effect(() => { if (project === 'all' || (sessions.length && !controllers.some((c) => c.id === controller))) controller = 'all'; });
   let picked = $state<number[]>([]);
   let confirmDelete = $state<number | null>(null);
 
@@ -35,7 +44,7 @@
   });
 
   const shown = $derived(
-    sessions.filter((s) => (kind === 'all' || s.kind === kind) && (device === 'all' || s.device_id === device) && (!query.trim() || `${s.name} ${s.notes}`.toLowerCase().includes(query.trim().toLowerCase()))),
+    sessions.filter((s) => (kind === 'all' || s.kind === kind) && (project === 'all' || s.project_id === project) && (controller === 'all' || s.controller_id === controller) && (!query.trim() || `${s.name} ${s.notes}`.toLowerCase().includes(query.trim().toLowerCase()))),
   );
   const totalRaw = $derived(sessions.reduce((a, s) => a + (s.raw_bytes ?? 0), 0));
   const recordingId = $derived(live.status?.session?.active ? live.status.session.session?.id : undefined);
@@ -69,10 +78,16 @@
       <button type="button" aria-pressed={kind === 'detail'} onclick={() => (kind = 'detail')}>Detail</button>
       <button type="button" aria-pressed={kind === 'soak'} onclick={() => (kind = 'soak')}>Soak</button>
     </div>
-    {#if devices.list.length > 1 || device !== 'all'}
-      <select class="devsel" bind:value={device} aria-label="Device">
-        <option value="all">All devices</option>
-        {#each devices.list as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
+    {#if projects.length > 1 || project !== 'all'}
+      <select class="devsel" bind:value={project} aria-label="Project">
+        <option value="all">All projects</option>
+        {#each projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+      </select>
+    {/if}
+    {#if project !== 'all' && controllers.length > 1}
+      <select class="devsel" bind:value={controller} aria-label="Controller">
+        <option value="all">All controllers</option>
+        {#each controllers as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
       </select>
     {/if}
     <span class="spacer"></span>
@@ -88,6 +103,7 @@
         <tr>
           <th scope="col" class="sel"><span class="sr-only">Select</span></th>
           <th scope="col">Session</th>
+          <th scope="col">Board</th>
           <th scope="col">Kind</th>
           <th scope="col">Started</th>
           <th scope="col" class="num">Duration</th>
@@ -108,7 +124,13 @@
               {#if s.status === 'running'}<span class="badge rec">{s.id === recordingId ? 'recording' : 'running'}</span>{/if}
               {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
               {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
-              {#if s.notes || (s.device_name && devices.list.length > 1)}<div class="notes">{[devices.list.length > 1 ? s.device_name : null, s.notes].filter(Boolean).join(' · ')}</div>{/if}
+              {#if s.notes}<div class="notes">{s.notes}</div>{/if}
+            </td>
+            <td class="board">
+              {#if s.controller_name || s.project_name}
+                <span class="ctl">{s.controller_name ?? '–'}</span>
+                <div class="notes">{[project === 'all' ? s.project_name : null, s.revision_name].filter(Boolean).join(' · ')}</div>
+              {:else}<span class="faint">–</span>{/if}
             </td>
             <td><span class="badge {s.kind}">{s.kind}</span></td>
             <td class="mono muted">{fmtStarted(s.started_at)}</td>
@@ -133,7 +155,7 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="11" class="empty">{loaded ? (sessions.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
+          <tr><td colspan="12" class="empty">{loaded ? (sessions.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -150,7 +172,7 @@
   a[aria-disabled='true'] { opacity: 0.55; pointer-events: none; }
   .banner.bad { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .tablewrap { overflow-x: auto; }
-  table { width: 100%; min-width: 1100px; border-collapse: collapse; }
+  table { width: 100%; min-width: 1200px; border-collapse: collapse; }
   th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 12px 8px; }
   td { padding: 10px 8px; border-top: 1px solid var(--line); vertical-align: middle; font-size: 13px; }
   th:first-child, td:first-child { padding-left: 16px; }
@@ -162,6 +184,9 @@
   .name { font-weight: 600; color: var(--text); text-decoration: none; font-size: 14px; }
   .name:hover { text-decoration: underline; }
   .notes { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .board { white-space: nowrap; }
+  .board .ctl { font-weight: 500; }
+  .faint { color: var(--faint); }
   .devsel { min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-left: 6px; }
   td > .badge { margin-left: 0; }

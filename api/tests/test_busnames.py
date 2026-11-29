@@ -14,6 +14,10 @@ def i2c(t, addr, *parts, nack=False):
 LIB = {c["name"].lower(): {**table(c), "name": c["name"]} for c in BUILT_IN}
 CHIPS = {"m:112": {"name": "", "type": "TCA9548A"}, "m:68": {"name": "", "type": "SHT4x"},
          "2:16": {"name": "VEML north", "type": "VEML7700"}}
+# the same as a revision's parts list
+SENSORS = [{"id": "s1", "name": "", "chip": "TCA9548A", "bus": "i2c", "address": 112},
+           {"id": "s2", "name": "", "chip": "SHT4x", "bus": "i2c", "address": 68},
+           {"id": "s3", "name": "VEML north", "chip": "VEML7700", "bus": "i2c", "port": 2, "address": 16}]
 
 
 def test_formulas_like_the_web_ui():
@@ -56,7 +60,7 @@ def test_port_unknown_until_the_switch_speaks_and_repeats_fold():
 
 def test_endpoint_reads_the_sessions_board(monkeypatch):
     async def get_session(sid):
-        return {"id": sid, "name": "s", "device_id": 1, "device_name": "XIAO", "duration_s": 10.0}
+        return {"id": sid, "name": "s", "revision_id": 1, "project_name": "XIAO", "duration_s": 10.0}
 
     rows = [{"seq": 1, "module": "analyzer:1", "kind": "i2c", "start_idx": 1100, "end_idx": 1150,
              "data": {"addr": 0x44, "nack": False, "parts": [{"rw": "W", "addr": 0x44, "bytes": [0xFD]}]}},
@@ -73,7 +77,7 @@ def test_endpoint_reads_the_sessions_board(monkeypatch):
         return [r for r in rows if params["a"] <= r["start_idx"] < params["b"]][: params["n"]]
 
     async def q_one(sql, params=None):
-        return {"bus_chips": CHIPS}
+        return {"sensors": SENSORS}
 
     async def bus_sources():  # from the modules' provides (the analyzer: buses i2c, spi)
         return ["analyzer"], ["i2c", "spi"]

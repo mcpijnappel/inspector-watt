@@ -4,13 +4,13 @@
   import { live } from '../lib/live.svelte';
   import { router } from '../lib/router.svelte';
   import { theme } from '../lib/theme.svelte';
-  import { devices } from '../lib/devices.svelte';
-  import DeviceMenu from './DeviceMenu.svelte';
+  import { bench } from '../lib/bench.svelte';
+  import BenchMenu from './BenchMenu.svelte';
   import AgentChip from './AgentChip.svelte';
   import UsbChip from './UsbChip.svelte';
 
   let deviceOpen = $state(false);
-  $effect(() => devices.ensure());
+  $effect(() => bench.ensure());
 
   let stopping = $state(false);
   let error = $state('');
@@ -23,6 +23,7 @@
     { href: '#/live', name: 'live', label: 'Live' },
     { href: '#/sessions', name: 'sessions', label: 'Sessions' },
     { href: '#/compare', name: 'compare', label: 'Compare' },
+    { href: '#/projects', name: 'projects', label: 'Projects' },
   ];
   const themeLabel = $derived(theme.mode === 'system' ? 'Theme: system' : theme.mode === 'dark' ? 'Theme: dark' : 'Theme: light');
 
@@ -47,7 +48,7 @@
   </a>
   <nav aria-label="Main">
     {#each nav as n (n.name)}
-      <a href={n.href} class:active={router.route.name === n.name || (n.name === 'sessions' && router.route.name === 'session')} aria-current={router.route.name === n.name ? 'page' : undefined}>{n.label}</a>
+      <a href={n.href} class:active={router.route.name === n.name || (n.name === 'sessions' && router.route.name === 'session') || (n.name === 'projects' && router.route.name === 'project')} aria-current={router.route.name === n.name ? 'page' : undefined}>{n.label}</a>
     {/each}
   </nav>
   <span class="spacer"></span>
@@ -68,12 +69,12 @@
       <UsbChip />
       <div class="anchor">
         <button class="chip power" type="button" aria-expanded={deviceOpen} onclick={() => (deviceOpen = !deviceOpen)}
-          title="Device on the bench (switch power on the Live page)">
-          <span class="dot" class:ok={p.dut_power}></span><span class="dname">{devices.active?.name ?? 'No device'}</span>
+          title={`On the bench${bench.now ? `: ${bench.now.label} (${bench.now.revision.name}, ${bench.now.controller.type.name})` : ''}. Switch power on the Live page.`}>
+          <span class="dot" class:ok={p.dut_power}></span><span class="dname">{bench.now?.label ?? 'No board'}</span>
           · {p.dut_power == null ? '?' : p.dut_power ? `on ${((p.voltage_mv ?? 0) / 1000).toFixed(2)} V` : 'off'}
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
-        {#if deviceOpen}<DeviceMenu onclose={() => (deviceOpen = false)} />{/if}
+        {#if deviceOpen}<BenchMenu onclose={() => (deviceOpen = false)} />{/if}
       </div>
     {/if}
   </div>
@@ -110,7 +111,7 @@
   .devices, .rec { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .power { color: var(--text); }
   .anchor { position: relative; }
-  .dname { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dname { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: 13px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .full { flex-basis: 100%; }
   .gear { color: var(--text); text-decoration: none; }

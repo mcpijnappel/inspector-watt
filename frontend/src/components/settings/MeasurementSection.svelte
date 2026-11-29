@@ -136,7 +136,7 @@
       <div class="item">
         <div class="txt">
           <strong>Voltage limit</strong>
-          <span class="muted small">Nothing goes above it, whatever a device says; each device can set a lower one in <a href="#/settings/devices">Devices</a>. Agents can't change it.</span>
+          <span class="muted small">Nothing goes above it, whatever a board says; each project's controller has its own lower one (<a href="#/projects">Projects</a>). Agents can't change it.</span>
           {#if saved === 'limit'}<span class="faint small">Saved.</span>{/if}
         </div>
         <span class="mono limit">{V(m.max_voltage_mv)}</span>

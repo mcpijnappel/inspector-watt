@@ -52,11 +52,12 @@ def allowed(method: str, path: str) -> bool:
         return method == "POST"
     if re.fullmatch(r"/api/controllers/\d+", path):
         return method == "PUT"
-    if re.fullmatch(r"/api/devices/\d+/bus-chips", path):
+    # A project revision's parts list (sensors); projects, revisions and their boards stay read-only.
+    if re.fullmatch(r"/api/revisions/\d+/(sensors|bus-chips)", path):
         return method == "PUT"
     if path == "/api/modules/analyzer/decode":
         return method == "POST"
-    if path.startswith("/api/device/") or path in ("/api/sessions", "/api/sessions/stop") or path.startswith("/api/devices"):
+    if path.startswith("/api/device/") or path in ("/api/sessions", "/api/sessions/stop") or path == "/api/bench":
         return False
     if path.startswith("/api/profiles"):
         return method in ("POST", "PUT")

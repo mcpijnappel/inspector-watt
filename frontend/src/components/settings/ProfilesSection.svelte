@@ -1,14 +1,14 @@
 <script lang="ts">
   // Phase-rule profiles (one per firmware): rename, edit rules and cycle types, duplicate, delete; and the record
   // presets.
-  import { api, type Preset, type Profile, type SessionSummary } from '../../lib/api';
-  import { devices } from '../../lib/devices.svelte';
+  import { api, type Preset, type Profile, type ProjectSummary, type SessionSummary } from '../../lib/api';
   import RulesEditor from '../RulesEditor.svelte';
   import SectionHead from './SectionHead.svelte';
 
   let profiles = $state<Profile[]>([]);
   let sessions = $state<SessionSummary[]>([]);
   let presets = $state<Preset[]>([]);
+  let projects = $state<ProjectSummary[]>([]);
   let error = $state('');
   let confirmDelete = $state<number | null>(null);
   let confirmPreset = $state<number | null>(null);
@@ -18,8 +18,7 @@
 
   async function load() {
     try {
-      [profiles, sessions, presets] = await Promise.all([api.profiles(), api.sessions(), api.presets()]);
-      await devices.load();
+      [profiles, sessions, presets, projects] = await Promise.all([api.profiles(), api.sessions(), api.presets(), api.projects()]);
     } catch (e) {
       error = (e as Error).message;
     }
@@ -27,7 +26,8 @@
   $effect(() => void load());
 
   const usedBy = (p: Profile) => sessions.filter((s) => s.profile_id === p.id);
-  const deviceNames = (p: Profile) => devices.list.filter((d) => d.profile_id === p.id).map((d) => d.name);
+  // the projects whose new sessions get it (a revision or controller may pick another one)
+  const projectNames = (p: Profile) => projects.filter((x) => x.profile_id === p.id).map((x) => x.name);
 
   async function act(fn: () => Promise<unknown>) {
     error = '';
@@ -81,7 +81,7 @@
 
   {#each profiles as p (p.id)}
     {@const used = usedBy(p)}
-    {@const devs = deviceNames(p)}
+    {@const devs = projectNames(p)}
     <section class="panel card" aria-label={p.name}>
       <div class="top">
         {#if renaming === p.id}
