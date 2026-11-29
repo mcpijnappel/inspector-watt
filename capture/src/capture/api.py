@@ -236,9 +236,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def buffer_info() -> dict:
         r = svc.ring
         end = r.end
-        off = svc.clock.offset
         # Unix time of sample `end`, so clients can turn stream indices into clock times.
-        end_wall = None if off is None else time.time() - (time.monotonic() - (off + end * SAMPLE_PERIOD_S))
+        end_wall = svc.clock.wall_at(end)
         return {"generation": r.generation, "start_idx": r.start, "end_idx": end, "end_wall": end_wall,
                 "sample_period_s": SAMPLE_PERIOD_S, "capacity": r.capacity}
 

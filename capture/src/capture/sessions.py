@@ -135,17 +135,15 @@ class SessionManager:
             time.sleep(0.05)
 
     def _wall_of(self, stream_idx: int) -> datetime:
-        mono = self.svc.clock.offset + stream_idx * SAMPLE_PERIOD_S
-        return datetime.fromtimestamp(time.time() - (time.monotonic() - mono), timezone.utc)
+        return datetime.fromtimestamp(self.svc.clock.wall_at(stream_idx), timezone.utc)
 
     def _wall_t(self, stream_idx: int) -> float | None:
         """Unix time of a stream index on this machine's clock (what modules use), or None without a PPK2 clock."""
-        off = self.svc.clock.offset
-        return None if off is None else time.time() - (time.monotonic() - (off + stream_idx * SAMPLE_PERIOD_S))
+        return self.svc.clock.wall_at(stream_idx)
 
     def _stream_idx_of(self, wall: datetime) -> int:
-        mono = time.monotonic() - (time.time() - wall.timestamp())
-        return round((mono - self.svc.clock.offset) / SAMPLE_PERIOD_S)
+        clock = self.svc.clock
+        return round((clock.mono_of(wall.timestamp()) - clock.offset) / SAMPLE_PERIOD_S)
 
     # commands --------------------------------------------------------------------------------------------
     def start_session(self, name: str, cfg: SessionConfig, notes: str = "") -> dict:
@@ -433,7 +431,6 @@ class SessionManager:
         """At startup: the device on the bench (voltage limit), and saved settings (idle power-off, spike
         filter); the api sets them and keeps them in the database."""
         try:
-            d = self.store.active_device()
             saved = self.store.saved_settings()
         except Exception:  # database not there yet, or the api hasn't created the tables yet: next tick
             return
@@ -442,8 +439,16 @@ class SessionManager:
             self.apply_settings(saved)
             log.info("saved settings: %s", saved)
         self._device_loaded = True
-        if d and self.svc.ppk2.device is None:  # the api may have pushed it already
-            self.svc.set_device(dict(d))
+        if self.svc.device_pushed:  # the api said it already
+            return
+        try:
+            d = self.store.active_device()
+        except Exception as e:  # must not hold back the saved settings above; the one kept from before stays
+            log.warning("bench board not read from the database (keeping %s): %s", self.svc.ppk2.device, e)
+            return
+        # The database wins over the kept one: an edit saved while capture was down never reached it.
+        self.svc.set_device(dict(d) if d else None, pushed=False)
+        if d:
             log.info("device '%s' (limit %d mV)", d["name"], d["max_mv"])
 
     def _try_recover(self) -> bool:

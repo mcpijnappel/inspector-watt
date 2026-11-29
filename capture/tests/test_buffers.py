@@ -3,6 +3,7 @@ import numpy as np
 from capture.clocksync import ClockSync
 from capture.ringbuffer import RingBuffer, bin_stats, to_json_list
 from capture.lines import LineLog, LineSplitter
+from capture.service import RateMeter
 
 
 def test_ring_wraps_and_reads_by_absolute_index():
@@ -80,3 +81,27 @@ def test_line_splitter_backdates_lines_within_one_read():
     out = s.feed(b"aaaa\nbb\n", 10.0, 100.0)  # 8 bytes, last byte arrived at t=10.0
     assert [round(t, 6) for t, _, _ in out] == [9.993, 9.998]
     assert [raw for _, _, raw in out] == [b"aaaa\n", b"bb\n"]
+
+
+def test_rate_meter_drops_to_zero_when_data_stops():
+    m = RateMeter(window_s=5.0)
+    m.add(100.0, 0)
+    m.add(101.0, 100_000)
+    assert m.rate(now=101.5) == 100_000
+    assert m.rate(now=106.5) == 0.0  # nothing for a whole window: not the last rate forever
+
+
+def test_clock_wall_offset_is_held_through_read_jitter_and_follows_a_clock_step(monkeypatch):
+    import capture.clocksync as cs
+    clock = ClockSync()
+    clock.observe(100.0, 0)  # sample 0 at monotonic 100 s
+    now = {"wall": 1_000_000.0, "mono": 50.0}
+    monkeypatch.setattr(cs.time, "time", lambda: now["wall"])
+    monkeypatch.setattr(cs.time, "monotonic", lambda: now["mono"])
+    first = clock.wall_at(100_000)
+    assert abs(first - (1_000_000.0 - 50.0 + 101.0)) < 1e-9
+    now["mono"] += 15e-6  # the two clocks read 15 µs apart this time (a busy machine)
+    assert clock.wall_at(100_000) == first  # same sample, same unix time
+    assert clock.index_at(clock.mono_of(first)) == 100_000
+    now["wall"] += 2.0  # the wall clock was set (NTP): follow it
+    assert abs(clock.wall_at(100_000) - (first + 2.0 - 15e-6)) < 1e-9

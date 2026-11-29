@@ -1,9 +1,13 @@
+import time
+
 import numpy as np
 import pytest
 
 from capture.ppk2 import (
     ADC_MULT,
+    SAMPLE_RATE_HZ,
     Calibration,
+    Cmd,
     Decoder,
     PowerMode,
     dut_power_command,
@@ -11,6 +15,8 @@ from capture.ppk2 import (
     power_mode_command,
     voltage_command,
 )
+from capture.ringbuffer import RingBuffer
+from capture.sim import SimPPK2Serial
 
 # Real metadata from the user's PPK2 (shortened float digits).
 REAL_META = """Calibrated: 0
@@ -121,6 +127,35 @@ def test_gap_across_chunks_and_counter_wrap():
     dec.feed(np.array([words(1, 0, c) for c in range(60, 64)], "<u4").tobytes())
     blk = dec.feed(np.array([words(1, 0, c) for c in (1, 2)], "<u4").tobytes())  # 0 missing after wrap
     assert blk.lost == 1 and np.isnan(blk.current[0])
+
+
+def test_sim_stream_runs_past_2_pow_32_samples():
+    # ~12 h at 100 kS/s. The sim used to add the running count to a uint32 array, which numpy 2 refuses
+    # (OverflowError) once the count reaches 2^32, and the reader thread died with the live view frozen.
+    sim = SimPPK2Serial(timeout=0.01)
+    sim.write(bytes([Cmd.AVERAGE_START]))
+    shift = 2**32 - 2000
+    sim._produced = shift
+    sim._t_ref -= shift / SAMPLE_RATE_HZ
+    dec = Decoder(sim._cal, vdd_mv=3000, spike_filter=False)
+    ring = RingBuffer(100_000)
+    ring.skip(shift)  # the buffer index is as far along as the stream
+    lost = gaps = 0
+    deadline = time.monotonic() + 5
+    while ring.end < 2**32 + 5000:
+        assert time.monotonic() < deadline
+        blk = dec.feed(sim.read(65536))
+        ring.append(blk.current, blk.logic)
+        lost, gaps = lost + blk.lost, gaps + blk.gaps
+    assert lost == 0 and gaps == 0 and sim._produced > 2**32
+    start, cur, _ = ring.read(2**32 - 1000, 2**32 + 1000)
+    assert start == 2**32 - 1000 and len(cur) == 2000 and not np.isnan(cur).any()
+
+
+def test_encode_samples_counter_wraps_for_large_start():
+    for start in (2**32 - 3, 2**32, 2**40 + 7):
+        w = np.frombuffer(encode_samples(np.full(6, 1e-3), start), "<u4")
+        assert list((w >> 18) & 0x3F) == [(start + i) & 0x3F for i in range(6)]
 
 
 def test_single_corrupt_sample_is_blanked_not_a_gap():
