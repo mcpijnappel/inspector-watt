@@ -8,7 +8,7 @@
 // Paused: the view is frozen at a moment; window changes, zooming and selections fetch exact data for that
 // moment from the capture service's RAM buffer (the last 5 minutes).
 
-import { api, type BufferWindow, type LogLine, type RangeStats, type Status } from './api';
+import { api, type BufferWindow, type InstrumentInfo, type LogLine, type RangeStats, type Status } from './api';
 
 export const PERIOD = 1e-5;
 const POINTS = 1500; // bins across the visible window
@@ -18,9 +18,9 @@ export const BUFFER_S = 300;
 export type LiveLine = LogLine & { x: number | null };
 export type Range = { a: number; b: number }; // stream seconds
 
-type PpkMsg = { type: 'ppk'; generation: number; start: number; bin_samples: number; min: (number | null)[]; max: (number | null)[]; mean: (number | null)[] };
+type CurrentMsg = { type: 'current'; generation: number; start: number; bin_samples: number; min: (number | null)[]; max: (number | null)[]; mean: (number | null)[] };
 type LinesMsg = { type: 'lines'; source: string; lines: LogLine[] };
-type StatusMsg = { type: 'status'; ppk2: Status['ppk2']; sources: Status['sources']; main_log: Status['main_log']; flash?: Status['flash'] };
+type StatusMsg = { type: 'status'; flash?: Status['flash'] } & Pick<Status, 'instruments' | 'meter' | 'power' | 'sources' | 'main_log'>;
 const NO_LINES: LiveLine[] = [];
 
 const idx = (s: number) => Math.round(s / PERIOD);
@@ -28,6 +28,10 @@ const idx = (s: number) => Math.round(s / PERIOD);
 class LiveStore {
   status = $state<Status | null>(null);
   statusError = $state<string | null>(null);
+  /** Every instrument, the modules' too (the bench chip and its menu); null until first known. */
+  instruments = $state.raw<InstrumentInfo[] | null>(null);
+  /** This bench has no current meter: nothing measures, and that isn't an error (false while unknown). */
+  noMeter = $derived(this.status != null && this.status.meter == null);
   wsOpen = $state(false);
   windowS = $state(loadWindow());
   /** Bumped whenever the chart arrays change (they are plain arrays for speed). */
@@ -85,11 +89,23 @@ class LiveStore {
   }
 
   async pollStatus() {
+    void this.pollInstruments();
     try {
       this.status = await api.status(true);
       this.statusError = null;
     } catch (e) {
       this.statusError = (e as Error).message;
+    }
+  }
+
+  private polling = false;
+  private async pollInstruments() {
+    if (this.polling) return; // a module that doesn't answer can take a few seconds
+    this.polling = true;
+    try {
+      this.instruments = await api.instruments();
+    } catch { /* the status poll says what's unreachable */ } finally {
+      this.polling = false;
     }
   }
 
@@ -342,8 +358,8 @@ class LiveStore {
     this.version++;
   }
 
-  private onMessage(m: PpkMsg | LinesMsg | StatusMsg) {
-    if (m.type === 'ppk') {
+  private onMessage(m: CurrentMsg | LinesMsg | StatusMsg) {
+    if (m.type === 'current') {
       if (this.paused) return; // the frozen view doesn't move
       if (m.generation !== this.gen) {
         this.gen = m.generation;
@@ -360,7 +376,8 @@ class LiveStore {
     } else if (m.type === 'lines') {
       this.addLines(m.source, m.lines);
     } else if (m.type === 'status' && this.status) {
-      this.status = { ...this.status, ppk2: m.ppk2, sources: m.sources, main_log: m.main_log, flash: m.flash === undefined ? this.status.flash : m.flash };
+      const { type: _t, flash, ...now } = m;
+      this.status = { ...this.status, ...now, flash: flash === undefined ? this.status.flash : flash };
     }
   }
 

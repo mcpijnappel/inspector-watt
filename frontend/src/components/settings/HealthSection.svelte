@@ -1,6 +1,6 @@
 <script lang="ts">
-  // System health: the services (running, CPU, memory), the modules, the PPK2 stream, UART, the board's USB, live buffer
-  // and recording. Live from the status poll.
+  // System health: the services (running, CPU, memory), the modules, the current meter, UART, the board's USB, live
+  // buffer and recording: only the instruments this bench has. Live from the status poll.
   import { api, type Health } from '../../lib/api';
   import { devPath, fmtBytes, fmtClock, fmtDuration } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
@@ -14,14 +14,19 @@
   $effect(() => {
     const load = () => api.health().then((h) => (health = h)).catch(() => (health = null));
     void load();
-    api.ppk2Metadata().then((m) => (cal = m.parsed)).catch(() => (cal = null));
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
   });
 
   const st = $derived(live.status);
-  const p = $derived(st?.ppk2);
-  const s = $derived(p?.stream);
+  const metered = $derived(!!st?.meter?.connected);
+  $effect(() => {
+    if (metered) api.meterMetadata().then((m) => (cal = m.parsed)).catch(() => (cal = null));
+    else cal = null;
+  });
+  const m = $derived(st?.meter);
+  const p = $derived(st?.power);
+  const s = $derived(m?.stream);
   const u = $derived(st?.sources.uart);
   const usb = $derived(st?.sources.usb);
   const fl = $derived(st?.flash);
@@ -64,11 +69,11 @@
   <ResourcesPanel />
   <ModulesHealth />
   <div class="grid">
-    {#if p}
-      {@render card('PPK2', [
-        ['Port', devPath(p.port)],
-        ['Connected', p.connected ? 'yes' : `no${p.error ? ` (${p.error})` : ''}`, p.connected ? 'ok' : 'bad'],
-        ['Measuring', p.streaming ? 'yes' : 'no', p.streaming ? 'ok' : 'warn'],
+    {#if m}
+      {@render card(m.label, [
+        ['Port', devPath(m.port)],
+        ['Connected', m.connected ? 'yes' : `no${m.error ? ` (${m.error})` : ''}`, m.connected ? 'ok' : 'bad'],
+        ['Measuring', m.streaming ? 'yes' : 'no', m.streaming ? 'ok' : 'warn'],
         ['Sample rate', s?.rate_sps ? `${n(s.rate_sps / 1000, 2)} kS/s of ${n((s.nominal_rate_sps ?? 100000) / 1000)}` : '–'],
         ['Lost samples', `${n(s?.lost)} of ${n(s?.samples)}`, s?.lost ? 'warn' : 'ok'],
         ['Gaps · corrupt · dropped', `${n(s?.gaps)} · ${n(s?.corrupt)} · ${s?.dropped_bytes ? fmtBytes(s.dropped_bytes) : '0'}`, s?.gaps || s?.corrupt ? 'warn' : ''],
@@ -76,8 +81,8 @@
         ['Decoder load', s?.decode_load != null ? `${n(s.decode_load * 100, 1)} %` : '–', (s?.decode_load ?? 0) > 0.5 ? 'warn' : ''],
         ['Clock drift', s?.clock_drift_ppm != null ? `${n(s.clock_drift_ppm, 3)} ppm` : '–'],
         ['Measuring for', s?.elapsed_s ? fmtDuration(s.elapsed_s) : '–'],
-        ['Mode · voltage', `${p.mode ?? '–'} · ${p.voltage_mv != null ? `${(p.voltage_mv / 1000).toFixed(2)} V` : '–'}`],
-        ['Spike filter', p.spike_filter ? 'on' : 'off'],
+        ['Mode · voltage', `${p?.mode ?? '–'} · ${p?.voltage_mv != null ? `${(p.voltage_mv / 1000).toFixed(2)} V` : '–'}`],
+        ['Spike filter', m.spike_filter ? 'on' : 'off'],
       ])}
     {/if}
     {#if u}
@@ -103,15 +108,16 @@
     {#if st}
       {@render card('Live buffer & power', [
         ['Live buffer', `${fmtDuration(bufS)} of ${fmtDuration(capS)}`],
-        ['Board power', p?.dut_power == null ? 'unknown (after a restart)' : p.dut_power ? 'on' : 'off'],
-        ['Idle power-off', st.idle_power_off.after_s ? `after ${fmtDuration(st.idle_power_off.after_s)}${st.idle_power_off.in_s != null ? ` · in ${fmtDuration(st.idle_power_off.in_s)}` : ''}` : 'off'],
+        ['Timeline', st.timeline.clock === 'meter' ? `${m?.label ?? 'meter'} samples` : "the PC's clock"],
+        ['Board power', p && !p.can_switch ? 'over USB, not switched from here' : p?.on == null ? 'unknown (after a restart)' : p.on ? 'on' : 'off'],
+        ...(p?.can_switch ? [['Idle power-off', st.idle_power_off.after_s ? `after ${fmtDuration(st.idle_power_off.after_s)}${st.idle_power_off.in_s != null ? ` · in ${fmtDuration(st.idle_power_off.in_s)}` : ''}` : 'off'] as Row] : []),
         ['Recording', st.session?.active && st.session.session ? `#${st.session.session.id} ${st.session.session.name} · ${fmtDuration(st.session.session.duration_s)}` : 'no'],
       ])}
     {/if}
   </div>
   {#if cal}
     <details class="panel s-fold">
-      <summary>PPK2 calibration data</summary>
+      <summary>{m?.label ?? 'Meter'} calibration data</summary>
       <pre class="mono inner">{JSON.stringify(cal, null, 2)}</pre>
     </details>
   {/if}

@@ -35,6 +35,18 @@ PROJECT = {"id": 4, "name": "Garden node", "notes": "", "profile_id": 1, "phases
                 "sessions": 0, "single": False, "controllers": [], "removed": [], "clashes": [], "sensors": []}]}
 
 
+def instruments() -> list[dict]:
+    """GET /api/instruments: a bench with a PPK2 (STATE["ppk2"]) or without one, the board's USB and the analyzer."""
+    def one(id, label, on, provides, **more):
+        return {"id": id, "label": label, "module": None, "on_bench": on, "state": "ok" if on else "none",
+                "detail": "fine" if on else "not on this bench", "error": None, "port": None, "provides": provides, **more}
+    return [one("ppk2", "PPK2", STATE["ppk2"], [{"kind": "current", "id": "current", "label": "Current"},
+                                                {"kind": "power", "id": "power", "label": "Power", "can_switch": True, "can_set": True}]),
+            one("uart", "UART adapter", False, [{"kind": "serial", "id": "uart", "label": "UART"}]),
+            one("usb", "Board USB", True, [{"kind": "serial", "id": "usb", "label": "USB"}]),
+            one("analyzer", "Logic analyzer", True, [{"kind": "bus", "id": "i2c", "label": "I2C"}], module="analyzer")]
+
+
 def fake_api(calls):
     def handler(req: httpx.Request) -> httpx.Response:
         calls.append((req.method, req.url.path, dict(req.url.params.multi_items()), req.content))
@@ -54,7 +66,12 @@ def fake_api(calls):
         if p == "/api/sessions/2/phases/test":
             return httpx.Response(200, json={"cycles": 141, "found": [141, 36]})
         if p == "/api/device/status":
-            return httpx.Response(200, json={"time": 1000.0, "ppk2": {"streaming": True, "dut_power": True},
+            return httpx.Response(200, json={"time": 1000.0, "instruments": instruments()[:3],
+                                             "meter": {"label": "PPK2", "connected": True, "streaming": True} if STATE["ppk2"] else None,
+                                             "power": {"by": "ppk2", "can_switch": True, "on": True, "voltage_mv": 3700,
+                                                       "voltage_from": "reported", "max_mv": 4200, "mode": "source"} if STATE["ppk2"]
+                                             else {"by": "other", "can_switch": False, "on": None},
+                                             "timeline": {"clock": "meter" if STATE["ppk2"] else "pc"},
                                              "sources": {"uart": {"label": "UART", "use": "main", "lines": 3, "port": "/dev/x"},
                                                          "usb": {"label": "USB", "use": "off", "lines": 0, "present": True}},
                                              "main_log": "uart", "buffer": {"start_idx": 0, "end_idx": 2_000_000,
@@ -113,7 +130,9 @@ def fake_api(calls):
                                              "gpios": [{"name": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}], "problems": []})
         if p in ("/api/controllers", "/api/controllers/6") and req.method in ("POST", "PUT"):
             return httpx.Response(200, json={"name": json.loads(req.content)["name"], "checked": False, "mcu": "ESP32-C6"})
-        if p.startswith("/api/device/ppk2/"):
+        if p == "/api/instruments":
+            return httpx.Response(200, json=instruments())
+        if p in ("/api/device/power", "/api/device/meter/stream"):
             return httpx.Response(200, json={})
         if p == "/api/last-session-config":
             return httpx.Response(200, json={"name": "last", "config": {"kind": "detail", "voltage_mv": 3700}})
@@ -127,16 +146,17 @@ CTL_MCU = {"id": 5, "kind": "mcu", "name": "ESP32-C6", "vendor": "Espressif", "b
            "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": ["XIAO ESP32C6"]}
 CTL_BOARD = {"id": 6, "kind": "board", "name": "XIAO ESP32C6", "vendor": "Seeed Studio", "based_on": "ESP32-C6",
              "mcu": "ESP32-C6", "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": []}
-STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True, "bench_empty": False}
+STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True, "bench_empty": False, "ppk2": True}
 
 
 @pytest.fixture
 def calls(monkeypatch):
     calls = []
-    STATE.update(hardware=False, ask="pending", answer="allowed", analyzer=True, bench_empty=False)
+    STATE.update(hardware=False, ask="pending", answer="allowed", analyzer=True, bench_empty=False, ppk2=True)
     a = Api(base_url="http://api", transport=httpx.MockTransport(fake_api(calls)))
     monkeypatch.setattr(server, "api", a)
     monkeypatch.setattr(server, "hw", hardware.Hardware(a))
+    monkeypatch.setattr(server, "jobs", server.Jobs(a))
     monkeypatch.setattr(server, "modules", modules.Modules(a))
     monkeypatch.setattr(hardware, "POLL_S", 0.01)
     return calls
@@ -211,7 +231,7 @@ def test_rules_and_errors(calls):
 
 def test_only_safe_writes():
     assert allowed("GET", "/api/device/status")
-    for m, p in [("POST", "/api/device/ppk2/dut"), ("POST", "/api/device/ppk2/source"), ("POST", "/api/sessions"),
+    for m, p in [("POST", "/api/device/power"), ("POST", "/api/device/meter/stream"), ("POST", "/api/sessions"),
                  ("POST", "/api/sessions/stop"), ("PUT", "/api/bench"), ("DELETE", "/api/sessions/3"),
                  ("POST", "/api/projects"), ("PUT", "/api/projects/1"), ("DELETE", "/api/projects/1"),
                  ("POST", "/api/projects/1/revisions"), ("PUT", "/api/revisions/1"), ("POST", "/api/projects/1/controllers"),
@@ -237,7 +257,7 @@ def test_only_safe_writes():
                  ("POST", "/api/controllers"), ("PUT", "/api/controllers/5")]:
         assert allowed(m, p), (m, p)
     with pytest.raises(ApiError, match="not allowed"):
-        run(Api(base_url="http://api").request("POST", "/api/device/ppk2/dut", json={"on": True}))
+        run(Api(base_url="http://api").request("POST", "/api/device/power", json={"on": True}))
 
 
 def test_says_it_is_the_mcp_server():
@@ -285,12 +305,11 @@ def test_hardware_call_waits_for_the_allow_then_acts_and_logs(calls):
     assert ask["client"] == "claude-code 2.1.300" and ask["host"] == "192.168.1.20" and ask["via"] == "lan"
     assert ask["session"] != "abc-session-123" and len(ask["session"]) == 32  # hashed, never the raw id
     assert ("GET", "/api/agents/requests/7") in paths  # waited for the person
-    assert ("POST", "/api/device/ppk2/source") in paths  # voltage first (device default, 3.7 V)
-    dut = next(json.loads(b) for m, p, _q, b in calls if p == "/api/device/ppk2/dut")
-    assert dut == {"on": True, "by": "agent"}
+    power = next(json.loads(b) for m, p, _q, b in calls if p == "/api/device/power")
+    assert power == {"voltage_mv": 3700, "on": True, "by": "agent"}  # the voltage too (the board's, 3.7 V)
     logged = json.loads(next(b for m, p, _q, b in calls if p == "/api/agents/actions"))
     assert logged["tool"] == "dut_power" and logged["result"] == "ok"
-    assert "dut_power" in r
+    assert "board_power" in r
 
 
 def test_power_cycle_switches_off_then_on(calls, monkeypatch):
@@ -299,12 +318,13 @@ def test_power_cycle_switches_off_then_on(calls, monkeypatch):
 
     async def status_on(self, path, **params):
         if path == "/api/device/status":
-            return {"ppk2": {"dut_power": True, "voltage_set_by_us": True, "voltage_mv": 3700, "streaming": True}}
+            return {"meter": {"streaming": True},
+                    "power": {"can_switch": True, "on": True, "voltage_from": "set", "voltage_mv": 3700, "mode": "source"}}
         return await orig(self, path, **params)
     monkeypatch.setattr(Api, "get", status_on)
     r = run(server.power_cycle(off_s=0.2, ctx=fake_ctx()))
-    duts = [json.loads(b) for m, p, _q, b in calls if p == "/api/device/ppk2/dut"]
-    assert duts == [{"on": False, "by": "agent"}, {"on": True, "by": "agent"}]
+    powers = [json.loads(b) for m, p, _q, b in calls if p == "/api/device/power"]
+    assert powers == [{"on": False, "by": "agent"}, {"on": True, "by": "agent"}]
     assert r["was_on"] is True and r["off_s"] == 0.2
 
 
@@ -318,7 +338,7 @@ def test_hardware_refused_when_off_denied_or_without_session(calls):
     STATE["answer"] = "denied"
     with pytest.raises(ApiError, match="denied"):
         run(server.measuring(on=True, ctx=fake_ctx()))
-    assert not any(p == "/api/device/ppk2/stream" for _m, p, _q, _b in calls)
+    assert not any(p == "/api/device/meter/stream" for _m, p, _q, _b in calls)
     logged = json.loads([b for m, p, _q, b in calls if p == "/api/agents/actions"][-1])
     assert logged["result"] == "denied"
     with pytest.raises(ApiError, match="not a hardware call"):
@@ -335,6 +355,57 @@ def test_recording_with_nothing_on_the_bench_says_who_can_fix_it(calls):
         run(server.save_live_range(name="t", seconds=5, ctx=fake_ctx()))
     logged = json.loads([b for m, p, _q, b in calls if p == "/api/agents/actions"][-1])
     assert logged["result"] == "error"
+
+
+# a bench without a PPK2 -------------------------------------------------------------------------------------------
+def test_live_status_lists_what_the_bench_has(calls):
+    r = run(server.live_status())
+    assert [i["id"] for i in r["instruments"]] == ["ppk2", "usb", "analyzer"]  # no adapter: not on this bench
+    assert r["instruments"][0]["provides"] == ["current", "power"] and r["instruments"][2]["provides"] == ["bus: I2C"]
+    assert r["meter"]["measuring"] is True and r["power"]["can_switch"] is True and r["power"]["limit_mv"] == 4200
+    STATE["ppk2"] = False
+    r = run(server.live_status())
+    assert [i["id"] for i in r["instruments"]] == ["usb", "analyzer"] and r["meter"] is None
+    assert r["power"]["can_switch"] is False and "powered over USB" in r["power"]["note"]
+    assert r["timeline_clock"] == "pc" and "PPK2" not in json.dumps(r)
+
+
+def test_live_window_without_a_current_meter_has_the_log(calls):
+    STATE["ppk2"] = False
+    r = run(server.live_window(seconds=10))
+    assert [ln["text"] for ln in r["log"]] == ["l1", "l2"] and "no current meter" in r["current"]
+    assert not {"mean_a", "charge_c", "rows"} & set(r)  # not measured: left out, never 0
+
+
+def test_power_tools_are_gone_without_anything_that_switches_the_power(calls):
+    STATE.update(hardware=True, ppk2=False)
+    server.hw._cached = server.jobs._cached = None
+    tools = {t.name for t in run(server.mcp.list_tools())}
+    assert tools == READ_TOOLS | (server.HARDWARE_TOOLS - {"dut_power", "power_cycle", "set_voltage", "measuring"})
+    # called anyway: the reason, before anyone is asked to allow it
+    for name, args in (("dut_power", {"on": True}), ("set_voltage", {"voltage_mv": 3300}), ("power_cycle", {})):
+        with pytest.raises(Exception, match="nothing on this bench can switch"):
+            run(server.mcp.call_tool(name, args))
+    with pytest.raises(Exception, match="no current meter on this bench"):
+        run(server.mcp.call_tool("measuring", {"on": True}))
+    for name, args in (("start_recording", {"name": "t"}), ("save_live_range", {"name": "t"})):
+        with pytest.raises(Exception, match="recording without one isn't possible yet"):
+            run(server.mcp.call_tool(name, args))
+    assert not any(p.startswith("/api/agents") for _m, p, _q, _b in calls)
+    assert not any(m == "POST" for m, _p, _q, _b in calls)
+    # and the tools themselves check too
+    for call in (lambda: server.dut_power(on=True, ctx=fake_ctx()), lambda: server.measuring(on=True, ctx=fake_ctx()),
+                 lambda: server.start_recording(name="t", ctx=fake_ctx())):
+        with pytest.raises(ApiError, match="on this bench"):
+            run(call())
+
+
+def test_an_api_that_cant_say_hides_nothing(calls, monkeypatch):
+    async def down(path, **params):
+        raise ApiError("api unreachable")
+    j = server.Jobs(server.api)
+    monkeypatch.setattr(j, "api", SimpleNamespace(get=down))
+    assert run(j.hidden()) == set()
 
 
 async def call_gate(access, headers, path="/mcp", fail=False):

@@ -39,7 +39,7 @@ def current() -> np.ndarray:
 
 def collect(kind: str, lossy: bool, tmp: Path) -> dict:
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=30, data_dir=str(tmp)))
-    svc.ppk2.decoder = Decoder(Calibration.parse(SIM_METADATA), vdd_mv=3000)
+    svc.meter.decoder = Decoder(Calibration.parse(SIM_METADATA), vdd_mv=3000)
     rng = np.random.default_rng(11)
     t0 = 5000.0
     if hasattr(svc.timeline, "meter_started"):
@@ -50,8 +50,8 @@ def collect(kind: str, lossy: bool, tmp: Path) -> dict:
             svc.timeline.meter_started()
         finally:
             hostclock.now = real
-    svc.ppk2.streaming = True
-    words = np.frombuffer(encode_samples(current(), 0, cal=svc.ppk2.decoder.cal), "<u4").copy()
+    svc.meter.streaming = True
+    words = np.frombuffer(encode_samples(current(), 0, cal=svc.meter.decoder.cal), "<u4").copy()
     if lossy:
         words[777_777] ^= 0x3F << 18  # one garbled sample counter
         words = np.delete(words, slice(1_100_003, 1_100_020))  # 17 samples lost on the way
@@ -59,7 +59,7 @@ def collect(kind: str, lossy: bool, tmp: Path) -> dict:
     for k in range(0, len(words), BLOCK):
         b = words[k : k + BLOCK]
         arrival = t0 + 0.004 + (k + len(b)) * 1e-5 * (1 + PPM * 1e-6) + abs(rng.normal(0, 4e-3))
-        svc.ppk2._handle(b.tobytes(), arrival)
+        svc.meter.handle(b.tobytes(), arrival, 0.0)
         n = k // BLOCK + 1
         if n == START_AT:
             s0 = svc.ring.end

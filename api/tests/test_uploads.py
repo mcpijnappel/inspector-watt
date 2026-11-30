@@ -20,12 +20,13 @@ def bench(cid, name, mcu="ESP32-C6", family="esp32", status="current"):
 
 
 class FakeCapture:
-    """capture's /flash, /status and /ppk2/dut, as far as the api uses them."""
+    """capture's /flash, /status and /power, as far as the api uses them."""
 
     def __init__(self):
         self.posted = []
         self.answers = []
-        self.dut = []
+        self.power = []
+        self.stuck = False  # it refuses to switch off
         self.job = {"id": 9, "status": "queued", "question": None, "board": None}
         self.powered = True
         self.recording = False
@@ -43,9 +44,11 @@ class FakeCapture:
             self.answers.append(json.loads(request.content)["choice"])
             return httpx.Response(200, json=self.job)
         if p == "/status":
-            return httpx.Response(200, json={"ppk2": {"dut_power": self.powered}, "session": {"active": self.recording}})
-        if p == "/ppk2/dut":
-            self.dut.append(json.loads(request.content))
+            return httpx.Response(200, json={"power": {"on": self.powered}, "session": {"active": self.recording}})
+        if p == "/power":
+            self.power.append(json.loads(request.content))
+            if self.stuck:
+                return httpx.Response(409, json={"detail": "PPK2 not connected"})
             self.powered = False
             return httpx.Response(200, json={})
         return httpx.Response(404, json={"detail": "no"})
@@ -126,8 +129,13 @@ def test_upload_for_another_board_asks_or_is_refused(env):
     cap.recording = True
     assert c.post("/api/flash/9/answer", json={"choice": "switch"}).status_code == 409  # not while recording
     cap.recording = False
+    cap.stuck = True  # the board there can't be switched off: the bench doesn't change under it
+    assert c.post("/api/flash/9/answer", json={"choice": "switch"}).status_code == 409
+    assert state["bench"] == 1 and not cap.answers
+    cap.stuck = False
+    cap.power.clear()
     assert c.post("/api/flash/9/answer", json={"choice": "switch"}).status_code == 200
-    assert state["pushed"] == [2] and cap.dut == [{"on": False, "by": "flash"}] and cap.answers == ["switch"]
+    assert state["pushed"] == [2] and cap.power == [{"on": False, "by": "flash"}] and cap.answers == ["switch"]
 
 
 def test_switch_yes_switches_by_itself_and_the_board_keeps_its_firmware(env):

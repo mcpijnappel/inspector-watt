@@ -1,8 +1,8 @@
-// The bench's instruments for the bench chip and its menu: the PPK2, the modules (the logic analyzer), the board's
-// own USB and the UART adapter. Built from what capture and the api report (/status: ppk2 and sources; /api/modules),
-// never from a fixed set: an instrument this bench doesn't have (UART_PORT empty, a module not installed) isn't in the
-// list and isn't an error. Red ('bad') is only for one that is there but offline or failing.
-import type { FlashJob, ModuleInfo, Status } from './api';
+// The bench's instruments for the bench chip and its menu. The api says what there is and how each is doing
+// (GET /api/instruments: capture's and the modules'), never a fixed set here: an instrument this bench doesn't have isn't
+// in the list and isn't an error. Red ('bad') is only for one that is set up and not working. On top of that come an
+// upload and the USB console, which need a chip of their own while they need you.
+import type { FlashJob, InstrumentInfo, PowerStatus, Provided, Status } from './api';
 
 /** ok: working · idle: there, nothing going on (grey) · warn / flash: needs you, not broken · bad: offline or failing. */
 export type Tone = 'ok' | 'idle' | 'warn' | 'flash' | 'bad';
@@ -23,53 +23,27 @@ export type Instrument = {
 };
 
 export type InstrumentInput = {
+  list: InstrumentInfo[];
   status: Status | null;
-  modules: ModuleInfo[];
   /** The Live page shows the USB console right now (then a waiting key menu doesn't need a chip). */
   consoleShown: boolean;
 };
 
 const FLASHING = ['preparing', 'waking', 'flashing'];
+/** For a chip of its own: shorter than the menu's name. */
+const SHORT: Record<string, string> = { uart: 'UART', usb: 'USB', analyzer: 'Analyzer' };
 
-export function ppk2Instrument(s: Status): Instrument | null {
-  const p = s.ppk2;
-  if (!p || !p.port) return null; // no PPK2 on this bench
-  if (!p.connected) return { id: 'ppk2', name: 'PPK2', tone: 'bad', text: 'offline', alert: 'PPK2 offline', detail: p.error ?? undefined };
-  if (!p.streaming) return { id: 'ppk2', name: 'PPK2', tone: 'idle', text: 'not measuring' };
-  return { id: 'ppk2', name: 'PPK2', tone: 'ok', text: `${Math.round((p.stream.rate_sps ?? 0) / 1000)} kS/s` };
+function shown(i: InstrumentInfo): Instrument {
+  const bad = i.state === 'failing';
+  return { id: i.id, name: i.label, tone: bad ? 'bad' : i.state === 'ok' ? 'ok' : 'idle', text: i.detail,
+    detail: i.error ?? undefined, alert: bad ? `${SHORT[i.id] ?? i.label} ${i.detail}` : undefined };
 }
 
-export function moduleInstrument(m: ModuleInfo): Instrument | null {
-  const name = m.title || m.name;
-  const id = `module:${m.name}`;
-  if (!m.installed) {
-    // "not installed": its container isn't part of this stack, so it isn't on this bench. Anything else: it's there
-    // but doesn't answer.
-    if (!m.error || m.error === 'not installed') return null;
-    return { id, name, tone: 'bad', text: 'not answering', alert: `${short(m)} not answering`, detail: m.error };
-  }
-  if (m.values.enabled === false) return { id, name, tone: 'idle', text: 'switched off' };
-  const h = m.module?.health;
-  if (!h?.ok) return { id, name, tone: 'bad', text: 'not streaming', alert: `${short(m)} offline`, detail: h?.detail ?? undefined };
-  return { id, name, tone: 'ok', text: m.name === 'analyzer' ? analyzerText(m) : 'fine', detail: h.detail ?? undefined };
-}
-
-/** "Logic analyzer" is long for a chip of its own. */
-const short = (m: ModuleInfo) => (m.name === 'analyzer' ? 'Analyzer' : m.title || m.name);
-
-/** What the analyzer reads: its UART pin ("UART on D2"), and the buses it has wired. */
-function analyzerText(m: ModuleInfo): string {
-  const v = m.values;
-  const pin = (k: string) => (v[k] && v[k] !== 'off' ? String(v[k]) : '');
-  const parts = [pin('uart0_rx') ? `UART on ${pin('uart0_rx')}` : '', pin('i2c_sda') && pin('i2c_scl') ? 'I2C' : '', pin('spi_clk') ? 'SPI' : ''];
-  return parts.filter(Boolean).join(' · ') || 'nothing wired';
-}
-
-export function usbInstrument(s: Status, consoleShown: boolean): Instrument | null {
+/** The board's USB: an upload, or a console that needs you, over what capture says of the port. */
+function usbShown(i: InstrumentInfo, s: Status, consoleShown: boolean): Instrument {
+  const base = shown(i);
   const u = s.sources.usb;
-  if (!u) return null; // no USB_PORT on this bench
   const f: FlashJob | null | undefined = s.flash;
-  const base = { id: 'usb', name: 'Board USB' };
   if (f && FLASHING.includes(f.status)) {
     const text = f.status === 'flashing' ? `flashing ${Math.round(f.progress)} %` : f.status === 'waking' ? 'waking the board' : 'flashing';
     return { ...base, tone: 'flash', text, alert: `USB · ${text}`, pulse: true, progress: f.status === 'flashing' ? f.progress : undefined };
@@ -77,34 +51,37 @@ export function usbInstrument(s: Status, consoleShown: boolean): Instrument | nu
   if (f?.status === 'waiting_choice') return { ...base, tone: 'warn', text: 'upload waiting', alert: 'USB · upload waiting', pulse: true };
   if (f?.status === 'waiting_recording') return { ...base, tone: 'flash', text: 'upload queued', alert: 'USB · upload queued' };
   if (f?.status === 'waiting_wake') return { ...base, tone: 'flash', text: 'upload · waiting for wake', alert: 'USB · waiting for wake' };
-  if (u.wanted && u.error) return { ...base, tone: 'bad', text: 'console failing', alert: 'USB console failing', detail: u.error };
-  if (u.wanted && u.menu && !consoleShown) return { ...base, tone: 'warn', text: 'menu waiting', alert: 'USB · menu waiting', pulse: true };
+  if (base.tone === 'bad' || !u?.wanted) return base;
+  if (u.menu && !consoleShown) return { ...base, tone: 'warn', text: 'menu waiting', alert: 'USB · menu waiting', pulse: true };
   // An open console keeps the board from deep-sleeping: worth a chip while it's open.
-  if (u.wanted) return { ...base, tone: 'warn', text: u.present ? 'console open' : 'console open · asleep', alert: 'USB console open' };
-  // The port disappears while the board deep-sleeps: that's normal, not an error.
-  return { ...base, tone: 'idle', text: u.present ? 'closed' : 'asleep' };
+  return { ...base, tone: 'warn', alert: 'USB console open' };
 }
 
-export function uartInstrument(s: Status): Instrument | null {
-  const u = s.sources.uart;
-  if (!u) return null; // UART_PORT empty: no adapter on this bench
-  if (!u.connected) return { id: 'uart', name: 'UART adapter', tone: 'bad', text: 'offline', alert: 'UART offline', detail: u.error ?? undefined };
-  return { id: 'uart', name: 'UART adapter', tone: 'ok', text: String(u.baud) };
-}
-
-/** The instruments this bench has, in the menu's order. */
-export function instruments({ status, modules, consoleShown }: InstrumentInput): Instrument[] {
+/** The instruments this bench has, in the menu's order: what measures and powers, the modules, the ports. */
+export function instruments({ list, status, consoleShown }: InstrumentInput): Instrument[] {
   if (!status) return [];
-  return [
-    ppk2Instrument(status),
-    ...modules.map(moduleInstrument),
-    usbInstrument(status, consoleShown),
-    uartInstrument(status),
-  ].filter((i): i is Instrument => i != null);
+  const rank = (i: InstrumentInfo) => (i.provides.some((p) => p.kind === 'current' || p.kind === 'power') ? 0 : i.module ? 1 : i.id === 'usb' ? 2 : 3);
+  return list.filter((i) => i.on_bench).sort((a, b) => rank(a) - rank(b))
+    .map((i) => (i.id === 'usb' ? usbShown(i, status, consoleShown) : shown(i)));
 }
+
+/** The signals of a kind this bench's instruments provide. */
+export const provided = (list: InstrumentInfo[], kind: Provided['kind']): Provided[] =>
+  list.filter((i) => i.on_bench).flatMap((i) => i.provides.filter((p) => p.kind === kind));
 
 /** The bench chip's dot: red when any instrument is offline or failing, green when there are some and none is. */
 export function overall(list: Instrument[]): 'ok' | 'bad' | 'idle' {
   if (list.some((i) => i.tone === 'bad')) return 'bad';
   return list.length ? 'ok' : 'idle';
+}
+
+/** What feeds the board, as the bench chip says it: "on 3.70 V", "off" or "?" when it can be switched from here, else
+ *  "on USB". Short (a phone): "3.70 V", "off", "?", "USB". */
+export function powerWords(p: PowerStatus | undefined, short = false): string {
+  if (!p) return '?';
+  if (!p.can_switch) return short ? 'USB' : 'on USB';
+  if (p.on == null) return '?';
+  if (!p.on) return 'off';
+  const v = `${((p.voltage_mv ?? 0) / 1000).toFixed(2)} V`;
+  return short ? v : `on ${v}`;
 }

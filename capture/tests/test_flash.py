@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from capture.api import create_app
 from capture.config import Config
+from capture.power import Power
 from capture.flash import Flasher, FlashError, FlashRequest, Image
 
 
@@ -23,7 +24,7 @@ def client():
     cfg = Config(ppk2_port="sim://", uart_port="sim://", usb_port="sim://", ring_seconds=10, max_voltage_mv=4200,
                  auto_stream=False)
     with TestClient(create_app(cfg)) as c:
-        wait_for(lambda: c.get("/status").json()["ppk2"]["connected"])
+        wait_for(lambda: c.get("/status").json()["meter"]["connected"])
         yield c
 
 
@@ -50,8 +51,8 @@ def test_flash_awake_dut(client):
 def asleep_and_on(client):
     svc = client.app.state.svc
     svc.usb.sim_factory.present = False
-    client.post("/ppk2/source", json={"voltage_mv": 3700})
-    client.post("/ppk2/dut", json={"on": True})
+    client.post("/power", json={"voltage_mv": 3700})
+    client.post("/power", json={"on": True})
     return svc
 
 
@@ -61,8 +62,8 @@ def test_flash_asleep_dut_power_cycles(client):
     wait_for(lambda: client.get(f"/flash/{j['id']}").json()["status"] == "done")
     j = client.get(f"/flash/{j['id']}").json()
     assert j["power_cycled"]
-    st = client.get("/status").json()["ppk2"]
-    assert st["dut_power"] and st["dut_changed"]["by"] == "flash"
+    st = client.get("/status").json()["power"]
+    assert st["on"] and st["changed"]["by"] == "flash"
 
 
 def test_flash_waits_for_the_next_wake(client):
@@ -101,7 +102,7 @@ def test_always_wait_never_power_cycles(client):
     svc.usb.sim_factory.present = True
     wait_for(lambda: client.get(f"/flash/{j['id']}").json()["status"] == "done")
     assert not client.get(f"/flash/{j['id']}").json()["power_cycled"]
-    client.post("/ppk2/dut", json={"on": False})  # off: it would never wake
+    client.post("/power", json={"on": False})  # off: it would never wake
     svc.usb.sim_factory.present = False
     j = client.post("/flash", json=body(when_asleep="always")).json()
     wait_for(lambda: client.get(f"/flash/{j['id']}").json()["status"] == "failed")
@@ -167,7 +168,7 @@ class FakeSessions:
 
 
 def flasher_with(sessions):
-    svc = types.SimpleNamespace(ring=types.SimpleNamespace(end=100), ppk2=None)
+    svc = types.SimpleNamespace(ring=types.SimpleNamespace(end=100), power=Power(4200))
     usb = types.SimpleNamespace(port="sim://", present=lambda: True, hold=lambda: None, release=lambda: None,
                                 sim_factory=types.SimpleNamespace(flashed=0, wake=lambda: None, mac="9c:9e:6e:00:00:01",
                                                                   flash={}))

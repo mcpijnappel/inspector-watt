@@ -16,12 +16,19 @@ from pydantic import BaseModel, Field
 
 from .client import Api, ApiError
 from .hardware import HW_ANNOTATIONS, HW_META, Hardware
+from .jobs import NO_METER, NO_POWER, NO_RECORDING, Jobs
 from .modules import Modules
 
 INSTRUCTIONS = """\
-Inspector Watt: a Nordic PPK2 measures the current of a board (the device under test, e.g. a XIAO ESP32-C6) at
-100 kS/s while its serial log is recorded alongside. Use these tools to analyse recordings and the live
-measurement.
+Inspector Watt: a bench for a sensor board (e.g. a XIAO ESP32-C6). A current meter (a Nordic PPK2) measures the board's
+current at 100 kS/s and usually powers it, while its serial logs and buses are recorded alongside. Use these tools to
+analyse recordings and the live measurement.
+
+Instruments: a bench has the ones the user owns, and none of them is required: the PPK2 (current, power), a UART adapter,
+the board's own USB, a logic analyzer (UART, I2C, SPI). live_status lists the ones this bench has, how each is doing and
+what it provides. One the bench doesn't have isn't broken: don't tell the user to connect it unless they ask how to get
+what it gives. Without a current meter there is no current, charge or battery life live and recording isn't possible yet,
+but the serial logs and bus messages are there; when nothing can switch the board's power, the power tools are gone.
 
 Hardware (board power, voltage, measuring, recording, the board's USB console) only when the user has switched on
 "Hardware control" in the tracker (Settings → Agents); otherwise those tools don't exist and you ask the user.
@@ -91,14 +98,16 @@ LIBRARY_TOOLS = {"chips_list", "chip_get", "chip_save", "bus_decode", "session_b
 class TrackerMCP(FastMCP):
     async def list_tools(self):
         """The hardware tools only while Settings → Agents → Hardware control is on; the sensor library's tools only
-        while a bus-decoding module is installed."""
+        while a bus-decoding module is installed, the power and measuring tools only on a bench that can."""
         tools = await super().list_tools()
-        hidden = (set() if await hw.enabled() else HARDWARE_TOOLS) | (set() if await modules.bus_decoding() else LIBRARY_TOOLS)
+        hidden = (await jobs.hidden() if await hw.enabled() else HARDWARE_TOOLS) | (set() if await modules.bus_decoding() else LIBRARY_TOOLS)
         return [t for t in tools if t.name not in hidden]
 
     async def call_tool(self, name, arguments):
         if name in LIBRARY_TOOLS and not await modules.bus_decoding():
             raise ToolError(f"{name} needs the logic analyzer module, and it isn't installed")
+        if await hw.enabled() and (why := await jobs.why_not(name)):  # before anyone is asked to allow it
+            raise ToolError(f"{name}: {why}")
         return await super().call_tool(name, arguments)
 
 
@@ -115,6 +124,7 @@ mcp = TrackerMCP(
 api = Api()
 hw = Hardware(api)
 modules = Modules(api)
+jobs = Jobs(api)
 
 SessionId = Annotated[int, Field(description="Session id (from list_sessions)")]
 StartS = Annotated[float | None, Field(description="Start, seconds since the session started (default: the start)")]
@@ -278,19 +288,26 @@ async def battery_life(
 # live ------------------------------------------------------------------------------------------------------------
 @mcp.tool()
 async def live_status() -> dict:
-    """Right now: PPK2 (connected, measuring, board power, voltage, limit), the board on the bench (project, revision,
-    controller), the serial logs
-    (each source's use: main, extra, bus or off; which one is the main log), and the session being recorded (if
-    any)."""
+    """Right now: the instruments on this bench (how each is doing, what it provides), the current meter (connected,
+    measuring; null: this bench has none), the board's power (what powers it, whether it can be switched from here, on,
+    voltage, limit), the board on the bench (project, revision, controller), the serial logs (each source's use: main,
+    extra, bus or off; which one is the main log), and the session being recorded (if any)."""
     st = await api.get("/api/device/status")
-    p = st.get("ppk2", {})
+    m, p = st.get("meter"), st.get("power") or {}
     sources = st.get("sources") or {}
     sess = st.get("session") or {}
     return {
         "time": iso(st.get("time")),
-        "ppk2": {"connected": p.get("connected"), "measuring": p.get("streaming"), "dut_power": p.get("dut_power"),
-                 "voltage_mv": p.get("voltage_mv"), "mode": p.get("mode"), "limit_mv": p.get("max_voltage_mv"),
-                 "error": p.get("error"), "lost_samples": (p.get("stream") or {}).get("lost")},
+        "instruments": [{**{k: i.get(k) for k in ("id", "label", "state", "detail")},
+                         **({"error": i["error"]} if i.get("error") else {}),
+                         "provides": [x["kind"] if x["kind"] == x["id"] else f"{x['kind']}: {x['label']}" for x in i["provides"]]}
+                        for i in await api.get("/api/instruments") if i.get("on_bench")],
+        "meter": {"instrument": m.get("label"), "connected": m.get("connected"), "measuring": m.get("streaming"),
+                  "error": m.get("error"), "lost_samples": (m.get("stream") or {}).get("lost")} if m else None,
+        "power": {"by": p.get("by"), "can_switch": p.get("can_switch"), "on": p.get("on"), "voltage_mv": p.get("voltage_mv"),
+                  "limit_mv": p.get("max_mv"), "mode": p.get("mode")} if p.get("can_switch") else
+                 {"by": p.get("by"), "can_switch": False, "note": NO_POWER},
+        "timeline_clock": (st.get("timeline") or {}).get("clock"),
         "bench": _bench_brief(await api.get("/api/bench")),
         "serial_logs": {sid: {k: v for k, v in src.items() if k in ("label", "use", "connected", "baud", "lines", "error")}
                         for sid, src in sources.items()},
@@ -341,16 +358,18 @@ async def live_window(
 ) -> dict:
     """The last N seconds of the live measurement: average / peak / charge, a coarse current profile
     (rows of [seconds_ago, mean_a, min_a, max_a]) and the serial lines from that time (the main log, or another
-    source)."""
+    source). On a bench without a current meter: the lines only."""
     st = await api.get("/api/device/status")
     buf = st.get("buffer") or {}
     period = buf.get("sample_period_s", 1e-5)
     end = buf.get("end_idx", 0)
     start = max(buf.get("start_idx", 0), end - round(seconds / period))
     if end - start < 10:
-        return {"error": "no live data: the PPK2 isn't measuring", "ppk2": st.get("ppk2", {}).get("streaming")}
-    stats = await api.get("/api/device/buffer/stats", start=start, end=end)
-    w = await api.get("/api/device/buffer/window", start=start, end=end, points=points)
+        return {"error": "no live data yet: capture just started"}
+    stats, w = {}, {"start": start}
+    if st.get("meter") is not None:
+        stats = await api.get("/api/device/buffer/stats", start=start, end=end)
+        w = await api.get("/api/device/buffer/window", start=start, end=end, points=points)
     k = w.get("bin_samples", 1)
     mean = w.get("mean") or w.get("current") or []
     mn = w.get("min") or w.get("current") or []
@@ -364,9 +383,11 @@ async def live_window(
         got = await api.get(f"/api/device/sources/{sid}/lines", after_seq=max(-1, n - 1 - 500), limit=500)
         lines = [{"seconds_ago": round(end_wall - l["wall"], 3), "text": l["text"]} for l in got
                  if end_wall - l["wall"] <= (end - start) * period]
-    return {"seconds": (end - start) * period, "dut_power": st.get("ppk2", {}).get("dut_power"),
-            "mean_a": stats.get("mean_a"), "max_a": stats.get("max_a"), "min_a": stats.get("min_a"),
-            "charge_c": stats.get("charge_c"), "lost_samples": stats.get("lost"),
+    out = {"seconds": (end - start) * period, "board_power": (st.get("power") or {}).get("on")}
+    if st.get("meter") is None:
+        return {**out, "current": f"not measured: {NO_METER}", "log": lines, "log_source": sid}
+    return {**out, "mean_a": stats.get("mean_a"), "max_a": stats.get("max_a"), "min_a": stats.get("min_a"),
+            "charge_c": stats.get("charge_c") if stats.get("mean_a") is not None else None, "lost_samples": stats.get("lost"),
             "columns": ["seconds_ago", "mean_a", "min_a", "max_a"], "rows": rows, "log": lines, "log_source": sid}
 
 
@@ -937,10 +958,26 @@ async def _status() -> dict:
     return await api.get("/api/device/status")
 
 
+async def _power_status() -> tuple[dict, bool]:
+    """The board's power now, and whether the current meter is measuring. Refused when nothing here can switch it."""
+    st = await _status()
+    p = st.get("power") or {}
+    if not p.get("can_switch"):
+        raise ApiError(NO_POWER)
+    return p, bool((st.get("meter") or {}).get("streaming"))
+
+
+async def _need_meter(reason: str) -> dict:
+    st = await _status()
+    if st.get("meter") is None:
+        raise ApiError(reason)
+    return st
+
+
 def _power_brief(st: dict) -> dict:
-    p = st.get("ppk2", {})
-    return {"dut_power": p.get("dut_power"), "voltage_mv": p.get("voltage_mv"), "measuring": p.get("streaming"),
-            "limit_mv": p.get("max_voltage_mv"), "recording": ((st.get("session") or {}).get("session") or {}).get("name")
+    p = st.get("power") or {}
+    return {"board_power": p.get("on"), "voltage_mv": p.get("voltage_mv"), "measuring": (st.get("meter") or {}).get("streaming"),
+            "limit_mv": p.get("max_mv"), "recording": ((st.get("session") or {}).get("session") or {}).get("name")
             if (st.get("session") or {}).get("active") else None}
 
 
@@ -954,22 +991,20 @@ async def dut_power(
     """Switch the board's power (the PPK2 output) on or off. On: sets the voltage first (never above the board's
     limit) and starts measuring if needed. Off doesn't stop a recording."""
     async def act():
-        st = await _status()
-        p = st.get("ppk2", {})
+        p, measuring_now = await _power_status()
         if on:
             mv = voltage_mv
             if mv is None:
                 b = await api.get("/api/bench")
-                mv = (b or {}).get("controller", {}).get("voltage_mv") or (p.get("voltage_mv") if p.get("voltage_set_by_us") else None)
+                mv = (b or {}).get("controller", {}).get("voltage_mv") or (p.get("voltage_mv") if p.get("voltage_from") == "set" else None)
             if mv is None:
                 raise ApiError("no voltage known: give voltage_mv")
-            if not p.get("voltage_set_by_us") or p.get("voltage_mv") != mv or p.get("mode") != "source":
-                await api.hardware("POST", "/api/device/ppk2/source", {"voltage_mv": mv})
-            await api.hardware("POST", "/api/device/ppk2/dut", {"on": True, "by": "agent"})
-            if not p.get("streaming"):
-                await api.hardware("POST", "/api/device/ppk2/stream", {"on": True})
+            set_first = p.get("voltage_from") != "set" or p.get("voltage_mv") != mv or p.get("mode") != "source"
+            await api.hardware("POST", "/api/device/power", {**({"voltage_mv": mv} if set_first else {}), "on": True, "by": "agent"})
+            if not measuring_now:
+                await api.hardware("POST", "/api/device/meter/stream", {"on": True})
         else:
-            await api.hardware("POST", "/api/device/ppk2/dut", {"on": False, "by": "agent"})
+            await api.hardware("POST", "/api/device/power", {"on": False, "by": "agent"})
         return _power_brief(await _status())
     return await hw.run(ctx, "dut_power", {"on": on, "voltage_mv": voltage_mv}, act)
 
@@ -983,39 +1018,41 @@ async def power_cycle(
     firmware, or to see a full boot in the log). A running recording keeps going and marks both switches, so the
     boot doesn't count as an unexpected reset."""
     async def act():
-        p = (await _status()).get("ppk2", {})
-        if not p.get("voltage_set_by_us"):
+        p, measuring_now = await _power_status()
+        if p.get("voltage_from") != "set":
             raise ApiError("the tracker hasn't set the voltage yet: use dut_power(on=true) first")
-        if p.get("dut_power"):
-            await api.hardware("POST", "/api/device/ppk2/dut", {"on": False, "by": "agent"})
+        if p.get("on"):
+            await api.hardware("POST", "/api/device/power", {"on": False, "by": "agent"})
             await asyncio.sleep(off_s)
-        await api.hardware("POST", "/api/device/ppk2/dut", {"on": True, "by": "agent"})
-        if not p.get("streaming"):
-            await api.hardware("POST", "/api/device/ppk2/stream", {"on": True})
-        return {**_power_brief(await _status()), "was_on": bool(p.get("dut_power")), "off_s": off_s if p.get("dut_power") else 0}
+        await api.hardware("POST", "/api/device/power", {"on": True, "by": "agent"})
+        if not measuring_now:
+            await api.hardware("POST", "/api/device/meter/stream", {"on": True})
+        return {**_power_brief(await _status()), "was_on": bool(p.get("on")), "off_s": off_s if p.get("on") else 0}
     return await hw.run(ctx, "power_cycle", {"off_s": off_s}, act)
 
 
 @_hw_tool()
 async def set_voltage(
-    voltage_mv: Annotated[int, Field(ge=800, le=5000, description="New PPK2 output voltage (the device's limit applies)")],
+    voltage_mv: Annotated[int, Field(ge=800, le=5000, description="The board's new voltage (its limit applies)")],
     ctx: Context | None = None,
 ) -> dict:
     """Change the board's supply voltage (the PPK2 output). A running battery-emulation recording sets it by itself."""
     async def act():
-        await api.hardware("POST", "/api/device/ppk2/source", {"voltage_mv": voltage_mv})
+        await _power_status()
+        await api.hardware("POST", "/api/device/power", {"voltage_mv": voltage_mv})
         return _power_brief(await _status())
     return await hw.run(ctx, "set_voltage", {"voltage_mv": voltage_mv}, act)
 
 
 @_hw_tool()
 async def measuring(
-    on: Annotated[bool, Field(description="true = the PPK2 streams current, false = stop measuring")],
+    on: Annotated[bool, Field(description="true = the current meter measures, false = it stops")],
     ctx: Context | None = None,
 ) -> dict:
-    """Start or stop measuring (the PPK2 stream). Recording needs it on; the board's power doesn't change."""
+    """Start or stop measuring (the current meter's stream). Recording needs it on; the board's power doesn't change."""
     async def act():
-        await api.hardware("POST", "/api/device/ppk2/stream", {"on": on})
+        await _need_meter(NO_METER)
+        await api.hardware("POST", "/api/device/meter/stream", {"on": on})
         return _power_brief(await _status())
     return await hw.run(ctx, "measuring", {"on": on}, act)
 
@@ -1039,11 +1076,12 @@ async def start_recording(
     ctx: Context | None = None,
 ) -> dict:
     """Start a recording with the last recording's settings (like the web UI's Record), changing only what you
-    give. Powers the board at the session voltage. Needs a board on the bench (live_status: bench): the session
+    give. Powers the board at the session voltage. Needs a current meter, and a board on the bench (live_status: bench): the session
     belongs to its project (Scratch for a quick test)."""
     args = {"name": name, "kind": kind, "voltage_mv": voltage_mv, "max_duration_s": max_duration_s}
 
     async def act():
+        await _need_meter(NO_RECORDING)
         last = await api.get("/api/last-session-config") or {}
         body = {k: v for k, v in (last.get("config") or {}).items() if v is not None}
         body.update({"name": name, "notes": notes, "kind": kind or body.get("kind") or "detail"})
@@ -1081,11 +1119,11 @@ async def save_live_range(
     """Keep the last N seconds of the live measurement (and its serial log) as a session, without recording. Like
     a recording it needs a board on the bench, and belongs to its project."""
     async def act():
-        b = (await _status()).get("buffer") or {}
+        b = (await _need_meter(NO_RECORDING)).get("buffer") or {}
         end = b.get("end_idx", 0)
         start = max(b.get("start_idx", 0), end - round(seconds / b.get("sample_period_s", 1e-5)))
         if end - start < 10:
-            raise ApiError("no live data: the PPK2 isn't measuring")
+            raise ApiError("no live data yet: capture just started")
         try:
             return await api.hardware("POST", "/api/device/sessions/save-buffer",
                                       {"name": name, "start_idx": start, "end_idx": end, "notes": notes})

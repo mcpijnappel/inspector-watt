@@ -42,7 +42,7 @@
   const emulatedMah = $derived(bat.speedup > 0 ? bat.capacity_mah / bat.speedup : 0);
   let chems = $state<Chemistry[]>([]);
   const chem = $derived(chems.find((c) => c.id === bat.chemistry));
-  const maxMv = $derived(live.status?.ppk2.max_voltage_mv ?? 4200);
+  const maxMv = $derived(live.status?.power.max_mv ?? 4200);
   const fullMv = $derived(chem ? socToMv(chem, 100, bat.cells) : 0);
 
   /** A chemistry or cell count was picked: its cutoff/floor, and a start the voltage limit allows. */
@@ -170,6 +170,9 @@
 </script>
 
 <div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="Start recording">
+  {#if live.noMeter}
+  <p class="nometer">No current meter on this bench. Recording without one isn't possible yet; the log shows on Live.</p>
+  {:else}
   <div class="top">
     <button class="btn record big" type="button" disabled={busy} onclick={() => startWith(last ?? DEFAULTS)}>
       <span class="dot" style="background:#fff"></span>Record
@@ -326,6 +329,7 @@
       </form>
     {/if}
   </div>
+  {/if}
   {#if error}<div class="error pad">{error}</div>{/if}
 </div>
 
@@ -362,4 +366,5 @@
   .save { display: flex; gap: 6px; flex: 1 1 220px; }
   .save .input { min-height: 36px; }
   .pad { padding: 0 16px 14px; }
+  .nometer { margin: 0; padding: 14px 16px; }
 </style>

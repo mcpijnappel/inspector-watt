@@ -30,7 +30,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from .service import CaptureService, DeviceError
+from .instruments import DeviceError
+from .service import CaptureService
 from .usb import UsbManager
 
 log = logging.getLogger(__name__)
@@ -298,6 +299,8 @@ class Flasher:
         job = self.get(job_id)
         if job.status != "waiting_wake":
             raise FlashError("this upload isn't waiting for the board to wake")
+        if not self._can_cycle(job):
+            raise FlashError("nothing on this bench can power-cycle the board")
         job._now.set()
         return job
 
@@ -334,7 +337,7 @@ class Flasher:
                         break
                     if attempt == 1:
                         job.say("Flashing failed: " + ("power-cycling the board and trying once more"
-                                                       if job.req.power == "ppk2" else "trying once more"))
+                                                       if self._can_cycle(job) else "trying once more"))
             finally:
                 self.usb.release()
                 if attempted:
@@ -439,6 +442,10 @@ class Flasher:
     def _present(self, job: FlashJob) -> bool:
         return self.backends[job.req.family].present()
 
+    def _can_cycle(self, job: FlashJob) -> bool:
+        """The board can be power-cycled for this upload: it's powered by what can be switched from here."""
+        return job.req.power == "ppk2" and self.svc.power.can_switch
+
     def _ensure_port(self, job: FlashJob, power_cycle: bool = False) -> str:
         """The port, there now. Missing (board asleep or off): wait for its next wake, or power-cycle it so it boots
         and shows up. On USB power: it just has to be plugged in (a moment's grace for a board that's restarting)."""
@@ -449,20 +456,22 @@ class Flasher:
                     raise FlashError(self.backends[job.req.family].missing)
                 time.sleep(0.1)
             return self.usb.port
-        if self._present(job) and not power_cycle:
+        can_cycle = self._can_cycle(job)
+        if self._present(job) and not (power_cycle and can_cycle):
             return self.usb.port
-        ppk2 = self.svc.ppk2
+        power = self.svc.power
         mode = job.req.when_asleep or self.svc.flash_when_asleep
         forever = mode == "always"  # never power-cycle by itself, also not for the retry
-        if forever and ppk2.dut_power is False:
+        if forever and power.on is False:
             raise FlashError("the board is off and this upload only waits for it to wake: switch the board on, "
                              "or let uploads power-cycle it (Settings → Firmware upload)")
-        if (forever or (mode == "wait" and not power_cycle)) and ppk2.dut_power is not False:
+        if (forever or not can_cycle or (mode == "wait" and not power_cycle)) and power.on is not False:
             wait_s = self.svc.flash_wake_wait_s
             job.status = "waiting_wake"
             job.wait_until = None if forever else time.time() + wait_s
             job.say("Board asleep: waiting for its next wake (no power-cycle)" if forever
-                    else f"Board asleep: waiting up to {wait_s:.0f} s for its next wake, then power-cycling it")
+                    else f"Board asleep: waiting up to {wait_s:.0f} s for its next wake"
+                    + (", then power-cycling it" if can_cycle else ": press reset to wake it"))
             deadline = float("inf") if forever else time.monotonic() + wait_s
             try:
                 while time.monotonic() < deadline:
@@ -472,26 +481,29 @@ class Flasher:
                         return self.usb.port
                     if job._cancel.is_set():
                         raise FlashCancelled(job._cancel_reason)
-                    if job._now.is_set():
+                    if job._now.is_set() and can_cycle:
                         job.say("Power-cycling now (asked in the tracker)")
                         break
                     time.sleep(0.05)
                 else:
-                    job.say(f"The board didn't wake within {wait_s:.0f} s: power-cycling it")
+                    job.say(f"The board didn't wake within {wait_s:.0f} s" + (": power-cycling it" if can_cycle else ""))
             finally:
                 job.wait_until = None
-        if not ppk2.voltage_set_by_us:
+        if not can_cycle:
+            raise FlashError("the board's USB port isn't there, and nothing on this bench can power-cycle the board: "
+                             "press reset (or wait until it wakes) and upload again")
+        if power.voltage_from != "set":
             raise FlashError("the board's USB port isn't there and the PPK2 output isn't set by the tracker: switch the board on first")
         job.status = "waking"
         if job.start_idx is None:  # the flash (and its mark) starts with this power-cycle, not with a wait before it
             job.start_idx = self.svc.ring.end
-        if ppk2.dut_power:
+        if power.on:
             job.say("Board USB port not there (asleep?): power-cycling the board")
-            ppk2.set_dut_power(False, by="flash")
+            power.switch(False, by="flash")
             time.sleep(POWER_OFF_S)
         else:
             job.say("Board is off: switching it on")
-        ppk2.set_dut_power(True, by="flash")
+        power.switch(True, by="flash")
         job.power_cycled = True
         if self.sim:
             self.usb.sim_factory.wake()

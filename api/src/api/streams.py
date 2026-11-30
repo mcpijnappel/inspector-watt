@@ -11,7 +11,9 @@ frames by that use.
 from __future__ import annotations
 
 USES = ("main", "extra", "bus", "off")
-DEFAULT = {"uart": {"use": "main"}, "usb": {"use": "off"}}  # the UART adapter is the log; the board's USB the console
+# Until the project sets uses: the UART adapter is the log, the board's USB the console (default_streams() has the
+# benches without an adapter).
+DEFAULT = {"uart": {"use": "main"}, "usb": {"use": "off"}}
 SOURCE_ID = r"^[a-z0-9_-]+(:[a-z0-9_-]+)?$"  # "uart", "usb", a module's "analyzer:uart0"
 BAUD_RANGE = (300, 12_000_000)
 
@@ -40,15 +42,26 @@ def check_streams(streams: dict, partial: bool = False) -> dict:
     return out
 
 
-def resolve_streams(saved: dict | None, log_baud: int | None) -> dict:
-    """{source id: {use, baud?}}: the defaults, then the stream uses that are set, then the board's log speed. A main
+def default_streams(serial: list[str], metered: bool) -> dict:
+    """The uses on a bench with these serial sources, until the project sets its own: the main log is one that's there.
+    The UART adapter; without one a module's (the analyzer's UART pin, when it's wired); else the board's USB, but only
+    on a bench without a current meter: an open USB keeps the board out of deep sleep, so a measurement would be of
+    something else. Else there's none until one is picked."""
+    main = next((sid for sid in serial if sid == "uart"), None) or next((sid for sid in serial if ":" in sid), None)
+    if main is None and "usb" in serial and not metered:
+        main = "usb"
+    return {"usb": {"use": "off"}, **({main: {"use": "main"}} if main else {})}
+
+
+def resolve_streams(saved: dict | None, log_baud: int | None, default: dict | None = None) -> dict:
+    """{source id: {use, baud?}}: the defaults (default_streams() of the bench), then the stream uses that are set, then the board's log speed. A main
     log that's set makes a default one an extra log (still stored), unless the uses name it too.
 
     Speeds: one set with the use wins. Else the board's log speed goes to the UART adapter, and to a module's source
     used as a log (main / extra): that's the board's TX on an analyzer pin, the same line. A bus (a GPS, …) is
     another device: its speed is set with its use (else the module's default)."""
     saved = saved or {}
-    out = {sid: dict(v) for sid, v in DEFAULT.items()}
+    out = {sid: dict(v) for sid, v in (DEFAULT if default is None else default).items()}
     if any(v.get("use") == "main" for v in saved.values()):
         for sid, v in out.items():
             if v["use"] == "main" and (saved.get(sid) or {}).get("use") is None:

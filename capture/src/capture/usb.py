@@ -24,12 +24,14 @@ import time
 import serial
 
 from . import hostclock
+from .instruments import FAILING, IDLE, OK, entry
 from .lines import LineSplitter, decode_line
 from .sources import Source, SourceError
 from .timeline import Timeline
 
 log = logging.getLogger(__name__)
 
+PROVIDES = [{"kind": "serial", "id": "usb", "label": "USB"}]
 READ_TIMEOUT_S = 0.05
 POLL_S = 0.1  # how often to look for the port while it's wanted but missing (the boot menu waits only ~5 s)
 BAUD = 115200  # ignored by USB-Serial/JTAG
@@ -207,3 +209,19 @@ class UsbManager(Source):
             "opened_at": self.opened_at,
             "menu": self.menu.menu,
         }
+
+    def instrument(self) -> dict:
+        """The board's USB, as one of the bench's instruments. Its port disappears while the board deep-sleeps: that's
+        not an error, and neither is a closed console."""
+        present = self.present()
+        if self.error and (self.wanted or (self.keep_open and present)):
+            state, detail = FAILING, "console failing" if self.wanted else "can't be opened"
+        elif self.held:
+            state, detail = OK, "flashing"
+        elif self.wanted:
+            state, detail = OK, "console open" if present else "console open · asleep"
+        elif self.keep_open and present:
+            state, detail = OK, "open"  # its lines are used as a log
+        else:
+            state, detail = IDLE, "closed" if present else "asleep"
+        return entry(self.id, "Board USB", self.port, PROVIDES, state, detail, self.error if state == FAILING else None)

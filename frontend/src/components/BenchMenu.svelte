@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The bench chip's menu: the board on the bench (Change board), its power (Turn on / off), and the bench's
-  // instruments (lib/instruments.ts: only the ones this bench has), with the board USB's console actions and a link to
+  // The bench chip's menu: the board on the bench (Change board), its power (Turn on / off, or what powers it when nothing
+  // here does), and the bench's instruments (lib/instruments.ts: only the ones this bench has), with the board USB's console actions and a link to
   // System health.
   // Changing the board while it is powered switches it off first (the next board may not take the same voltage); not
   // possible while a session records. The new board's voltage limit applies at once.
@@ -27,12 +27,10 @@
 
   $effect(() => bench.refresh());
   const st = $derived(live.status);
-  const p = $derived(st?.ppk2);
+  const p = $derived(st?.power);
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const recording = $derived(!!session);
-  const powered = $derived(!!p?.dut_power);
-  /** Power can be switched from here when a PPK2 powers the board and answers. */
-  const ppk2 = $derived(list.find((i) => i.id === 'ppk2'));
+  const powered = $derived(!!p?.on);
   const onMv = $derived(bench.onMv());
   const u = $derived(st?.sources.usb);
   const f = $derived(st?.flash);
@@ -66,12 +64,12 @@
 
   function askOff() {
     if (recording) confirmOff = true;
-    else void run(() => api.setDut(false));
+    else void run(() => api.power({ on: false }));
   }
 
   async function off(stopRecording: boolean) {
     confirmOff = false;
-    await run(() => (stopRecording ? api.stopSession(true) : api.setDut(false)));
+    await run(() => (stopRecording ? api.stopSession(true) : api.power({ on: false })));
   }
 
   function showConsole() {
@@ -128,7 +126,10 @@
       </span>
       <button class="btn small" type="button" disabled={busy} onclick={() => (view = 'pick')}>{bench.now ? 'Change board' : 'Put a board on the bench'}</button>
     </div>
-    {#if ppk2}
+    {#if p && !p.can_switch}
+      {#if bench.now}<div class="mrow"><span class="grow">Powered over USB</span></div>{/if}
+      {#if live.noMeter}<p class="hint pad nometer">No current meter on this bench. <a href="#/settings/measurement?show=ports" onclick={onclose}>Set up instruments</a></p>{/if}
+    {:else if p}
       {#if confirmOff}
         <div class="confirm">
           <p>Session <strong>{session?.name}</strong> is recording. Stop it too?</p>
@@ -142,12 +143,12 @@
         <div class="mrow">
           <span class="grow">Power <span class="mono">{bench.powerText}</span></span>
           {#if powered}
-            <button class="btn small" type="button" disabled={busy || !p?.connected} onclick={askOff}>Turn off</button>
+            <button class="btn small" type="button" disabled={busy || !p.connected} onclick={askOff}>Turn off</button>
           {:else}
-            {#if p?.dut_power == null}
-              <button class="btn small ghost" type="button" disabled={busy || !p?.connected} onclick={askOff} title="State unknown after a restart: make sure the board is off">Off</button>
+            {#if p.on == null}
+              <button class="btn small ghost" type="button" disabled={busy || !p.connected} onclick={askOff} title="State unknown after a restart: make sure the board is off">Off</button>
             {/if}
-            <button class="btn small" type="button" disabled={busy || !p?.connected} onclick={() => run(() => bench.powerOn(onMv))}
+            <button class="btn small" type="button" disabled={busy || !p.connected} onclick={() => run(() => bench.powerOn(onMv))}
               title="Set the voltage and power the board">Turn on at {volts(onMv)}</button>
           {/if}
         </div>
@@ -165,7 +166,10 @@
       {#if i.tone === 'bad' && i.detail}<p class="why">{i.detail}</p>{/if}
       {#if i.id === 'usb' && u}
         <div class="sub">
-          {#if u.wanted}
+          {#if !u.wanted && u.use !== 'off'}
+            <span class="hint grow">Its lines are a log: the board sees USB and won't deep-sleep while it's open.</span>
+            <button class="btn small ghost" type="button" onclick={showConsole}>Show</button>
+          {:else if u.wanted}
             <span class="hint grow">The board sees USB and won't deep-sleep while the console is open.</span>
             <button class="btn small" type="button" disabled={usb.busy} onclick={() => { void usb.close(); }}>Close console</button>
             <button class="btn small ghost" type="button" onclick={showConsole}>Show</button>
@@ -184,7 +188,7 @@
         {/if}
       {/if}
     {:else}
-      <p class="hint pad">No instruments reported yet.</p>
+      <p class="hint pad">{live.instruments ? 'None set up on this bench.' : 'No instruments reported yet.'}</p>
     {/each}
     <a class="link" href="#/settings/health" onclick={onclose}>System health →</a>
   {/if}
@@ -212,6 +216,7 @@
   .plain:disabled { opacity: 0.55; cursor: default; }
   .plain:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .pad { padding: 2px 16px; margin: 0; }
+  .nometer { margin-top: -6px; padding-bottom: 6px; }
   .sub .hint, p.hint { font-size: var(--fs-small); }
   .confirm { padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 8px; }
   .confirm p { margin: 0; }

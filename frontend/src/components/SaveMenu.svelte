@@ -49,7 +49,9 @@
 </script>
 
 <div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="Save live data">
-  {#if recording}
+  {#if live.noMeter}
+    <p>No current meter on this bench. Saving without one isn't possible yet; the log shows on Live.</p>
+  {:else if recording}
     <p class="muted">A session is recording, so this data is already being stored.</p>
   {:else if saved}
     <p>Saved {saved.s.toFixed(1)} s as session #{saved.id}.</p>

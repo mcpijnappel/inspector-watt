@@ -52,7 +52,7 @@ class Store:
         except StoreUnavailable:
             return False
 
-    def active_device(self) -> dict | None:
+    def active_board(self) -> dict | None:
         """The board on the bench as capture knows it: {id, name, max_mv} (its voltage limit), which the api keeps
         in settings.bench.device whenever it tells capture (capture knows nothing of projects). None: no board, or
         no limit known (the tracker's own applies). The table comes from the api's migrations, so this can fail

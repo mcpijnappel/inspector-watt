@@ -5,6 +5,7 @@
   import { api, type Measurement } from '../../lib/api';
   import { devPath, fmtDuration } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
+  import { router } from '../../lib/router.svelte';
   import PresetsCard from './PresetsCard.svelte';
   import SectionHead from './SectionHead.svelte';
 
@@ -21,8 +22,8 @@
   const bitsNote = (b: number) => (b >= 23 ? 'lossless' : `error ≤ ${(100 / 2 ** (b + 1)).toFixed(b >= 14 ? 4 : 3)} %`);
   const limitMv = $derived(Math.round(parseFloat(limitVolts.replace(',', '.')) * 1000));
   const limitValid = $derived(limitMv >= 800 && limitMv <= 5000);
-  const powered = $derived(!!live.status?.ppk2.dut_power);
-  const outMv = $derived(live.status?.ppk2.voltage_mv ?? null);
+  const powered = $derived(!!live.status?.power.on);
+  const outMv = $derived(live.status?.power.voltage_mv ?? null);
 
   $effect(() => {
     api.measurement().then((r) => {
@@ -42,6 +43,12 @@
     } catch (e) {
       error = (e as Error).message;
     }
+  }
+  const port = (p: string) => (p ? devPath(p) : 'none');
+  /** Came from "Set up instruments" in the bench menu: the ports, in view. */
+  const showPorts = $derived(router.route.query.get('show') === 'ports');
+  function intoView(el: HTMLElement, on: boolean) {
+    if (on) el.scrollIntoView({ block: 'center' });
   }
   const focus = (el: HTMLInputElement) => {
     el.focus();
@@ -86,7 +93,7 @@
         <div class="txt">
           <strong>Idle power-off</strong>
           <span class="muted small">Switch the board off when nothing records and no browser is open for this long. 0 = never.</span>
-          <span class="faint small">{m.idle_power_off_s === 0 ? 'Off.' : idleIn != null ? `Would switch off in ${fmtDuration(idleIn)} if nobody watches.` : 'Not counting now (board off, or recording).'}{saved === 'idle' ? ' Saved.' : ''}</span>
+          <span class="faint small">{live.status && !live.status.power.can_switch ? "Nothing on this bench can switch the board's power, so this does nothing here." : m.idle_power_off_s === 0 ? 'Off.' : idleIn != null ? `Would switch off in ${fmtDuration(idleIn)} if nobody watches.` : 'Not counting now (board off, or recording).'}{saved === 'idle' ? ' Saved.' : ''}</span>
         </div>
         <span class="input-unit"><input type="text" inputmode="decimal" bind:value={idleMin} aria-label="Idle power-off in minutes" size="4" /><span class="muted">min</span></span>
         <button class="btn small" type="submit" disabled={!idleChanged}>Save</button>
@@ -140,14 +147,14 @@
   <PresetsCard />
 
   {#if m}
-    <details class="panel s-fold">
+    <details class="panel s-fold" open={showPorts} use:intoView={showPorts}>
       <summary>Set in .env (the live buffer and the ports: they need a restart)</summary>
       <div class="inner">
       <dl>
         <dt>Live buffer <code>RING_SECONDS</code></dt><dd class="mono">{m.fixed.ring_seconds} s <span class="faint">· what Live and "Save…" can reach back</span></dd>
-        <dt>Ports <code>PPK2_PORT</code> · <code>UART_PORT</code> · <code>USB_PORT</code></dt><dd class="mono">{devPath(m.fixed.ppk2_port)} · {devPath(m.fixed.uart_port)} · {devPath(m.fixed.usb_port)}</dd>
+        <dt>Ports <code>PPK2_PORT</code> · <code>UART_PORT</code> · <code>USB_PORT</code></dt><dd class="mono">{port(m.fixed.ppk2_port)} · {port(m.fixed.uart_port)} · {port(m.fixed.usb_port)}</dd>
       </dl>
-      <p class="faint small">Change them in <code>.env</code>, then <code>./dc up -d capture</code>.</p>
+      <p class="faint small">Empty (<code>PPK2_PORT=</code>): not on this bench. Change them in <code>.env</code>, then <code>./dc up -d capture</code>.</p>
       </div>
     </details>
   {/if}
