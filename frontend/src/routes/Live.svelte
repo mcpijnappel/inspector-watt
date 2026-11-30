@@ -59,7 +59,7 @@
     for (const v of live.mx) if (v != null && (peak == null || v > peak)) peak = v;
     return { now: meanFrom(live.avg, indexAt(x, last - 0.5) + 1), win: meanFrom(live.avg, 0), peak };
   });
-  const sessionAvg = $derived(session && session.duration_s > 0 ? session.charge_c / session.duration_s : null);
+  const sessionAvg = $derived(session && session.measured_s > 0 ? session.charge_c / session.measured_s : null);
   const lifeAvg = $derived(sessionAvg ?? stats?.win ?? null);
 
   /** The bus row under the mouse (Bus panel), shaded on the chart. */

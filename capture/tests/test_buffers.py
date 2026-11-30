@@ -35,6 +35,18 @@ def test_ring_skip_fills_nan():
     assert r.end == 1012 and np.isnan(r.read(0, 2000)[1]).all()
 
 
+def test_ring_takes_no_memory_until_there_is_a_meter():
+    r = RingBuffer(10)
+    r.skip(25)  # the PC's clock: time without samples
+    assert (r.start, r.end, r.data_end) == (15, 25, 0) and r._cur is None
+    start, cur, lg = r.read(0, 100)
+    assert start == 15 and len(cur) == 10 and np.isnan(cur).all() and lg.tolist() == [0] * 10
+    r.append(np.ones(3, np.float32), np.ones(3, np.uint8))
+    assert r.data_end == 28 and r.read(24, 28)[1].tolist()[1:] == [1, 1, 1] and np.isnan(r.read(24, 25)[1]).all()
+    r.allocate()  # a meter connects: what's there stays
+    assert r.read(25, 28)[1].tolist() == [1, 1, 1]
+
+
 def test_bin_stats_nan_aware():
     cur = np.array([1, 3, np.nan, 2, np.nan, np.nan, 9], np.float32)
     mn, mx, mean, lor = bin_stats(cur, np.array([1, 2, 0, 4, 0, 0, 0], np.uint8), 2)
@@ -72,7 +84,7 @@ def test_clock_sync_uses_min_latency_and_tracks_drift():
         true_t = 5 + idx * 1e-5 * (1 + 20e-6)
         c.observe(true_t + 0.001 + abs(rng.normal(0, 0.003)), idx)
     true_now = 5 + 60_000_000 * 1e-5 * (1 + 20e-6)
-    assert abs(c.index_at(true_now) - 60_000_000) < 200  # < 2 ms error
+    assert abs((true_now - c.offset) / 1e-5 - 60_000_000) < 200  # < 2 ms error
     assert abs(c.drift_ppm - 20) < 1
 
 
@@ -92,16 +104,16 @@ def test_rate_meter_drops_to_zero_when_data_stops():
 
 
 def test_clock_wall_offset_is_held_through_read_jitter_and_follows_a_clock_step(monkeypatch):
-    import capture.clocksync as cs
-    clock = ClockSync()
-    clock.observe(100.0, 0)  # sample 0 at monotonic 100 s
-    now = {"wall": 1_000_000.0, "mono": 50.0}
-    monkeypatch.setattr(cs.time, "time", lambda: now["wall"])
-    monkeypatch.setattr(cs.time, "monotonic", lambda: now["mono"])
-    first = clock.wall_at(100_000)
-    assert abs(first - (1_000_000.0 - 50.0 + 101.0)) < 1e-9
-    now["mono"] += 15e-6  # the two clocks read 15 µs apart this time (a busy machine)
-    assert clock.wall_at(100_000) == first  # same sample, same unix time
-    assert clock.index_at(clock.mono_of(first)) == 100_000
+    from capture import hostclock
+    from capture.timeline import Timeline
+    now = {"wall": 1_000_000.0, "boot": 50.0}
+    monkeypatch.setattr(hostclock, "wall", lambda: now["wall"])
+    monkeypatch.setattr(hostclock, "boot", lambda: now["boot"])
+    tl = Timeline(RingBuffer(10))  # step 0 is at host time 50 s
+    first = tl.wall_at(100_000)
+    assert abs(first - 1_000_001.0) < 1e-9
+    now["boot"] += 15e-6  # the two clocks read 15 µs apart this time (a busy machine)
+    assert tl.wall_at(100_000) == first  # same step, same unix time
+    assert tl.stamp(wall=first) == 100_000
     now["wall"] += 2.0  # the wall clock was set (NTP): follow it
-    assert abs(clock.wall_at(100_000) - (first + 2.0 - 15e-6)) < 1e-9
+    assert abs(tl.wall_at(100_000) - (first + 2.0 - 15e-6)) < 1e-9

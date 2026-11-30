@@ -174,6 +174,10 @@ class Decoder:
         self._prev_range: int | None = None
         self._spike_carry = 0
 
+    def resync(self) -> None:
+        """Samples were lost and accounted for elsewhere (the PC slept): don't count them from the sample counter."""
+        self._last_counter = None
+
     def feed(self, data: bytes) -> DecodedBlock:
         buf = self._rem + data
         dropped = 0

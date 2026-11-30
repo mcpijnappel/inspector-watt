@@ -12,12 +12,13 @@ from pathlib import Path
 
 import serial
 
-from .clocksync import ClockSync
+from . import hostclock
 from .config import Config
-from .ppk2 import SAMPLE_RATE_HZ, VDD_MAX_MV, VDD_MIN_MV, Calibration, Decoder, PowerMode, PPK2Link
+from .ppk2 import BYTES_PER_SAMPLE, SAMPLE_RATE_HZ, VDD_MAX_MV, VDD_MIN_MV, Calibration, Decoder, PowerMode, PPK2Link
 from .ringbuffer import RingBuffer
-from .sim import SimPPK2Serial, SimUartSerial, SimUsbDevice
-from .sources import ExternalSource, SerialPortSource, Source, SourceError, Timeline, check_use
+from .sim import SimPPK2Device, SimUartSerial, SimUsbDevice
+from .sources import ExternalSource, SerialPortSource, Source, SourceError, check_use
+from .timeline import MEASURING_OFF, Timeline
 from .usb import UsbManager
 
 log = logging.getLogger(__name__)
@@ -92,10 +93,10 @@ class RateMeter:
 
 
 class PPK2Manager:
-    def __init__(self, cfg: Config, ring: RingBuffer, clock: ClockSync):
+    def __init__(self, cfg: Config, timeline: Timeline):
         self.cfg = cfg
-        self.ring = ring
-        self.clock = clock
+        self.timeline = timeline  # its samples are the timeline's steps while it streams
+        self.sim = SimPPK2Device() if cfg.ppk2_port.startswith("sim://") else None
         self._ser = None
         self._link: PPK2Link | None = None
         self._cmd_lock = threading.Lock()
@@ -110,7 +111,9 @@ class PPK2Manager:
         self.auto_stream = cfg.auto_stream  # start measuring when the PPK2 connects (a setting)
         self.hard_max_mv = cfg.max_voltage_mv  # the tracker's voltage limit (a setting; never above VDD_MAX_MV)
         self._want_stream = cfg.auto_stream  # measure whenever connected; resumed automatically after a replug
-        self.on_resume = None  # callback(gap_start_idx, gap_samples, reason) after the stream resumed
+        # callback(gap_start_idx, gap_samples, reason) after the stream started by itself: the PPK2 was (re)connected
+        self.on_resume = None
+        self.flowing = False  # samples came in since the stream started
         self._last_data = 0.0
         self._drop_reason = "ppk2_reconnect"
         self.error: str | None = None
@@ -137,8 +140,8 @@ class PPK2Manager:
         self._close()
 
     def _open(self):
-        if self.cfg.ppk2_port.startswith("sim://"):
-            return SimPPK2Serial(timeout=READ_TIMEOUT_S)
+        if self.sim is not None:
+            return self.sim.open(READ_TIMEOUT_S)
         ser = serial.Serial(self.cfg.ppk2_port, timeout=READ_TIMEOUT_S, exclusive=True)
         keep_dtr_on_close(ser)
         return ser
@@ -152,6 +155,7 @@ class PPK2Manager:
         except Exception:
             ser.close()
             raise
+        self.timeline.ring.allocate()
         with self._cmd_lock:
             self._ser, self._link = ser, link
             self.calibration = cal
@@ -175,19 +179,18 @@ class PPK2Manager:
             self.connected = False
             self.streaming = False
             self.dut_power = None  # the PPK2 resets when replugged
+            self.timeline.meter_stopped(self._drop_reason)
+            self._drop_reason = "ppk2_reconnect"
 
     def _run(self) -> None:
         while not self._stop.is_set():
             if self._ser is None:
                 try:
                     self._connect()
-                    if self._want_stream and self.stats.started_mono is None:
-                        self.start_stream()  # first connect: a fresh stream
-                    elif self._want_stream:
+                    if self._want_stream:
                         gap = self._resume_stream()
                         if self.on_resume:
-                            self.on_resume(*gap, self._drop_reason)
-                        self._drop_reason = "ppk2_reconnect"
+                            self.on_resume(*gap)
                 except Exception as e:  # device missing, busy, no permission, ...
                     if self.error != str(e):
                         log.warning("PPK2 not available: %s", e)
@@ -196,10 +199,10 @@ class PPK2Manager:
                 continue
             try:
                 data = self._ser.read(READ_SIZE)
-                now = time.monotonic()
+                arrival, now = hostclock.now(), time.monotonic()
                 if data and self.streaming:
                     self._last_data = now
-                    self._handle(data, now)
+                    self._handle(data, arrival)
                     continue
             except (serial.SerialException, OSError) as e:
                 log.warning("PPK2 disconnected: %s", e)
@@ -223,10 +226,16 @@ class PPK2Manager:
 
     def _handle(self, data: bytes, arrival: float) -> None:
         t0 = time.perf_counter()
-        blk = self.decoder.feed(data)
-        self.ring.append(blk.current, blk.logic)
-        self.clock.observe(arrival, self.ring.end)
         s = self.stats
+        slept = self.timeline.meter_woke(arrival, len(data) // BYTES_PER_SAMPLE)
+        if slept:
+            self.decoder.resync()
+            s.lost += slept
+            s.gaps += 1
+        blk = self.decoder.feed(data)
+        if not self.timeline.meter_samples(blk.current, blk.logic, arrival):
+            return  # measuring was just switched off
+        self.flowing = True
         s.decode_s += time.perf_counter() - t0
         s.bytes_read += len(data)
         s.samples += len(blk.current)
@@ -234,7 +243,7 @@ class PPK2Manager:
         s.gaps += blk.gaps
         s.corrupt += blk.corrupt
         s.dropped_bytes += blk.dropped_bytes
-        self.rate.add(arrival, s.samples)
+        self.rate.add(time.monotonic(), s.samples)
         if blk.gaps:
             log.warning("PPK2: %d samples lost in %d gap(s)", blk.lost, blk.gaps)
 
@@ -245,39 +254,51 @@ class PPK2Manager:
         return self._link
 
     def start_stream(self) -> None:
+        """Measuring on. The timeline doesn't restart: while measuring was off, the PC's clock carried it on."""
         with self._cmd_lock:
             link = self._require_link()
             if self.streaming:
                 return
-            self.decoder.reset()
-            self.ring.reset()
-            self.clock.reset()
-            self.stats = StreamStats(started_mono=time.monotonic())
-            self.rate.reset()
-            self.streaming = True
-            self._want_stream = True
-            self._last_data = time.monotonic()
-            link.start()
+            self.stats = StreamStats()
+            try:
+                link.ser.reset_input_buffer()  # what came after the last stop
+            except (serial.SerialException, OSError) as e:
+                raise DeviceError(f"PPK2 not connected ({e})") from e
+            self._begin(link)
 
-    def _resume_stream(self) -> tuple[int, int]:
-        """Continue the same timeline after a replug: the downtime becomes a NaN gap, so sample index stays time."""
+    def _begin(self, link: PPK2Link) -> tuple[int, int, str]:
+        """With the command lock held: start the stream. What the timeline missed of it meanwhile is a gap (NaN), so
+        an index stays a moment. Returns that gap: (first index, samples, why)."""
+        self.decoder.reset()
+        self.rate.reset()
+        gap = self.timeline.meter_started()
+        if self.stats.started_mono is None:
+            self.stats.started_mono = time.monotonic()
+        self.streaming = True
+        self._want_stream = True
+        self.flowing = False
+        self._last_data = time.monotonic()
+        link.start()
+        return gap
+
+    def _resume_stream(self) -> tuple[int, int, str]:
+        """The PPK2 was (re)connected and should measure."""
         with self._cmd_lock:
             link = self._require_link()
-            now_idx = self.clock.index_at(time.monotonic())
-            gap_start = self.ring.end
-            gap = max(0, now_idx - gap_start) if now_idx is not None else 0
-            self.ring.skip(gap)
-            self.decoder.reset()
-            self.rate.reset()
-            s = self.stats
-            s.lost += gap
-            s.gaps += 1
-            s.reconnects += 1
-            self.streaming = True
-            self._last_data = time.monotonic()
-            link.start()
-        log.warning("PPK2 stream resumed after reconnect; %.2f s gap", gap / SAMPLE_RATE_HZ)
-        return gap_start, gap
+            first = self.stats.started_mono is None
+            gap = self._begin(link)
+            if not first:
+                s = self.stats
+                s.lost += gap[1]
+                s.gaps += 1
+                s.reconnects += 1
+        if not first:
+            log.warning("PPK2 stream resumed after reconnect; %.2f s gap", gap[1] / SAMPLE_RATE_HZ)
+        return gap
+
+    def want_stream(self) -> None:
+        """Measure as soon as the PPK2 is there (a recording waits for it)."""
+        self._want_stream = True
 
     def stop_stream(self) -> None:
         with self._cmd_lock:
@@ -285,6 +306,7 @@ class PPK2Manager:
             link = self._require_link()
             link.stop()
             self.streaming = False
+            self.timeline.meter_stopped(MEASURING_OFF)
 
     @property
     def max_mv(self) -> int:
@@ -386,7 +408,7 @@ class PPK2Manager:
                 "nominal_rate_sps": SAMPLE_RATE_HZ,
                 # share of one CPU core spent decoding (the hot path)
                 "decode_load": (s.decode_s / elapsed) if elapsed else None,
-                "clock_drift_ppm": self.clock.drift_ppm,
+                "clock_drift_ppm": self.timeline.clock.drift_ppm,
             },
         }
 
@@ -395,9 +417,8 @@ class CaptureService:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.ring = RingBuffer(cfg.ring_seconds * SAMPLE_RATE_HZ)
-        self.clock = ClockSync()
-        self.ppk2 = PPK2Manager(cfg, self.ring, self.clock)
-        self.timeline = Timeline(self.clock, lambda: self.ppk2.streaming)
+        self.timeline = Timeline(self.ring)
+        self.ppk2 = PPK2Manager(cfg, self.timeline)
         # The serial sources (sources.py), by id. Their uses come from the api (PUT /streams); until it says, the UART
         # is the main log and the board's USB is the console only.
         self.sources: dict[str, Source] = {}
@@ -561,6 +582,7 @@ class CaptureService:
             self.flash_wake_wait_s = float(s["flash_wake_wait_s"])
 
     def start(self) -> None:
+        self.timeline.start()
         self.ppk2.start()
         for src in list(self.sources.values()):
             src.start()
@@ -575,6 +597,7 @@ class CaptureService:
             src.stop()
         if self.usb.id not in self.sources:
             self.usb.stop()
+        self.timeline.stop()
 
 
 class IdlePowerOff:

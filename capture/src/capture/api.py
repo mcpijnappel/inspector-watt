@@ -238,8 +238,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def buffer_info() -> dict:
         r = svc.ring
         end = r.end
-        # Unix time of sample `end`, so clients can turn stream indices into clock times.
-        end_wall = svc.clock.wall_at(end)
+        # Unix time of index `end`, so clients can turn stream indices into clock times.
+        end_wall = svc.timeline.wall_at(end)
         return {"generation": r.generation, "start_idx": r.start, "end_idx": end, "end_wall": end_wall,
                 "sample_period_s": SAMPLE_PERIOD_S, "capacity": r.capacity}
 
@@ -248,7 +248,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if viewer:  # polled by an open browser: someone is watching
             svc.idle.viewer_seen()
         return {"ppk2": svc.ppk2.status(), "sources": svc.streams_status(), "main_log": svc.main_log,
-                "flash": flash_brief(), "buffer": buffer_info(), "idle_power_off": svc.idle.status(),
+                "flash": flash_brief(), "buffer": buffer_info(), "timeline": svc.timeline.status(), "idle_power_off": svc.idle.status(),
                 "session": sessions.status() if sessions else None, "time": time.time()}
 
     @app.get("/sessions/current")
@@ -355,7 +355,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/modules/lines")
     def add_module_lines(body: ModuleLinesIn):
-        """Lines a module decoded (the analyzer's UART pin): into its source's log, on the PPK2 timeline. Stored with
+        """Lines a module decoded (the analyzer's UART pin): into its source's log, on the timeline. Stored with
         a recording when the source's use is main or extra."""
         src = device_call(svc.external, body.source, body.label)
         return src.push([ln.model_dump() for ln in body.lines])
@@ -423,6 +423,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             """Simulator only: the board's USB port there (awake) or gone (asleep), for trying uploads to a sleeping board."""
             svc.usb.sim_factory.present = body.on
             return svc.usb.status()
+
+    if svc.ppk2.sim is not None:
+        @app.post("/sim/ppk2")
+        def sim_ppk2(body: OnOffIn):
+            """Simulator only: the PPK2 plugged in or unplugged, for trying what a recording does without it."""
+            svc.ppk2.sim.present = body.on
+            return svc.ppk2.status()
 
     @app.post("/flash")
     def flash_start(body: FlashIn):

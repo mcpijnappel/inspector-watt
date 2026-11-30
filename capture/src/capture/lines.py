@@ -14,8 +14,8 @@ class LogLine:
     source: str  # the source id ("uart", "usb", "analyzer:uart0")
     seq: int
     wall: float  # unix time of the line's first byte
-    mono: float  # host monotonic time of the line's first byte
-    sample_idx: int | None  # PPK2 sample index at that moment (None if the PPK2 isn't streaming)
+    at: float  # host time (hostclock.now) of the line's first byte
+    sample_idx: int | None  # timeline index at that moment (None: a source without a timeline)
     text: str
 
     def to_dict(self) -> dict:
@@ -34,18 +34,18 @@ class LineSplitter:
         self.byte_time_s = byte_time_s
         self.max_len = max_len
         self._buf = bytearray()
-        self._t_first: tuple[float, float] | None = None  # (mono, wall) of first byte in _buf
+        self._t_first: tuple[float, float] | None = None  # (host time, wall) of first byte in _buf
         self._t_last = 0.0
 
-    def feed(self, data: bytes, mono: float, wall: float) -> list[tuple[float, float, bytes]]:
+    def feed(self, data: bytes, at: float, wall: float) -> list[tuple[float, float, bytes]]:
         out = []
         if data:
-            self._t_last = mono
+            self._t_last = at
         pos = 0
         for chunk in data.splitlines(keepends=True):
             if not self._buf:
                 back = (len(data) - 1 - pos) * self.byte_time_s
-                self._t_first = (mono - back, wall - back)
+                self._t_first = (at - back, wall - back)
             pos += len(chunk)
             self._buf += chunk
             if self._buf.endswith(b"\n") or len(self._buf) >= self.max_len:
@@ -53,8 +53,8 @@ class LineSplitter:
                 self._buf.clear()
         return out
 
-    def flush_stale(self, mono: float) -> list[tuple[float, float, bytes]]:
-        if self._buf and mono - self._t_last >= self.idle_s:
+    def flush_stale(self, at: float) -> list[tuple[float, float, bytes]]:
+        if self._buf and at - self._t_last >= self.idle_s:
             line = (*self._t_first, bytes(self._buf))
             self._buf.clear()
             return [line]
@@ -78,15 +78,15 @@ class LineLog:
     def last_seq(self) -> int:
         return self._next_seq - 1
 
-    def add(self, wall: float, mono: float, sample_idx: int | None, text: str) -> LogLine:
+    def add(self, wall: float, at: float, sample_idx: int | None, text: str) -> LogLine:
         with self._lock:
-            line = LogLine(self.source, self._next_seq, wall, mono, sample_idx, text)
+            line = LogLine(self.source, self._next_seq, wall, at, sample_idx, text)
             self._lines.append(line)
             self._next_seq += 1
             return line
 
     def seq_before(self, sample_idx: int) -> int:
-        """Sequence number of the last line that arrived before PPK2 sample `sample_idx`."""
+        """Sequence number of the last line that arrived before timeline index `sample_idx`."""
         with self._lock:
             for line in reversed(self._lines):
                 if line.sample_idx is not None and line.sample_idx < sample_idx:

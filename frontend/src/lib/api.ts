@@ -48,6 +48,8 @@ export type ActiveSession = {
   s0: number;
   processed_samples: number;
   duration_s: number;
+  /** Seconds with current (the duration also counts gaps): averages divide by this. */
+  measured_s: number;
   lag_s: number;
   charge_c: number;
   awake: boolean;

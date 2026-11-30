@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+from importlib import resources
 
 import pytest
 
@@ -30,7 +31,7 @@ def test_migrations_build_on_an_empty_database():
                 q = lambda sql, p=None: c.execute(sql, p)  # noqa: E731
                 done = [r["version"] for r in await (await q("SELECT version FROM schema_migrations ORDER BY 1")).fetchall()]
                 assert done[0] == "000_schema.sql" and "013_log_lines.sql" in done and "014_controller_library.sql" in done
-                assert done[-1] == "019_project_rules.sql"
+                assert done[-1] == "020_timeline.sql"
                 assert (await (await q("SELECT to_regclass('uart_lines') AS t")).fetchone())["t"] is None
                 cols = [r["column_name"] for r in await (await q(
                     "SELECT column_name FROM information_schema.columns WHERE table_name = 'log_lines' "
@@ -46,6 +47,19 @@ def test_migrations_build_on_an_empty_database():
                 n = await (await q("SELECT source, count(*) AS n FROM log_lines WHERE session_id = %s GROUP BY source "
                                    "ORDER BY 1", (sid,))).fetchall()
                 assert [(r["source"], r["n"]) for r in n] == [("uart", 1), ("usb", 1)]
+                # 020 on a database that has recordings: measured_s from their summaries, nothing else changes
+                async with c.transaction(force_rollback=True):
+                    await q("ALTER TABLE sessions DROP COLUMN measured_s, DROP COLUMN clock_points")
+                    await q("UPDATE sessions SET n_samples = 500000, charge_c = 0.002 WHERE id = %s", (sid,))
+                    empty = (await (await q("INSERT INTO sessions (name, kind, status, started_at) VALUES "
+                                            "('e', 'soak', 'stopped', now()) RETURNING id")).fetchone())["id"]
+                    await q("INSERT INTO rollup_10ms (session_id, ts, i_min, i_max, i_sum, n) SELECT %s, now() + "
+                            "make_interval(secs => k * 0.01), 0, 1, 1, 1000 - k FROM generate_series(0, 99) k", (sid,))
+                    await q((resources.files("api.migrations") / "020_timeline.sql").read_text())
+                    got = {r["id"]: r for r in await (await q("SELECT * FROM sessions")).fetchall()}
+                    assert abs(got[sid]["measured_s"] - (100_000 - 4950) * 1e-5) < 1e-12
+                    assert (got[sid]["n_samples"], got[sid]["charge_c"], got[sid]["clock_points"]) == (500_000, 0.002, [])
+                    assert got[empty]["measured_s"] == 0
                 # the controller library: the built-ins go in with their based_on links, twice is a no-op
                 from psycopg.types.json import Jsonb
 

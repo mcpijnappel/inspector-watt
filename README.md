@@ -162,9 +162,11 @@ The sensor is switched off by itself when nothing records and no browser has the
   (current above the wake threshold, plus a margin before and after), optionally a rolling full-rate
   buffer of the last hours.
 
-If the PPK2 drops out, stops sending (2 s watchdog) or the capture service restarts during a session, the
-session continues: the missing time is stored as a **gap** (with the reason) and voltage and power are
-restored. If the database is briefly unreachable, data waits in memory (up to 1 hour) or on disk
+If the PPK2 drops out, stops sending (2 s watchdog), measuring is switched off or the capture service restarts
+during a session, the session continues, also while the PPK2 is away: the part without current is stored as a
+**gap** (with the reason), log lines keep their place, and voltage and power are restored when it's back (switching
+measuring off and on doesn't touch the power). The same goes for a computer that was suspended. The average
+current is over the time that was measured, not over the gaps. If the database is briefly unreachable, data waits in memory (up to 1 hour) or on disk
 (`data/spool/`) and is written later.
 
 ### Sessions, phases and cycles
@@ -559,9 +561,24 @@ capture (PPK2, serial sources, recorder) ──► TimescaleDB (sessions, 10 ms/
 ```
 
 **Hardware → signals → uses.** The hardware on the bench (the PPK2, the UART adapter, the board's own USB, a
-module such as the logic analyzer) gives signals: current, pins, serial streams and buses. Power and the clock
-always come from the PPK2: its sample index × 10 µs is the master clock, and every other signal is placed on it
-(serial lines ≈ 1–2 ms accuracy).
+module such as the logic analyzer) gives signals: current, pins, serial streams and buses. Power comes from the PPK2.
+Every signal is placed on one timeline (serial lines ≈ 1–2 ms accuracy).
+
+**The timeline** (`capture/src/capture/timeline.py`) is a count of 10 µs steps that runs as long as capture does and
+never goes back. The PC's clock always runs it; while the PPK2 samples, its samples are the exact steps. When the
+PPK2 stops (unplugged, measuring off, silent for 2 s) the PC's clock carries the same count on, and back when it
+returns; in a recording each handover is a `clock` event, and the part without samples a `gap` event (reason
+`ppk2_reconnect`, `ppk2_stall`, `ppk2_error`, `measuring_off`, `no_meter`, `suspend`, `capture_restart`). Expect up
+to 0.3 ms of mismatch at a handover, plus the last 50 ms of samples, which become part of the gap. A suspended PC
+makes the count jump by the time it slept.
+
+**Clock times.** An index (and every `ts` in the database: `started_at` + index × 10 µs) is on the PPK2's clock, a
+few ppm off the PC's: up to 0.5 s a day. So a recording notes once a minute which PC time belongs to which index, in
+`sessions.clock_points` (`[[index, unix time], …]`; only the points needed to give every minute back within 0.5 ms).
+A clock time between two points is on the line between them, outside them a step is 10 µs. One helper per layer does
+it: `Timeline.wall_at` / `Timeline.stamp` in capture (live), `clocktimes.wall_at` / `wall_of` in the api (sessions:
+`wall` of an event), `live.wallOf` in the web UI (from the status' `buffer.end_wall`). Your own SQL on `ts` stays on
+the sample axis. A log line's `wall` is the PC's time when it came in.
 
 Each serial stream is a **source** with an id (`uart` = the UART adapter, `usb` = the board's USB, a module's
 like `analyzer:uart0`) and a **use**:
@@ -616,7 +633,7 @@ each project's log speed in its Hardware tab.
 | `POST /api/sessions`, `POST /api/sessions/stop` | start / stop recording (forwarded to capture) |
 | `GET /api/sessions/{id}/trace?start_s=&end_s=&points=` | min/max/mean; source picked automatically (full-rate files, live buffer, or summaries) |
 | `GET /api/sessions/{id}/stats?start_s=&end_s=` | mean current, charge, wake statistics |
-| `GET /api/sessions/{id}/events?kind=` | wakes, gaps, restores, battery steps... |
+| `GET /api/sessions/{id}/events?kind=` | wakes, gaps, clock handovers, restores, battery steps...; `wall` = the clock time |
 | `GET /api/sessions/{id}/lines?source=&start_s=&end_s=&q=` | one serial log (default: the main log), with text search; the session's `log_sources` lists them |
 | `GET /api/sessions/{id}/phases` | cycles and phases; `types[].instances` are ranges into all phases in order |
 | `GET /api/sessions/{id}/cycles?type=&index=` | cycle summary per type, or one cycle |
@@ -646,24 +663,25 @@ Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells
 
 | Method | Path | What |
 |---|---|---|
-| GET | `/status` | devices, stream stats (rate, lost samples, CPU load, clock drift), buffer |
+| GET | `/status` | devices, stream stats (rate, lost samples, CPU load, clock drift), buffer, `timeline` (which clock runs it, since which index) |
 | GET | `/ppk2/metadata` | calibration table read from the PPK2 |
 | POST | `/ppk2/source` `{"voltage_mv": 3700}` | set voltage + source mode |
 | POST | `/ppk2/dut` `{"on": true}` | sensor power (voltage must be set first) |
 | PUT | `/ppk2/device` `{"id", "name", "max_mv"}` | the device on the bench and its voltage limit (set by the api) |
-| POST | `/ppk2/stream` `{"on": true}` | start/stop measuring |
+| POST | `/ppk2/stream` `{"on": true}` | start/stop measuring (a recording goes on, with a gap) |
 | POST | `/ppk2/spike-filter` `{"on": true}` | filter for range-switch spikes |
 | GET, PUT | `/settings` | idle power-off, spike filter |
 | GET | `/buffer/window?start=&end=&points=`, `/buffer/stats` | live buffer: raw, or min/max/mean bins |
 | GET | `/sources` | the serial sources: id, label, use, lines, and their port's state |
 | PUT | `/streams` `{"uart": {"use": "main", "baud": 115200}, "usb": {"use": "off"}}` | every source's use and speed (set by the api; unnamed ones go off) |
-| GET | `/sources/{id}/lines?after_seq=` | a source's recent lines, with PPK2 sample index |
+| GET | `/sources/{id}/lines?after_seq=` | a source's recent lines, with their timeline index |
 | PUT | `/sources/{id}/config` `{"baud": 115200}` | change a port's baud rate |
 | POST | `/sources/{id}/send` `{"text": "..."}` | send a line (the UART: TX not wired yet; `usb`: the console) |
 | POST | `/modules/lines` `{"source": "analyzer:uart0", "lines": [{"t", "text"}]}` | a module's decoded lines (unix times), through the api |
 | GET | `/usb` | the sensor's own USB port: present (awake), open, boot menu |
 | POST | `/usb/open` `{"on": true}` | open/close the USB console (open = the firmware sees USB: no deep sleep) |
 | POST | `/usb/key` `{"key": "n"}` | one key for a menu |
+| POST | `/sim/ppk2`, `/sim/usb` `{"on": false}` | simulator only: unplug the PPK2, or the board's USB |
 | POST | `/flash` | flash images (only through the api's `/api/flash`, which checks the token): `{family: "esp32", chip?, images: [{offset?, data_b64}], app_only?, flash_mode?, ...}` |
 | GET | `/flash`, `/flash/{id}?after=`, `/flash/jobs` | the last or a given flash job (log from line `after`), or the last few without logs |
 | POST | `/flash/{id}/answer` `{"choice": "keep"}` | keep / stop / after / cancel when a recording is running |
@@ -674,7 +692,7 @@ Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells
 
 ### Data
 
-- Database: sessions, summaries (10 ms, 1 s, 1 min, 1 h), log lines (`log_lines`, tagged with their source),
+- Database: sessions (`measured_s` = seconds with current), summaries (10 ms, 1 s, 1 min, 1 h), log lines (`log_lines`, tagged with their source),
   events, profiles, devices, settings.
   From this machine: `psql postgresql://tracker:tracker@localhost:5432/tracker`.
 - Full-rate files: `data/sessions/<id>/<kind>/*.parquet`. Ad-hoc analysis with DuckDB:

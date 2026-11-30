@@ -1,8 +1,8 @@
 // Live data: device status (polled), current (WebSocket, min/max/mean bins) and serial log lines (per source; the
 // main log is `lines`).
 //
-// x values are "stream seconds": PPK2 sample index × 10 µs since the stream started. Log lines carry the
-// same sample index, so lines and current share one time axis.
+// x values are "stream seconds": the index on capture's timeline × 10 µs (it runs since capture started, with or
+// without the PPK2's samples). Log lines carry the same index, so lines and current share one time axis.
 //
 // Following: new bins arrive over the WebSocket and the window scrolls.
 // Paused: the view is frozen at a moment; window changes, zooming and selections fetch exact data for that
