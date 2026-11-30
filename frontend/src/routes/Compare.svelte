@@ -4,12 +4,16 @@
   // Opened with one session (a=<sid>, from the Sessions tab): A = a typical cycle of it, B = the next one. Two sessions:
   // a typical cycle of each. Nothing given: the newest session of the project that has cycles.
   //
+  // A session without current: durations are compared, charge only when both have it; with neither, the timeline strip
+  // (phases and log lines of A over B) takes the overlay's place.
+  //
   // Chart x = seconds since A's cycle start. B is drawn at (seconds since B's cycle start) + offset, so a
   // positive offset moves B later. Auto-align computes the offset; −/+ and the arrow keys fine-tune it.
   import { untrack } from 'svelte';
   import CompareChart from '../components/CompareChart.svelte';
   import CompareLog from '../components/CompareLog.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import TimelineStrip from '../components/TimelineStrip.svelte';
   import SessionPicker from '../components/SessionPicker.svelte';
   import { otherColor } from '../lib/palette';
   import type { BusEvent } from '../lib/bus.svelte';
@@ -17,12 +21,13 @@
   import { library } from '../lib/chips.svelte';
   import { lanesPref, pairLanes, setLanesPref, type ChartScale } from '../lib/lanes';
   import { api, type CycleRow, type PhasesResult, type SessionSummary } from '../lib/api';
-  import { ALL, asCycleRow, avgRows, flatPhases, statsFor, typeViews, typicalIndex, usable, type FlatPhase, type TypeView, type UnitRow } from '../lib/cycletypes';
-  import { fmtAmps, fmtCharge, fmtSpan } from '../lib/format';
+  import { addCharge, ALL, asCycleRow, avgRows, flatPhases, statsFor, typeViews, typicalByDuration, typicalIndex, usable, type FlatPhase, type TypeView, type UnitRow } from '../lib/cycletypes';
+  import { fmtAmps, fmtCharge, fmtSpan as fmtSpanUs, fmtSpanMs } from '../lib/format';
+  import { hasCurrent } from '../lib/signals';
   import type { Range } from '../lib/live.svelte';
   import { projects } from '../lib/projectlist.svelte';
   import { compareHref, router, tabHref } from '../lib/router.svelte';
-  import type { ChartBand, Series } from '../lib/types';
+  import type { ChartBand, Series, StripRow } from '../lib/types';
 
   type Side = { sid: number | null; cycle: number | null };
   type Key = 'a' | 'b';
@@ -75,6 +80,18 @@
 
   const d = $derived(autoD + nudge);
 
+  const sessA = $derived(all.find((s) => s.id === side.a.sid));
+  const sessB = $derived(all.find((s) => s.id === side.b.sid));
+  const curA = $derived(hasCurrent(sessA));
+  const curB = $derived(hasCurrent(sessB));
+  /** Both have current: charge is compared, the typical cycle goes by it. Else durations are, to the millisecond. */
+  const charged = $derived(curA && curB);
+  /** Anything to draw in the overlay. */
+  const drawn = $derived(curA || curB);
+  const fmtSpan = (s: number) => (charged ? fmtSpanUs(s) : fmtSpanMs(s));
+  let ticksA = $state.raw<number[]>([]);
+  let ticksB = $state.raw<number[]>([]);
+
   function parseSide(v: string | null): Side {
     const m = /^(\d+)(?::(\d+))?$/.exec(v ?? '');
     return m ? { sid: Number(m[1]), cycle: m[2] ? Number(m[2]) - 1 : null } : { sid: null, cycle: null };
@@ -110,9 +127,10 @@
     const vs = typeViews(r ?? null);
     return vs.find((v) => v.key === typeKey) ?? vs[0];
   }
+  /** By charge; by duration when a side has none. */
   function typical(r: PhasesResult): number | null {
     const v = viewFor(r);
-    return typicalIndex(v, statsFor(r, v?.key ?? ALL));
+    return charged ? typicalIndex(v, statsFor(r, v?.key ?? ALL)) : typicalByDuration(v);
   }
   /** B in A's session: the next cycle after A, so the two differ. Usable cycles first (with the shown stretch, if
    *  one is shown), the one before A when A is the last; any other cycle when none is usable; A itself if it's alone. */
@@ -191,8 +209,6 @@
     side.a = { ...side.a, cycle: typical(ra) };
     side.b = { ...side.b, cycle: cycleForB(rb) };
   }
-  const sessA = $derived(all.find((s) => s.id === side.a.sid));
-  const sessB = $derived(all.find((s) => s.id === side.b.sid));
 
   const sleepRule = (r: PhasesResult | undefined): number => r?.sleep_rule ?? -1;
   /** Length of a cycle's awake part: up to its (last) sleep phase; the whole cycle when it begins asleep. */
@@ -202,7 +218,7 @@
     return len > 0 ? len : c.end_t - c.t;
   }
   /** What's shown, as it applies to this type: periods and stretches have no awake part or inner stretch. */
-  const effShow = $derived(kind !== 'wake' && (show === 'awake' || show.startsWith('type:')) ? 'whole' : show);
+  const effShow = $derived(((kind !== 'wake' || !charged) && show === 'awake') || (kind !== 'wake' && show.startsWith('type:')) ? 'whole' : show);
   const flats = new WeakMap<PhasesResult, FlatPhase[]>();
   /** The stretch of a stretch type that begins in cycle c's (first) wake, as session seconds. */
   function stretch(c: UnitRow, r: PhasesResult, name: string): [number, number] | null {
@@ -337,6 +353,13 @@
     const v = Number(s?.config?.wake_threshold_a);
     return Number.isFinite(v) && v > 0 ? v : 5e-3;
   }
+  // What the current rises above can't be found on a side without it.
+  $effect(() => {
+    if (!charged && align === 'current') untrack(() => (align = 'start'));
+  });
+  $effect(() => {
+    if (!charged && step < 1e-3) untrack(() => (step = 1e-3));
+  });
   const threshold = $derived.by(() => {
     const v = parseFloat(thrText.replace(',', '.'));
     return Number.isFinite(v) && v > 0 ? v * 1e-3 : sessionThreshold(sessA);
@@ -492,7 +515,10 @@
     if (!st?.usable) return { dur: null, charge: null, mean: null, n: 0 };
     return { dur: st.duration_s.mean, charge: st.charge_c.mean, mean: st.mean_a, n: st.usable };
   }
+  /** delta: B − A, in charge, or in time when a side has no charge. */
   type Row = { name: string; color: string; a: Val; b: Val; delta: number | null; big: boolean; main: boolean };
+  const amount = (v: Val) => (charged ? v.charge : v.dur);
+  const fmtDelta = (v: number) => (charged ? fmtCharge(v) : fmtSpan(v));
 
   function phaseVals(r: PhasesResult | undefined, c: CycleRow | null, name: string): Val {
     const k = r?.profile?.rules.findIndex((x) => x.name === name) ?? -1;
@@ -503,7 +529,7 @@
     }
     // Every time it occurs (a period has several boots and sleeps).
     const ps = c?.phases.filter((x) => x[0] === k) ?? [];
-    return ps.length ? { dur: ps.reduce((a, p) => a + p[2] - p[1], 0), charge: ps.reduce((a, p) => a + p[3], 0), times: ps.length } : { dur: null, charge: null };
+    return ps.length ? { dur: ps.reduce((a, p) => a + p[2] - p[1], 0), charge: addCharge(ps.map((p) => ({ charge: p[3] }))), times: ps.length } : { dur: null, charge: null };
   }
   function totalVals(r: PhasesResult | undefined, c: CycleRow | null): Val {
     if (tableMode === 'avg') return r === resA ? avgTotal(viewA, resA) : avgTotal(viewB, resB);
@@ -514,26 +540,38 @@
   const totB = $derived(totalVals(resB, cycB));
   const rows = $derived.by<Row[]>(() => {
     const names = [...rulesA.map((r) => r.name), ...rulesB.map((r) => r.name).filter((n) => !rulesA.some((r) => r.name === n))];
-    const bigAt = Math.max(5e-4, Math.abs(totA.charge ?? 0) * 0.05);
+    const bigAt = Math.max(charged ? 5e-4 : 5e-3, Math.abs(amount(totA) ?? 0) * 0.05);
     const out = names.map((name) => {
       const a = phaseVals(resA, cycA, name);
       const b = phaseVals(resB, cycB, name);
-      const delta = a.charge != null && b.charge != null ? b.charge - a.charge : null;
+      const va = amount(a), vb = amount(b);
+      const delta = va != null && vb != null ? vb - va : null;
       const color = rulesA.find((r) => r.name === name)?.color ?? rulesB.find((r) => r.name === name)?.color ?? otherColor();
       return { name, color, a, b, delta, big: delta != null && Math.abs(delta) >= bigAt, main: false };
     }).filter((r) => !typeKey || r.a.dur != null || r.b.dur != null); // a type: only its own phases
-    const total = (totB.charge ?? 0) - (totA.charge ?? 0);
+    const total = (amount(totB) ?? 0) - (amount(totA) ?? 0);
     const top = out.filter((r) => r.big).sort((x, y) => Math.abs(y.delta ?? 0) - Math.abs(x.delta ?? 0))[0];
     if (top && Math.abs(top.delta ?? 0) >= Math.abs(total) * 0.4) top.main = true;
     return out;
   });
-  const totalDelta = $derived(totA.charge != null && totB.charge != null ? totB.charge - totA.charge : null);
+  const totalDelta = $derived.by(() => {
+    const a = amount(totA), b = amount(totB);
+    return a != null && b != null ? b - a : null;
+  });
 
   const summary = $derived.by(() => {
-    if (totalDelta == null || !totA.charge) return null;
+    const total = amount(totA);
+    if (totalDelta == null || !total) return null;
     const unit = typeKey ? `${typeKey}${kind === 'stretch' ? '' : kind === 'period' ? ' period' : ''}` : 'cycle';
     const per = tableMode === 'avg' ? `per average ${unit}` : `per ${unit}`;
-    const pct = (totalDelta / totA.charge) * 100;
+    const pct = (totalDelta / total) * 100;
+    if (!charged) {
+      if (Math.abs(pct) < 1) return { head: `A and B take about as long ${per}`, detail: `(${fmtSpan(Math.abs(totalDelta))} apart).`, tail: '' };
+      const top = rows.find((r) => r.main);
+      const part = top ? Math.abs((top.delta ?? 0) / totalDelta) * 100 : 0;
+      return { head: `B takes ${fmtSpan(Math.abs(totalDelta))} (${Math.abs(pct).toFixed(0)} %) ${totalDelta < 0 ? 'less' : 'longer'}`, detail: `${per}.`,
+        tail: top ? `${part >= 90 ? 'Almost all' : part >= 60 ? 'Most' : 'A large part'} of it is ${top.name}: it lasts ${fmtSpan(top.a.dur ?? 0)} in A and ${fmtSpan(top.b.dur ?? 0)} in B.` : '' };
+    }
     if (Math.abs(pct) < 1) return { head: `A and B use about the same charge ${per}`, detail: `(${fmtCharge(Math.abs(totalDelta))} apart).`, tail: '' };
     const head = `B uses ${fmtCharge(Math.abs(totalDelta))} (${Math.abs(pct).toFixed(0)} %) ${totalDelta < 0 ? 'less' : 'more'}`;
     const main = rows.find((r) => r.main);
@@ -553,19 +591,23 @@
   // chart decorations ----------------------------------------------------------------------------------------
   function strips(c: CycleRow | null, r: PhasesResult | undefined, off: number): ChartBand[] {
     if (!c || !r) return [];
-    return c.phases.map((p) => ({ a: p[1] - c.t + off, b: p[2] - c.t + off, color: r.profile?.rules[p[0]]?.color ?? otherColor() }));
+    return c.phases.map((p) => ({ a: p[1] - c.t + off, b: p[2] - c.t + off, color: r.profile?.rules[p[0]]?.color ?? otherColor(), label: r.profile?.rules[p[0]]?.name }));
   }
   const stripsA = $derived(strips(cycA, resA, 0));
   const stripsB = $derived(strips(cycB, resB, d));
+  const stripRows = $derived<StripRow[]>([{ label: 'A phases', spans: stripsA, color: '--current' }, { label: 'B phases', spans: stripsB, color: '--accent' },
+    { label: 'A log', ticks: ticksA, color: '--current' }, { label: 'B log', ticks: ticksB, color: '--accent' }]);
 
-  const fmtOffset = (s: number) => `${s >= 0 ? '+' : '−'}${Math.abs(s) < 1 ? `${(Math.abs(s) * 1e3).toFixed(2)} ms` : `${Math.abs(s).toFixed(5)} s`}`;
-  const cycleText = (c: CycleRow | null) => (c ? `${fmtCharge(c.charge_c)} · ${fmtSpan(c.end_t - c.t)} · ${fmtAmps(c.mean_a)}` : '–');
+  const fmtOffset = (s: number) => `${s >= 0 ? '+' : '−'}${Math.abs(s) < 1 ? `${(Math.abs(s) * 1e3).toFixed(charged ? 2 : 0)} ms` : `${Math.abs(s).toFixed(charged ? 5 : 3)} s`}`;
+  const cycleText = (c: CycleRow | null) => (!c ? '–' : charged ? `${fmtCharge(c.charge_c)} · ${fmtSpan(c.end_t - c.t)} · ${fmtAmps(c.mean_a)}` : fmtSpan(c.end_t - c.t));
+  const tick = (v: number) => (view.b - view.a < 1 ? `${Math.round(v * 1e3)} ms` : `${+v.toFixed(view.b - view.a < 20 ? 1 : 0)} s`);
   const avgLabel = (v: TypeView | undefined) => {
     const n = v ? usable(v).length : 0;
     return `average of ${n} ${typeKey || (n === 1 ? 'cycle' : 'cycles')}`;
   };
   const avgText = (v: TypeView | undefined, r: PhasesResult | undefined) => {
     const t = avgTotal(v, r);
+    if (!charged) return t.dur != null ? fmtSpan(t.dur) : '–';
     return t.charge != null ? `${fmtCharge(t.charge)} · ${fmtSpan(t.dur ?? 0)} · ${fmtAmps(t.mean)}` : '–';
   };
 </script>
@@ -628,25 +670,25 @@
 
   <section class="panel" aria-label="Overlay">
     <div class="panel-head">
-      <h2>{showLabel}, average current</h2>
+      <h2>{showLabel}{drawn ? ', average current' : ''}</h2>
       <label class="alignsel">Show
         <select value={effShow} onchange={(e) => setShow((e.target as HTMLSelectElement).value)}>
-          {#if kind === 'wake'}<option value="awake">Awake part</option>{/if}
+          {#if kind === 'wake' && charged}<option value="awake">Awake part</option>{/if}
           <option value="whole">{wholeLabel}</option>
           {#each sharedPhases as n (n)}<option value="phase:{n}">Phase: {n}</option>{/each}
           {#each sharedStretches as n (n)}<option value="type:{n}">{n}</option>{/each}
         </select>
       </label>
-      <div class="seg" role="group" aria-label="Scale">
+      {#if drawn}<div class="seg" role="group" aria-label="Scale">
         <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
         <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
-      </div>
+      </div>{/if}
       <span class="spacer"></span>
       <label class="alignsel">Align on
         <select bind:value={align}>
           <option value="start">Cycle start</option>
           {#each sharedPhases as n (n)}<option value="phase:{n}">Phase start: {n}</option>{/each}
-          <option value="current">Current rises above…</option>
+          {#if charged}<option value="current">Current rises above…</option>{/if}
           <option value="line">A log line containing…</option>
           <option value="manual">Manual only</option>
         </select>
@@ -672,7 +714,7 @@
       <button class="btn icon" type="button" aria-label="Move B later" onclick={() => nudgeBy(1)}>+</button>
       <span class="muted">step</span>
       <div class="seg" role="group" aria-label="Step">
-        {#each STEPS as [s, label] (s)}
+        {#each charged ? STEPS : STEPS.slice(1) as [s, label] (s)}
           <button type="button" aria-pressed={step === s} onclick={() => { step = s; savePref('pst.cmp.step', String(s)); }}>{label}</button>
         {/each}
       </div>
@@ -685,26 +727,28 @@
     {#if showNote}<div class="note">{showNote}</div>{/if}
 
     <div class="chartwrap" class:busy={loading}>
-      <CompareChart a={traceA} b={traceB} {version} {log} {view} {stripsA} {stripsB} onzoom={(r) => (zoom = r)} height={380}
+      {#if drawn}<CompareChart a={traceA} b={traceB} {version} {log} {view} {stripsA} {stripsB} onzoom={(r) => (zoom = r)} height={380}
         cursorX={logHover} onhover={(x) => (chartHover = x)} shade={laneHover} onscale={(sc) => (scale = sc)} />
+      {:else}<TimelineStrip rows={stripRows} {view} {version} onselect={(r) => (zoom = r)} cursorX={logHover} onhover={(x) => (chartHover = x)} highlights={laneHover ? [laneHover] : []}
+        xLabel={tick} label="Phases and log lines of A and B" onscale={(sc) => (scale = sc)} />{/if}
       {#if lanes.length}<ChipLanes {lanes} {scale} onhover={(h) => (laneHover = h)} label="Chip lanes: A's bus messages over B's" />{/if}
     </div>
     <div class="legend">
       <span><i class="sw a"></i>A #{side.a.sid} {sessA?.name ?? ''} · cycle {(side.a.cycle ?? 0) + 1}</span>
       <span><i class="sw b"></i>B #{side.b.sid} {sessB?.name ?? ''} · cycle {(side.b.cycle ?? 0) + 1}</span>
-      <span class="faint">Coloured strips along the bottom: phases of A (upper) and B (lower)</span>
+      <span class="faint">{drawn ? `Coloured strips along the bottom: phases of A (upper) and B (lower)${charged ? '' : ` · ${curA ? 'B' : 'A'} has no current: durations are compared`}` : 'Neither has current: phases and log lines of A over B, durations are compared'}</span>
       {#if busA.length || busB.length}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes (A over B)</label>{/if}
     </div>
   </section>
 
   {#if cycA && cycB && side.a.sid != null && side.b.sid != null}
-    <CompareLog sidA={side.a.sid} sidB={side.b.sid} {cycA} {cycB} {d} {view} hoverX={chartHover} onhover={(x) => (logHover = x)} />
+    <CompareLog sidA={side.a.sid} sidB={side.b.sid} {cycA} {cycB} {d} {view} hoverX={chartHover} onhover={(x) => (logHover = x)} onlines={(a, b) => { ticksA = a; ticksB = b; }} />
   {/if}
 
   <section class="panel tablewrap" aria-label="Per phase">
     <table>
       <thead>
-        <tr><th scope="col">Phase</th><th scope="col" class="num">A duration</th><th scope="col" class="num">B duration</th><th scope="col" class="num">A charge</th><th scope="col" class="num">B charge</th><th scope="col" class="num">B − A</th></tr>
+        <tr><th scope="col">Phase</th><th scope="col" class="num">A duration</th><th scope="col" class="num">B duration</th>{#if charged}<th scope="col" class="num">A charge</th><th scope="col" class="num">B charge</th>{/if}<th scope="col" class="num">B − A</th></tr>
       </thead>
       <tbody class="mono">
         {#each rows as r (r.name)}
@@ -716,10 +760,10 @@
             </td>
             <td class="num">{#if r.a.dur == null}not seen{:else}{#if r.a.seen != null && r.a.n != null && r.a.seen < r.a.n}<span class="faint inn">in {r.a.seen} of {r.a.n} · </span>{/if}{fmtSpan(r.a.dur)}{/if}</td>
             <td class="num">{#if r.b.dur == null}not seen{:else}{#if r.b.seen != null && r.b.n != null && r.b.seen < r.b.n}<span class="faint inn">in {r.b.seen} of {r.b.n} · </span>{/if}{fmtSpan(r.b.dur)}{/if}</td>
-            <td class="num">{fmtCharge(r.a.charge)}</td>
-            <td class="num">{fmtCharge(r.b.charge)}</td>
+            {#if charged}<td class="num">{fmtCharge(r.a.charge)}</td>
+            <td class="num">{fmtCharge(r.b.charge)}</td>{/if}
             <td class="num delta" class:sig={r.big} class:less={r.big && (r.delta ?? 0) < 0} class:more={r.big && (r.delta ?? 0) > 0}>
-              {r.delta == null ? '–' : `${r.delta > 0 ? '+' : '−'}${fmtCharge(Math.abs(r.delta))}`}
+              {r.delta == null ? '–' : `${r.delta > 0 ? '+' : '−'}${fmtDelta(Math.abs(r.delta))}`}
             </td>
           </tr>
         {/each}
@@ -727,9 +771,9 @@
           <td class="name">{tableMode === 'avg' ? `Average ${typeKey || 'cycle'}` : wholeLabel}</td>
           <td class="num">{totA.dur == null ? '–' : fmtSpan(totA.dur)}</td>
           <td class="num">{totB.dur == null ? '–' : fmtSpan(totB.dur)}</td>
-          <td class="num">{fmtCharge(totA.charge)}</td>
-          <td class="num">{fmtCharge(totB.charge)}</td>
-          <td class="num delta">{totalDelta == null ? '–' : `${totalDelta > 0 ? '+' : '−'}${fmtCharge(Math.abs(totalDelta))}`}</td>
+          {#if charged}<td class="num">{fmtCharge(totA.charge)}</td>
+          <td class="num">{fmtCharge(totB.charge)}</td>{/if}
+          <td class="num delta">{totalDelta == null ? '–' : `${totalDelta > 0 ? '+' : '−'}${fmtDelta(Math.abs(totalDelta))}`}</td>
         </tr>
       </tbody>
     </table>

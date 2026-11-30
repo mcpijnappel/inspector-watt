@@ -4,6 +4,7 @@
   import { fwText, sessionFirmware } from '../lib/firmware';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { hasCurrent } from '../lib/signals';
   import { compareHref, router, sessionHref } from '../lib/router.svelte';
 
   let sessions = $state<SessionSummary[]>([]);
@@ -116,6 +117,7 @@
           <th scope="col">Board</th>
           <th scope="col">Firmware</th>
           <th scope="col">Kind</th>
+          <th scope="col">Recorded</th>
           <th scope="col">Started</th>
           <th scope="col" class="num">Duration</th>
           <th scope="col" class="num">Avg current</th>
@@ -144,14 +146,15 @@
               {:else}<span class="faint">–</span>{/if}
             </td>
             <td>{#if sessionFirmware(s.config)}<span class="fw">{fwText(sessionFirmware(s.config))}</span>{:else}<span class="faint">unknown</span>{/if}</td>
-            <td><span class="badge {s.kind}">{s.kind}</span></td>
+            <td>{#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{:else}<span class="faint">–</span>{/if}</td>
+            <td class="recd">{s.recorded.join(', ') || '–'}</td>
             <td class="mono muted">{fmtStarted(s.started_at)}</td>
             <td class="num mono">{fmtSpan(s.duration_s)}</td>
             <td class="num mono strong">{fmtAmps(s.avg_current_a)}</td>
             <td class="num mono">{fmtCharge(s.charge_c)}</td>
-            <td class="num mono">{s.wakes ?? 0}</td>
+            <td class="num mono">{s.cycles != null ? `${s.cycles} cycle${s.cycles === 1 ? '' : 's'}` : s.wakes ?? 0}</td>
             <td class="num mono muted">{s.raw_bytes ? fmtBytes(s.raw_bytes) : '–'}</td>
-            <td class="spark"><Sparkline id={s.id} duration={s.duration_s} label="Peak current over {s.name}" /></td>
+            <td class="spark">{#if hasCurrent(s)}<Sparkline id={s.id} duration={s.duration_s} label="Peak current over {s.name}" />{/if}</td>
             <td class="act">
               {#if confirmDelete === s.id}
                 <span class="confirm">Delete for good?
@@ -167,7 +170,7 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="13" class="empty">{loaded ? (mine.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
+          <tr><td colspan="14" class="empty">{loaded ? (mine.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -192,7 +195,7 @@
   .search input { width: 220px; border: 0; background: transparent; outline: none; }
   .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .tablewrap { overflow-x: auto; }
-  table { width: 100%; min-width: 1200px; border-collapse: collapse; }
+  table { width: 100%; min-width: 1280px; border-collapse: collapse; }
   th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 12px 8px; }
   td { padding: 10px 8px; border-top: 1px solid var(--line); vertical-align: middle; font-size: var(--fs-body); }
   th:first-child, td:first-child { padding-left: 16px; }
@@ -204,6 +207,7 @@
   .name { font-weight: 600; color: var(--text); text-decoration: none; font-size: var(--fs-body); }
   .name:hover { text-decoration: underline; }
   .notes { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
+  .recd { font-size: var(--fs-small); color: var(--muted); }
   .board { white-space: nowrap; }
   .board .ctl { font-weight: 500; }
   .faint { color: var(--faint); }

@@ -1,13 +1,16 @@
 <script lang="ts">
-  // Record menu: one click with the last settings, presets, or the full form.
+  // Record menu: one click with the last settings, presets, or the full form. Without current only what applies: what it
+  // will store, a name, notes and when to stop; a meter that's set up but not connected has to be recorded without on
+  // purpose.
   import { tabHref } from '../lib/router.svelte';
-  import { api, type BatteryForm, type Chemistry, type Preset, type SessionForm } from '../lib/api';
+  import { api, type BatteryForm, type Chemistry, type Preset, type RecordSignals, type SessionForm } from '../lib/api';
   import { batteryLabel, loadChemistries, maxStartSoc, socToMv } from '../lib/battery';
   import { autoName } from '../lib/format';
   import { bench } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
+  import { recordMode, recordsText } from '../lib/signals';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -90,7 +93,7 @@
     api.lastConfig().then((l) => {
       last = l?.config ?? null;
       lastName = l?.name ?? null;
-      if (l) load(l.config);
+      if (l && mode === 'current') load(l.config);
     }).catch(() => {});
   });
 
@@ -128,7 +131,22 @@
     return Number.isFinite(x) ? Math.round(x * 1000) : fallback;
   }
 
-  async function start(cfg: SessionForm) {
+  /** current: the whole menu. none: this bench has no meter. offline: it has one, and it isn't connected. */
+  const mode = $derived(recordMode(live.status));
+  let plain = $state<RecordSignals | null>(null);
+  $effect(() => {
+    if (mode !== 'current') api.recordSignals().then((r) => (plain = r)).catch(() => {});
+  });
+  const plainWords = $derived((plain?.recorded ?? []).filter((w) => w !== 'current'));
+  let plainName = $state('');
+  let plainNotes = $state('');
+  function startPlain() {
+    const m = parseFloat(stopMin.replace(',', '.'));
+    return start({ name: plainName.trim() || autoName('log'), notes: plainNotes.trim(), max_duration_s: showForm && Number.isFinite(m) && m > 0 ? m * 60 : null,
+      ...(mode === 'offline' ? { without_current: true } : {}) });
+  }
+
+  async function start(cfg: Parameters<typeof api.startSession>[0]) {
     busy = true;
     error = '';
     try {
@@ -170,8 +188,33 @@
 </script>
 
 <div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="Start recording">
-  {#if live.noMeter}
-  <p class="nometer">No current meter on this bench. Recording without one isn't possible yet; the log shows on Live.</p>
+  {#if mode !== 'current'}
+  <div class="top">
+    {#if mode === 'offline'}
+      <p class="warnbox">{live.status?.meter?.label} is set up but not connected: the recording gets no current. Plug it in first, or record without.</p>
+    {/if}
+    <button class="btn record big" type="button" disabled={busy || (plain != null && !plainWords.length)} onclick={startPlain}>
+      <span class="dot" style="background:#fff"></span>{mode === 'offline' ? 'Record without current' : 'Record'}
+    </button>
+    <div class="hint center">
+      {#if plain && !plainWords.length}Nothing to record: no log or bus is set up to be stored.
+      {:else}Records {plain ? recordsText(plainWords) : '…'}.{mode === 'none' ? ' No current on this bench.' : ''}{/if}
+    </div>
+    {#if bench.now}<div class="hint center">for <strong>{bench.now.label}</strong> · <a href={tabHref(bench.now.project.id, 'hardware')}>change</a></div>{/if}
+  </div>
+  <div class="sect">
+    <button class="link" type="button" aria-expanded={showForm} onclick={() => (showForm = !showForm)}>{showForm ? '▾' : '▸'} Name, notes and when to stop</button>
+    {#if showForm}
+      <form class="form" onsubmit={(e) => { e.preventDefault(); void startPlain(); }}>
+        <label class="field">Name<input class="input" type="text" bind:value={plainName} placeholder={autoName('log')} /></label>
+        <label class="field">Notes<input class="input" type="text" bind:value={plainNotes} /></label>
+        <label class="field">Stop after
+          <span class="input-unit"><input type="text" inputmode="decimal" bind:value={stopMin} placeholder="no limit" /><span class="muted">min</span></span>
+        </label>
+        <div class="actions"><span class="spacer"></span><button class="btn record" type="submit" disabled={busy || (plain != null && !plainWords.length)}><span class="dot" style="background:#fff"></span>{mode === 'offline' ? 'Record without current' : 'Start recording'}</button></div>
+      </form>
+    {/if}
+  </div>
   {:else}
   <div class="top">
     <button class="btn record big" type="button" disabled={busy} onclick={() => startWith(last ?? DEFAULTS)}>
@@ -366,5 +409,5 @@
   .save { display: flex; gap: 6px; flex: 1 1 220px; }
   .save .input { min-height: 36px; }
   .pad { padding: 0 16px 14px; }
-  .nometer { margin: 0; padding: 14px 16px; }
+  .warnbox { margin: 0; padding: 8px 12px; border-radius: var(--r-control); background: var(--warn-bg); color: var(--warn); font-size: var(--fs-body); }
 </style>

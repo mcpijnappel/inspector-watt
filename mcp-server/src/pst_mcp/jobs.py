@@ -13,8 +13,6 @@ METER_TOOLS = {"measuring"}
 NO_POWER = ("nothing on this bench can switch or set the board's power: the board is powered over USB or by something "
             "else. Ask the user to switch, unplug or reset it by hand")
 NO_METER = "there is no current meter on this bench"
-NO_RECORDING = (f"{NO_METER}, and recording without one isn't possible yet. The serial logs and bus messages can be read "
-                "live: live_status, live_window")
 
 
 def provided(instruments: list[dict], kind: str) -> list[dict]:
@@ -55,6 +53,4 @@ class Jobs:
             return NO_POWER
         if tool in METER_TOOLS and not await self.metered():
             return NO_METER
-        if tool in ("start_recording", "save_live_range") and not await self.metered():
-            return NO_RECORDING
         return None

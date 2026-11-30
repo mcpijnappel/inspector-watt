@@ -89,7 +89,7 @@
         {#each g.items as s (s.id)}
           <button class="opt" type="button" role="option" aria-selected={s.id === value} onclick={() => pick(s.id)}>
             <strong>#{s.id} {s.name}</strong>
-            <span class="sub">{[s.controller_name, fmtStarted(s.started_at), plural(s.wakes ?? 0, 'wake')].filter(Boolean).join(' · ')}</span>
+            <span class="sub">{[s.controller_name, fmtStarted(s.started_at), s.cycles != null ? plural(s.cycles, 'cycle') : plural(s.wakes ?? 0, 'wake')].filter(Boolean).join(' · ')}</span>
           </button>
         {/each}
       {:else}

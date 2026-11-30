@@ -40,7 +40,7 @@ class Store:
     def running_session(self):
         return self.running
 
-    def create_session(self, name, kind, started_at, config, notes):
+    def create_session(self, name, kind, started_at, config, notes, signals):
         self.created.append(started_at)
         return 7
 
@@ -364,6 +364,7 @@ def running_row(started_ago_s, n_samples, points_ago=None, ppm=0.0):
         idx = round((started_ago_s - points_ago) * RATE * (1 + ppm * 1e-6))
         pts.append([idx, t - points_ago])
     return {"id": 7, "name": "t", "kind": "soak", "started_at": start, "n_samples": n_samples, "charge_c": 0.5,
+            "signals": [{"kind": "current", "id": "ppk2", "label": "PPK2"}],
             "measured_s": 10.0, "config": SessionConfig(kind="soak", voltage_mv=3300).to_dict(), "clock_points": pts}
 
 

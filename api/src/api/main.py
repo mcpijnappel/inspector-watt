@@ -34,8 +34,9 @@ from . import projects
 from . import resets as reset_finder
 from . import streams as stream_uses
 from .agents import AgentAccess
-from .phases import (compile_wake, cycle_json, find_cycles, match_counts, mix_current, mix_parts, phase_rows, phase_stats, sleep_rule, snap_time,
-                     type_instances, type_kind, type_summary, type_views)
+from .phases import (compile_wake, cycle_json, find_cycles, log_coverage, match_counts, mix_current, mix_parts, phase_rows, phase_stats,
+                     sleep_rule, snap_time, type_instances, type_kind, type_summary, type_views)
+from .signals import CURRENT as CURRENT_SIGNAL, has_current, words
 from .trace import MAX_RAW_SAMPLES, SAMPLE_PERIOD_S, TIERS, bin_samples, db_trace, pick_tier, raw_from_files
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@db/tracker")
@@ -104,7 +105,8 @@ SESSION_JOINS = ("LEFT JOIN projects pj ON pj.id = s.project_id LEFT JOIN revisi
 def summarize(s: dict) -> dict:
     dur = s["n_samples"] * s["sample_period_s"]
     measured = s["measured_s"]  # not the duration: that counts the gaps too
-    return {**s, "duration_s": dur, "avg_current_a": s["charge_c"] / measured if measured > 0 else None}
+    return {**s, "duration_s": dur, "recorded": words(s.get("signals")),
+            "avg_current_a": s["charge_c"] / measured if measured > 0 and s["charge_c"] is not None else None}
 
 
 async def get_session(sid: int) -> dict:
@@ -170,7 +172,43 @@ async def list_sessions():
                (SELECT coalesce(sum(bytes), 0)::bigint FROM raw_segments r WHERE r.session_id = s.id) AS raw_bytes
         FROM sessions s {SESSION_JOINS} ORDER BY s.id DESC""",
         {"bus_kinds": (await bus_sources())[1]})
-    return [summarize({k: v for k, v in r.items() if k != "clock_points"}) for r in rows]
+    out: list[dict] = []
+    profiles: dict = {}  # read once for this answer
+    for r in rows:
+        s = summarize({k: v for k, v in r.items() if k != "clock_points"})
+        if not has_current(s):  # no current, so no wakes in it: its cycles count
+            s.update(wakes=None, cycles=await count_cycles(s, profiles))
+        out.append(s)
+    return out
+
+
+# session id -> (what it was counted on, when, the count)
+_cycle_counts: dict[int, tuple[tuple, float, int]] = {}
+COUNT_AGAIN_S = 30.0  # a running session with a regex rule: its whole log is read again this often
+
+
+async def count_cycles(s: dict, profiles: dict) -> int:
+    """How many cycles the session's log has: the lines its first phase rule finds. profiles: those read so far."""
+    pid = s.get("profile_id")
+    if pid not in profiles:
+        profiles[pid] = await session_profile(s, None)
+    prof = profiles[pid]
+    if prof is None or not prof["rules"] or main_log(s) is None:
+        return 0
+    rule = prof["rules"][0]
+    key = (prof["id"], prof["updated_at"], s["n_samples"])
+    was = _cycle_counts.get(s["id"])
+    if was and (was[0] == key or (was[0][:2] == key[:2] and rule["match"] == "regex"
+                                  and s["status"] == "running" and time.monotonic() - was[1] < COUNT_AGAIN_S)):
+        return was[2]
+    if rule["match"] == "regex":  # Python's regexes, not the database's
+        rx = re.compile(rule["pattern"])
+        n = sum(1 for r in await session_lines(s) if rx.search(r["text"]))
+    else:
+        n = (await q_one("SELECT count(*) AS n FROM log_lines WHERE session_id = %s AND source = %s AND strpos(text, %s) > 0",
+                         (s["id"], main_log(s), rule["pattern"])))["n"]
+    _cycle_counts[s["id"]] = (key, time.monotonic(), n)
+    return n
 
 
 @app.get("/api/sessions/{sid}")
@@ -368,9 +406,12 @@ async def live_window(s: dict, i0: int, i1: int, points: int) -> dict | None:
 async def trace(sid: int, start_s: float | None = None, end_s: float | None = None,
                 points: int = Query(2000, ge=10, le=20000)):
     """About `points` buckets of min/max/mean current (A) over [start_s, end_s) seconds from session start.
-    x = bucket start in seconds. Null values mark gaps."""
+    x = bucket start in seconds. Null values mark gaps. Nothing (tier and source "none") when it has no current."""
     s = await get_session(sid)
     a, b = time_range(s, start_s, end_s)
+    if not has_current(s):
+        return {"tier": "none", "bucket_s": (b - a) / points, "x": [], "min": [], "max": [], "mean": [], "source": "none",
+                "start_s": a, "end_s": b}
     tier = pick_tier(b - a, points)
     if tier is None:  # finer than 10 ms per bucket: raw data
         i0, i1 = math.floor(a / SAMPLE_PERIOD_S), math.ceil(b / SAMPLE_PERIOD_S)
@@ -412,6 +453,10 @@ async def stats(sid: int, start_s: float | None = None, end_s: float | None = No
     Exact (from raw samples) when the range is short enough and raw data exists; otherwise from summaries."""
     s = await get_session(sid)
     a, b = time_range(s, start_s, end_s)
+    if not has_current(s):  # the same fields, empty
+        return {"start_s": a, "end_s": b, "duration_s": b - a, "mean_a": None, "charge_c": None, "min_a": None,
+                "max_a": None, "coverage": 0.0, "exact": False,
+                "wakes": dict.fromkeys(("n", "avg_duration_s", "avg_charge_c", "max_peak_a", "charge_c", "charge_share"))}
     t0 = s["started_at"]
     ta, tb = t0 + timedelta(seconds=a), t0 + timedelta(seconds=b)
     w = await q_one("""SELECT count(*) AS n, avg(end_idx - start_idx)::float8 * %s AS avg_duration_s,
@@ -568,17 +613,18 @@ def form_from_config(c: dict) -> dict:
 
 @app.get("/api/last-session-config")
 async def last_config():
-    """Settings of the last session of the board on the bench; its project's defaults if it has none yet."""
+    """Settings of the last session with current of the board on the bench; its project's defaults if it has none yet.
+    (A recording without current has no settings to repeat.)"""
     b = await active_bench()
     if b:
-        s = await q_one("SELECT name, config FROM sessions WHERE controller_id = %s ORDER BY id DESC LIMIT 1",
-                        (b["controller"]["id"],))
+        s = await q_one("SELECT name, config FROM sessions WHERE controller_id = %s AND signals @> %s "
+                        "ORDER BY id DESC LIMIT 1", (b["controller"]["id"], Jsonb(CURRENT_SIGNAL)))
         if s is None:
             return {"name": None, "config": {"voltage_mv": b["controller"]["voltage_mv"],
                                              "wake_threshold_ua": b["settings"]["wake_threshold_ua"],
                                              "uart_baud": b["settings"]["log_baud"], "dut_power": True}}
     else:
-        s = await q_one("SELECT name, config FROM sessions ORDER BY id DESC LIMIT 1")
+        s = await q_one("SELECT name, config FROM sessions WHERE signals @> %s ORDER BY id DESC LIMIT 1", (Jsonb(CURRENT_SIGNAL),))
     return None if s is None else {"name": s["name"], "config": form_from_config(s["config"])}
 
 
@@ -802,20 +848,21 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
         return _phase_cache[key]
     rules = prof["rules"]
     cycles = find_cycles(await main_lines(s), rules, s["duration_s"], compile_wake(prof.get("wake_pattern")))
-    # Snap boundaries of rules that ask for it onto the nearest current step (raw data).
-    async with pool.connection() as conn:
-        for c in cycles:
-            for i, p in enumerate(c.phases):
-                if not rules[p.rule].get("snap") or i == 0:
-                    continue
-                a = max(0.0, p.t - 0.02)
-                i0, i1 = round(a / SAMPLE_PERIOD_S), round((p.t + 0.02) / SAMPLE_PERIOD_S)
-                cur, cov = await raw_from_files(conn, DATA_DIR, sid, i0, i1)
-                t = snap_time(cur, i0 * SAMPLE_PERIOD_S, p.t) if cov > 0.8 else None
-                if t is not None and c.phases[i - 1].t < t < p.end_t:
-                    p.t = t
-                    c.phases[i - 1].end_t = t
-        await phase_stats(conn, s, cycles)
+    if has_current(s):
+        # Snap boundaries of rules that ask for it onto the nearest current step (raw data).
+        async with pool.connection() as conn:
+            for c in cycles:
+                for i, p in enumerate(c.phases):
+                    if not rules[p.rule].get("snap") or i == 0:
+                        continue
+                    a = max(0.0, p.t - 0.02)
+                    i0, i1 = round(a / SAMPLE_PERIOD_S), round((p.t + 0.02) / SAMPLE_PERIOD_S)
+                    cur, cov = await raw_from_files(conn, DATA_DIR, sid, i0, i1)
+                    t = snap_time(cur, i0 * SAMPLE_PERIOD_S, p.t) if cov > 0.8 else None
+                    if t is not None and c.phases[i - 1].t < t < p.end_t:
+                        p.t = t
+                        c.phases[i - 1].end_t = t
+    await measure_phases(s, cycles)
     out = {
         "profile": {"id": prof["id"], "name": prof["name"], "project_id": prof["project_id"],
                     "revision_id": prof["revision_id"], "rules": rules, "types": prof["types"],
@@ -825,13 +872,24 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
     }
     # The numbers the pages show, from the same code as the cycles and battery endpoints (and so the MCP tools):
     # per type (All wakes first, then the profile's types in order) and the sleep phase.
-    views = type_views(cycles, rules, prof["types"])
+    views = type_views(cycles, rules, prof["types"], has_current(s))
     out["stats"] = [type_summary(v, rules) for v in views]
     out["sleep_rule"] = sleep_rule(views[0], len(rules))
     if len(_phase_cache) > 32:
         _phase_cache.clear()
     _phase_cache[key] = (out, cycles)
     return out, cycles
+
+
+async def measure_phases(s: dict, cycles: list) -> None:
+    """The charge of every phase and how much of it was recorded; without current only the latter, from the gaps."""
+    if has_current(s):
+        async with pool.connection() as conn:
+            await phase_stats(conn, s, cycles)
+        return
+    gaps = await q_all("SELECT start_idx, end_idx FROM events WHERE session_id = %s AND kind = 'gap' AND end_idx IS NOT NULL "
+                       "ORDER BY start_idx", (s["id"],))
+    log_coverage(cycles, [(g["start_idx"] * SAMPLE_PERIOD_S, g["end_idx"] * SAMPLE_PERIOD_S) for g in gaps])
 
 
 def types_json(cycles, rules: list[dict], types: list[dict]) -> list[dict]:
@@ -856,7 +914,7 @@ async def session_views(sid: int) -> tuple[dict, list, list[dict]]:
     res, cycles = await phases_and_cycles(sid)
     if res["profile"] is None or not res["profile"]["rules"]:
         raise HTTPException(404, "this session has no phase rules")
-    return res, cycles, type_views(cycles, res["profile"]["rules"], res["profile"]["types"])
+    return res, cycles, type_views(cycles, res["profile"]["rules"], res["profile"]["types"], has_current(await get_session(sid)))
 
 
 def pick_view(views: list[dict], name: str | None) -> dict:
@@ -885,7 +943,8 @@ async def session_cycles(sid: int, type: str | None = None, index: int | None = 
     lines = [{"t": r["t"], "text": r["text"]} for r in await session_lines(s, start_s=x.t0, end_s=x.t1, limit=300)]
     return {
         "session_id": sid, "type": v["name"] or "All wakes", "index": index, "start_s": x.t0, "end_s": x.t1,
-        "duration_s": x.dur, "charge_c": x.charge, "mean_a": x.charge / x.dur if x.dur > 0 else None,
+        "duration_s": x.dur, "charge_c": x.charge,
+        "mean_a": x.charge / x.dur if x.dur > 0 and x.charge is not None else None,
         "complete": x.ok, "wakes": [x.phases[0][1], x.phases[-1][1]], "woken_by": x.wake,
         "phases": [{"phase": rules[p.rule]["name"], "start_s": p.t, "duration_s": p.end_t - p.t, "charge_c": p.charge_c,
                     "mean_a": p.mean_a, "peak_a": p.peak_a, "coverage": p.coverage} for p, _ in x.phases],
@@ -910,6 +969,12 @@ async def session_battery(sid: int, capacity_mah: float = Query(1000, gt=0), sle
         raise HTTPException(422, f"'{type}' every N wakes needs whole-wake types that split the wakes one-to-one. "
                                  + (f"These whole-wake types overlap or miss wakes: {', '.join(wake_types)}." if wake_types
                                     else "This profile has no whole-wake types (types that begin at the first phase without an end)."))
+    if not has_current(await get_session(sid)):  # the same fields, empty
+        return {"session_id": sid, "capacity_mah": capacity_mah, "measured": None, "what_if": None,
+                "mix": [{"type": v["name"] or "All wakes", "wakes": n, "one_in": None, "charge_c": None}
+                        for v in parts for n in [sum(x.ok for x in v["insts"])]],
+                "sleep": {"phase": None, "rule": -1, "mean_a": None, "duration_s": None},
+                "note": "No battery life: this session recorded no current."}
     sleep = sleep_rule(views[0], len(rules))
     rows = phase_rows([x for x in views[0]["insts"] if x.ok], len(rules))
     sleep_a = rows[sleep]["mean_a"] if sleep >= 0 else 0.0
@@ -952,8 +1017,7 @@ async def test_types(sid: int, body: TypesTestIn):
         cycles = _phase_cache.get(key, (None, None))[1]  # kept while the types are edited: only the rules change it
         if cycles is None:
             cycles = find_cycles(await main_lines(s), rules, s["duration_s"], wake)
-            async with pool.connection() as conn:
-                await phase_stats(conn, s, cycles)  # which cycles have gaps
+            await measure_phases(s, cycles)  # which cycles have gaps
             if len(_phase_cache) > 32:
                 _phase_cache.clear()
             _phase_cache[key] = ({}, cycles)
@@ -1199,14 +1263,18 @@ def board_label(s: dict) -> str | None:
 
 
 async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
-    """Per controller of a revision, from its last session: sleep and average current, charge per wake, battery
-    life (None without a capacity), phases. And its parts on the bus as the newest recording with decoded I2C saw them (with a bus module)."""
+    """Per controller of a revision, from its last session with current: sleep and average current, charge per wake,
+    battery life (None without a capacity), phases; `newer`: its last session, when that's one without. And its parts on the bus as the newest recording with decoded I2C saw them (with a bus module)."""
     out = []
     for c in rev["controllers"]:
         row = {"id": c["id"], "name": c["name"], "type": c["type"]["name"], "on_bench": c.get("on_bench", False),
                "firmware": c.get("firmware"),
-               "sessions": c.get("sessions", 0), "session": None}
-        last = c.get("last_session")
+               "sessions": c.get("sessions", 0), "session": None, "newer": None}
+        newest = c.get("last_session")
+        last = await q_one("SELECT id FROM sessions WHERE controller_id = %s AND signals @> %s ORDER BY id DESC LIMIT 1",
+                           (c["id"], Jsonb(CURRENT_SIGNAL))) if newest else None
+        if newest and (last is None or last["id"] != newest["id"]):
+            row["newer"] = {k: newest[k] for k in ("id", "name", "started_at")}
         if last:
             s = await get_session(last["id"])
             row["session"] = {"id": s["id"], "name": s["name"], "started_at": s["started_at"], "duration_s": s["duration_s"],
@@ -1580,6 +1648,7 @@ async def start_session(request: Request):
     config.bench what applied, in config.firmware what the tracker last flashed on it)."""
     body = await request.json()
     b = await need_bench()
+    body["buses"] = await recorded_buses()
     try:
         r = await capture.post("/sessions", json=body)
     except httpx.HTTPError as e:
@@ -1589,6 +1658,83 @@ async def start_session(request: Request):
         if sid is not None:
             await link_session(sid, b)
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+
+
+async def recorded_buses() -> list[dict]:
+    """buses_decoded(), or none when that can't be told: it must never keep a recording from starting."""
+    try:
+        return await buses_decoded()
+    except Exception as e:
+        log.warning("could not tell which buses are stored with a recording: %s", e)
+        return []
+
+
+async def buses_decoded() -> list[dict]:
+    """The buses that are stored with a recording started now: [{id, label}]. A bus a module on this bench decodes: its
+    pins are wired, and it decodes in recordings (the module's `record` setting); its UART pin when that's used as one."""
+    out = []
+    uses = await resolved_streams()
+    for m in await module_api.instruments():
+        buses = [p for p in m["provides"] if p["kind"] == "bus"]
+        if not m["on_bench"] or not buses:
+            continue
+        a = await module_api.about(m["id"])
+        if a["values"].get("enabled") is False:
+            continue
+        for p in buses:
+            if p["id"] == "uart":
+                on = any(v["use"] == "bus" and modules.wiring_of(a, sid.split(":", 1)[1])
+                         for sid, v in uses.items() if sid.startswith(f"{m['id']}:"))
+            else:
+                on = len(modules.wiring_of(a, p["id"])) > 1 and a["values"].get("record") != "off"
+            if on:
+                out.append({"id": f"{m['id']}:{p['id']}", "label": p["label"]})
+    return out
+
+
+@app.get("/api/record/signals")
+async def record_signals():
+    """What a recording started now would store: {meter: ready | offline | none, signals, recorded (in words)}. Without a
+    meter that's ready there's no current in it; a bench that has one (offline) has to ask for that (without_current)."""
+    st = await capture_get("/status")
+    if st is None:
+        raise HTTPException(502, "capture service unreachable")
+    m = st.get("meter")
+    sig = [{"kind": "current", "id": m["id"], "label": m["label"]}] if m and m["connected"] else []
+    logs = [x for x in (st.get("sources") or {}).values() if x["use"] in ("main", "extra")]
+    sig += [{"kind": "serial", "id": x["id"], "label": x["label"]} for x in sorted(logs, key=lambda x: x["use"] != "main")]
+    sig += [{"kind": "bus", **b} for b in await recorded_buses()]
+    return {"meter": "none" if not m else "ready" if m["connected"] else "offline", "signals": sig, "recorded": words(sig)}
+
+
+LIVE_LINES = 5000  # of the main log, for the live phases
+
+
+@app.get("/api/live/cycles")
+async def live_cycles():
+    """The phases and cycles in the live buffer (the last minutes), from the main log and the bench project's phase
+    rules, in stream seconds (timeline index x 10 µs): what Live shows without current. The last cycle isn't closed: it
+    goes on. last_cycle_s: how long the newest finished one took; lines_per_min: log lines in the last minute."""
+    st = await capture_get("/status")
+    if st is None:
+        raise HTTPException(502, "capture service unreachable")
+    main, buf = st.get("main_log"), st["buffer"]
+    total = ((st.get("sources") or {}).get(main) or {}).get("lines") or 0
+    got = await capture_get(f"/sources/{main}/lines", after_seq=max(-1, total - 1 - LIVE_LINES), limit=LIVE_LINES) if total else []
+    lines = [(x["sample_idx"] * SAMPLE_PERIOD_S, x["text"]) for x in got or []
+             if x["sample_idx"] is not None and x["sample_idx"] >= buf["start_idx"]]
+    end = buf["end_idx"] * SAMPLE_PERIOD_S
+    b = await active_bench()
+    prof = await q_one(f"{PROFILES} WHERE f.id = %s", (b["settings"]["profile_id"],)) if b else None
+    rules = prof["rules"] if prof else []
+    cycles = find_cycles(sorted(lines), rules, end, compile_wake(prof["wake_pattern"])) if prof else []
+    closed = [c for c in cycles if c.closed]
+    return {"profile": {"id": prof["id"], "name": prof["name"]} if prof else None,
+            "rules": [{"name": r["name"], "color": r["color"]} for r in rules],
+            "cycles": [{"t": c.t, "end_t": c.end_t, "closed": c.closed, "wake": c.wake,
+                        "phases": [[p.rule, p.t, p.end_t] for p in c.phases]} for c in cycles],
+            "last_cycle_s": closed[-1].end_t - closed[-1].t if closed else None,
+            "lines_per_min": sum(1 for t, _ in lines if t >= end - 60), "end_s": end}
 
 
 NO_BENCH = ("nothing is on the bench: put a board on the bench first, one of a project's controllers, or a board in "

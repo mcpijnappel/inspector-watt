@@ -352,3 +352,23 @@ def test_decode_button_goes_into_a_recording_only_when_it_doesnt_decode_itself(m
     a.values["record"] = "off"
     c.post("/decode", json={"seconds": 1})
     assert a.flags == [(True, False), (True, True)]
+
+
+def test_a_recording_without_current_is_decoded_whole(monkeypatch):
+    """No current, no wakes: "around each wake" decodes all of it (quiet stretches need no sigrok); off stays off."""
+    import pst_analyzer.follow as fw
+    monkeypatch.setattr(fw, "PIECE_S", 0.07)
+    sig = i2c(SHT40_READ, idle=100_000) + IDLE * 2
+    a, f, sent = follower(sig, monkeypatch)
+    f.step(rec(current=False))
+    assert [i["data"]["label"] for i in sent if i["kind"] == "i2c"] == ["0x44 W1", "0x44 R6"]
+    f.step(rec(current=False, stopped_t=1000.7, processed_t=1000.7))
+    wins = [i for i in sent if i["kind"] == "bus_window"]
+    assert wins[0]["t"] == 1000.0 and wins[-1]["end_t"] == pytest.approx(1000.7) and f.finished
+    assert f.status()["mode"] == "wakes"  # the setting itself is as it was
+    a, f, sent = follower(sig, monkeypatch)
+    f.step(rec(current=True))  # with current: only around its wakes, and there are none
+    assert sent == []
+    a, f, sent = follower(sig, monkeypatch, record="off")
+    f.step(rec(current=False))
+    assert sent == [] and f.session is None

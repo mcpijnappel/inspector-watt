@@ -149,7 +149,7 @@ def test_main_log_is_chosen_by_streams(tmp_path):
         def ping(self):
             return True
 
-        def create_session(self, name, kind, started_at, config, notes):
+        def create_session(self, name, kind, started_at, config, notes, signals):
             self.created.append(config)
             return len(self.created)
 

@@ -1,9 +1,9 @@
 <script lang="ts">
   // "Where the energy goes": per phase duration, average current, charge and share — averaged over the cycles of
-  // the chosen type, or one cycle.
+  // the chosen type, or one cycle. Without current: "Where the time goes", with the share of the time.
   import type { PhasesResult } from '../lib/api';
   import { avgRows, cycleRows, statsFor, usable, type Instance, type TypeView } from '../lib/cycletypes';
-  import { fmtAmps, fmtCharge, fmtSpan } from '../lib/format';
+  import { fmtAmps, fmtCharge, fmtSpan as fmtSpanUs, fmtSpanMs } from '../lib/format';
   import PhaseSpread from './PhaseSpread.svelte';
 
   type Props = {
@@ -17,8 +17,12 @@
     sid: number;
     /** Show one of the type's cycles in the chart (from the spread). */
     ongo: (k: number) => void;
+    /** The session has current. */
+    charged?: boolean;
   };
-  let { result, view, current, mode, onmode, sid, ongo }: Props = $props();
+  let { result, view, current, mode, onmode, sid, ongo, charged = true }: Props = $props();
+  const fmtSpan = (s: number) => (charged ? fmtSpanUs(s) : fmtSpanMs(s));
+  const title = $derived(charged ? 'Where the energy goes' : 'Where the time goes');
   /** The phase whose spread over all cycles is unfolded. */
   let open = $state<number | null>(null);
 
@@ -36,13 +40,15 @@
   });
   const totalCharge = $derived(rows.reduce((a, r) => a + (r.charge ?? 0), 0));
   const totalDur = $derived(mode === 'avg' ? (stats?.duration_s.mean ?? 0) : (current?.dur ?? 0));
-  const maxShare = $derived(Math.max(0.0001, ...rows.map((r) => (r.charge ?? 0) / (totalCharge || 1))));
+  /** Its part of the charge; without current of the time (a phase that's in 1 of 3 cycles counts for a third). */
+  const shareOf = (r: Row) => (charged ? (r.charge ?? 0) / (totalCharge || 1) : ((r.dur ?? 0) * (r.n ? r.seen / r.n : 0)) / (totalDur || 1));
+  const maxShare = $derived(Math.max(0.0001, ...rows.map(shareOf)));
   const label = $derived(view.key ? view.name : 'All wakes');
 </script>
 
-<section class="panel" aria-label="Where the energy goes">
+<section class="panel" aria-label={title}>
   <div class="panel-head">
-    <h2>Where the energy goes</h2>
+    <h2>{title}</h2>
     <div class="seg" role="group" aria-label="Average or one cycle">
       <button type="button" aria-pressed={mode === 'avg'} onclick={() => onmode('avg')}>Average: {label} ({xs.length})</button>
       <button type="button" aria-pressed={mode === 'cycle'} disabled={!current} onclick={() => onmode('cycle')}>{current ? `${view.key ? view.name : 'Cycle'} ${current.k + 1}` : 'This cycle'}</button>
@@ -56,11 +62,11 @@
     <div class="wrap">
       <table>
         <thead>
-          <tr><th scope="col">Phase</th><th scope="col">Starts at log line</th><th scope="col" class="num">Duration</th><th scope="col" class="num">Average</th><th scope="col" class="num">Charge</th><th scope="col" class="share">Share</th></tr>
+          <tr><th scope="col">Phase</th><th scope="col">Starts at log line</th><th scope="col" class="num">Duration</th>{#if charged}<th scope="col" class="num">Average</th><th scope="col" class="num">Charge</th>{/if}<th scope="col" class="share">{charged ? 'Share' : 'Share of the time'}</th></tr>
         </thead>
         <tbody class="mono">
           {#each rows as r (r.rule)}
-            {@const share = (r.charge ?? 0) / (totalCharge || 1)}
+            {@const share = shareOf(r)}
             <tr class:unseen={!r.seen}>
               <td class="name">
                 <button class="unfold" type="button" aria-expanded={open === r.rule} title="All cycles: spread and unusual ones"
@@ -69,23 +75,23 @@
                 </button>
               </td>
               <td class="pat" title={rules[r.rule]?.pattern}>{rules[r.rule]?.pattern}</td>
-              <td class="num">{#if r.dur == null}not seen{:else}{#if mode === 'avg' && r.seen < r.n}<span class="faint inn" title="Only in {r.seen} of the {r.n} cycles: its duration is over those, its charge per cycle over all {r.n}">in {r.seen} of {r.n} · </span>{/if}{fmtSpan(r.dur)}{/if}</td>
-              <td class="num">{fmtAmps(r.mean)}</td>
-              <td class="num strong">{fmtCharge(r.charge)}</td>
+              <td class="num">{#if r.dur == null}not seen{:else}{#if mode === 'avg' && r.seen < r.n}<span class="faint inn" title="Only in {r.seen} of the {r.n} cycles: its duration is over those, its {charged ? 'charge per cycle' : 'share'} over all {r.n}">in {r.seen} of {r.n} · </span>{/if}{fmtSpan(r.dur)}{/if}</td>
+              {#if charged}<td class="num">{fmtAmps(r.mean)}</td>
+              <td class="num strong">{fmtCharge(r.charge)}</td>{/if}
               <td class="share">
                 <span class="bar"><span style:width="{(share / maxShare) * 100}%" style:background={rules[r.rule]?.color}></span></span>
                 <span class="pct">{r.seen ? `${(share * 100).toFixed(1)} %` : ''}</span>
               </td>
             </tr>
             {#if open === r.rule}
-              <tr class="spreadrow"><td colspan="6"><PhaseSpread {result} {view} rule={r.rule} {sid} current={current?.k ?? null} {ongo} /></td></tr>
+              <tr class="spreadrow"><td colspan={charged ? 6 : 4}><PhaseSpread {charged} {result} {view} rule={r.rule} {sid} current={current?.k ?? null} {ongo} /></td></tr>
             {/if}
           {/each}
           <tr class="total">
             <td class="name">{mode === 'avg' ? `Average ${view.kind === 'stretch' ? 'stretch' : view.kind === 'period' ? 'period' : 'cycle'}` : 'This cycle'}</td><td></td>
             <td class="num">{fmtSpan(totalDur)}</td>
-            <td class="num">{fmtAmps(totalDur > 0 ? totalCharge / totalDur : null)}</td>
-            <td class="num">{fmtCharge(totalCharge)}</td><td></td>
+            {#if charged}<td class="num">{fmtAmps(totalDur > 0 ? totalCharge / totalDur : null)}</td>
+            <td class="num">{fmtCharge(totalCharge)}</td>{/if}<td></td>
           </tr>
         </tbody>
       </table>

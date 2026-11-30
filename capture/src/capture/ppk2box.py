@@ -185,6 +185,7 @@ def no_ppk2() -> dict:
 class PPK2Meter(Meter):
     """The PPK2's samples: the bench's current meter. They are the timeline's steps while it streams."""
 
+    id = PPK2.id
     label = "PPK2"
 
     def __init__(self, box: PPK2, auto_stream: bool):

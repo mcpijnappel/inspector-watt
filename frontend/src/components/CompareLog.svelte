@@ -17,8 +17,10 @@
     /** x under the mouse in the chart: the nearest lines get highlighted. */
     hoverX: number | null;
     onhover: (x: number | null) => void;
+    /** Where the lines are (chart x), for the timeline strip. */
+    onlines?: (a: number[], b: number[]) => void;
   };
-  let { sidA, sidB, cycA, cycB, d, view, hoverX, onhover }: Props = $props();
+  let { sidA, sidB, cycA, cycB, d, view, hoverX, onhover, onlines }: Props = $props();
 
   type Line = { x: number; text: string; key: string; level: string };
   type Row = { x: number; a: Line | null; b: Line | null };
@@ -85,6 +87,7 @@
         truncated = la.length >= LIMIT || lb.length >= LIMIT;
         linesA = la.map((l) => ({ x: l.t - ca.t, text: l.text, key: keyOf(l.text), level: levelOf(l.text) }));
         linesB = lb.map((l) => ({ x: l.t - cb.t + off, text: l.text, key: keyOf(l.text), level: levelOf(l.text) }));
+        onlines?.(linesA.map((l) => l.x), linesB.map((l) => l.x));
       } catch {
         /* the chart shows the error */
       } finally {
