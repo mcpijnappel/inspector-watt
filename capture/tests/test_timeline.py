@@ -386,6 +386,7 @@ def test_a_recording_interrupted_by_a_restart_resumes_and_ends_without_a_ppk2(tm
 
 
 def test_a_ppk2_that_comes_back_after_the_restart_is_recorded_again(tmp_path):
+    (tmp_path / "power.json").write_text('{"mv": 3300, "on": true, "board": null}')  # what the board had
     store = Store(running_row(60.0, 50 * RATE))
     with Bench(tmp_path, store, plugged=False, auto_stream=False) as b:  # the recording makes it measure
         until(lambda: b.mgr.active, 3)
@@ -403,6 +404,7 @@ def test_a_ppk2_that_comes_back_after_the_restart_is_recorded_again(tmp_path):
 
 
 def test_a_restart_with_the_ppk2_there_is_as_before(tmp_path):
+    (tmp_path / "power.json").write_text('{"mv": 3300, "on": true, "board": null}')
     store = Store(running_row(60.0, 50 * RATE))
     with Bench(tmp_path, store) as b:
         until(lambda: b.mgr.active)

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import lfilter
 
+from .instruments import DeviceError
+
 SAMPLE_RATE_HZ = 100_000
 SAMPLE_PERIOD_S = 1.0 / SAMPLE_RATE_HZ
 BYTES_PER_SAMPLE = 4
@@ -303,7 +305,10 @@ class PPK2Link:
         self.ser = ser
 
     def send(self, payload: bytes) -> None:
-        self.ser.write(payload)
+        try:
+            self.ser.write(payload)
+        except OSError as e:  # unplugged just now (a SerialException is one)
+            raise DeviceError(f"PPK2 not connected ({e})") from e
 
     def drain(self, quiet_s: float = 0.2, max_s: float = 2.0) -> None:
         self.send(bytes([Cmd.AVERAGE_STOP]))

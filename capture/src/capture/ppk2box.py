@@ -15,9 +15,9 @@ from . import hostclock
 from .instruments import FAILING, IDLE, OK, DeviceError, entry
 from .meter import Meter, RateMeter, StreamStats
 from .power import Power
-from .ppk2 import BYTES_PER_SAMPLE, SAMPLE_RATE_HZ, Calibration, Decoder, PowerMode, PPK2Link
+from .ppk2 import BYTES_PER_SAMPLE, SAMPLE_RATE_HZ, VDD_MIN_MV, Calibration, Decoder, PowerMode, PPK2Link
 from .sim import SimPPK2Device
-from .timeline import MEASURING_OFF, Timeline
+from .timeline import MEASURING_OFF, NO_METER, Timeline
 
 log = logging.getLogger(__name__)
 
@@ -198,6 +198,7 @@ class PPK2Meter(Meter):
         self.auto_stream = auto_stream
         self._want_stream = auto_stream  # measure whenever connected; resumed automatically after a replug
         self._last_data = 0.0
+        self._was_here = False  # connected before
 
     @property
     def connected(self) -> bool:
@@ -225,9 +226,11 @@ class PPK2Meter(Meter):
 
     def box_ready(self) -> None:
         """Connected, in the reader thread: measure if wanted."""
-        if not self._want_stream:
-            return
-        gap = self._resume_stream()
+        first, self._was_here = not self._was_here, True
+        if self._want_stream:
+            gap = self._resume_stream()
+        else:  # measuring is off: a recording gives the board its power back all the same
+            gap = self.box.timeline.ring.end, 0, NO_METER if first else "ppk2_reconnect"
         if self.on_resume:
             self.on_resume(*gap)
 
@@ -387,6 +390,7 @@ class PPK2Power(Power):
             self.mode = PowerMode.SOURCE
             self.voltage_mv, self.voltage_from = mv, "set"
             self.box.meter.set_vdd(mv)
+            self.keep(mv=mv)
 
     def adjust_voltage(self, mv: int) -> None:
         """Only the regulator command is sent, so the output moves to the new voltage without switching off."""
@@ -398,21 +402,65 @@ class PPK2Power(Power):
             link.set_voltage(mv)
             self.voltage_mv = mv
             self.box.meter.set_vdd(mv)
+            self.keep(mv=mv)
 
-    def adopt(self, mv: int, on: bool) -> None:
+    def _untouched(self, on: bool) -> bool:
+        """With the lock held: nobody set the power since the dropout, and it had this before."""
+        return self.on is None and self.kept is not None and self.kept["on"] is on
+
+    def adopt(self, mv: int) -> bool:
         with self.box.lock:
+            self.box.require_link()
+            if not self._untouched(True) or self.voltage_mv != mv:
+                return False
             self.mode = PowerMode.SOURCE
-            self.voltage_mv, self.voltage_from = mv, "set"
+            self.voltage_from = "set"
             self.box.meter.set_vdd(mv)
+            self.on = True
+            self.keep(mv=mv, on=True)
+            return True
+
+    def forget(self) -> None:
+        with self.box.lock:
+            super().forget()
+
+    def restore(self, on: bool, mv: int | None = None) -> bool:
+        with self.box.lock:
+            link = self.box.require_link()
+            if not self._untouched(on):
+                return False
+            if mv is None and self.kept["board"] == (self.board or {}).get("id"):
+                mv = self.kept["mv"]
+            if on:
+                if mv is None:
+                    raise DeviceError("it isn't known at which voltage the board was on")
+                self.check_mv(mv)
+            else:
+                link.set_dut_power(False)  # first: it may still be on (only the link was lost, and it was switched off since)
+            if mv is not None and VDD_MIN_MV <= mv <= self.max_mv:
+                link.set_voltage(mv)
+                link.set_power_mode(PowerMode.SOURCE)
+                self.mode = PowerMode.SOURCE
+                self.voltage_mv, self.voltage_from = mv, "set"
+                self.box.meter.set_vdd(mv)
+            if on:
+                link.set_dut_power(True)
+                self.changed = {"on": True, "by": "session", "at": time.time()}
             self.on = on
+            self.keep(on=on)
+            return True
 
     def switch(self, on: bool, by: str = "user") -> None:
         with self.box.lock:
+            if not on:
+                self.keep(on=False)  # before the command: it must stick, also when the PPK2 is away or it fails
             link = self.box.require_link()
             if on and self.voltage_from != "set":
                 raise DeviceError("set the source voltage first, so the board never powers up at an unexpected voltage")
             link.set_dut_power(on)
             self.on = on
+            if on:
+                self.keep(mv=self.voltage_mv, on=True)
             self.changed = {"on": on, "by": by, "at": time.time()}
 
     def status(self) -> dict:

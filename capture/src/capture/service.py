@@ -54,6 +54,7 @@ class CaptureService:
         self._board_file = Path(cfg.data_dir) / "device.json"
         self.board_pushed = False  # the api said which board is on the bench since this start
         self._load_board()
+        self.power.load_kept(Path(cfg.data_dir) / "power.json")
 
         self.idle = IdlePowerOff(self.power, cfg.idle_power_off_s)
         # Firmware uploads to a sleeping board: wait for its next wake (power-cycle after wake_wait_s), always wait

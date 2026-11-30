@@ -12,6 +12,9 @@ after the work they describe).
 A session without current has the same phases and cycles, from its log alone: every charge and mean is None (never 0),
 the typical cycle goes by duration, there is no sleep phase (it's the one with the lowest current), and a cycle is
 complete when the log is: coverage is the part of a phase that was recorded at all (log_coverage).
+
+A cycle in which the board's power was switched (by someone, or lost with the PPK2) says nothing about what the board
+does by itself, so it isn't complete either, with or without current (mark_switched).
 """
 
 from __future__ import annotations
@@ -28,6 +31,12 @@ SAMPLE_PERIOD_S = 1e-5
 BUCKET_S = 0.01
 SNAP_WINDOW_S = 0.02
 SNAP_MIN_RATIO = 2.0  # a "step" must change the current at least this much
+
+# Events that say the board's power was switched, or went with the PPK2. After the first group the board boots: that's
+# the next cycle. The event can be stamped just after its first line, hence the slack.
+POWERED = ("power_on", "dut_restore")
+SWITCHED = (*POWERED, "power_off", "dut_not_restored")
+POWERED_SLACK_S = 0.05
 
 
 def compile_rule(rule: dict) -> re.Pattern:
@@ -46,6 +55,12 @@ class Phase:
     mean_a: float | None = None
     peak_a: float | None = None
     coverage: float = 0.0
+    switched: bool = False  # the board's power was switched in it
+
+    @property
+    def usable(self) -> bool:
+        """(Nearly) no missing data, and the board did it by itself."""
+        return self.coverage > 0.98 and not self.switched
 
 
 @dataclass
@@ -202,6 +217,17 @@ def log_coverage(cycles: list[Cycle], gaps: list[tuple[float, float]]) -> None:
             p.coverage = max(0.0, 1.0 - lost / dur) if dur > 0 else 0.0
 
 
+def mark_switched(cycles: list[Cycle], events: list[tuple[float, str]]) -> None:
+    """events: (session seconds, kind) of the SWITCHED kinds."""
+    phases = [p for c in cycles for p in c.phases]
+    starts = [p.t for p in phases]
+    for t, kind in events:
+        t -= POWERED_SLACK_S if kind in POWERED else 0.0
+        k = bisect.bisect_right(starts, t) - 1
+        if k >= 0 and t < phases[k].end_t:
+            phases[k].switched = True
+
+
 def add(charges) -> float | None:
     """Their sum; None when there is no charge to add (a session without current)."""
     got = list(charges)
@@ -209,9 +235,9 @@ def add(charges) -> float | None:
 
 
 def is_complete(c: Cycle) -> bool:
-    """Usable for averages: ended by the next cycle and (nearly) no missing data. Phases may be missing: not every
+    """Usable for averages: ended by the next cycle, (nearly) no missing data, and no power switched. Phases may be missing: not every
     wake does everything (that's what cycle types are for)."""
-    return c.closed and all(p.coverage > 0.98 for p in c.phases)
+    return c.closed and all(p.usable for p in c.phases)
 
 
 def cycle_json(i: int, c: Cycle) -> dict:
@@ -240,7 +266,7 @@ def type_instances(cycles: list[Cycle], rules: list[dict], t: dict) -> dict:
     """The cycles of a type, as [start, end) indices into the flat list of all phases (every cycle's phases in
     order). Each phase `begin` starts one; it ends at the `end` phase (before it, or including it) inside the
     stretch up to the next begin, or without an end at the next begin. It only counts when every phase in it has
-    (nearly) complete data and is finished, contains every `must` phase and no `exclude` phase, and (with
+    (nearly) complete data, no power switched in it and is finished, contains every `must` phase and no `exclude` phase, and (with
     `woken_by`) begins in a wake with one of those wake reasons."""
     names = [r.get("name") for r in rules]
     used = [t.get("begin"), *(t.get("must") or []), *(t.get("exclude") or [])] + ([t["end"]["phase"]] if t.get("end") else [])
@@ -272,8 +298,8 @@ def type_instances(cycles: list[Cycle], rules: list[dict], t: dict) -> dict:
         span = flat[s:e]
         if not span:
             continue
-        # Data complete, and not the unfinished last phase of a cycle cut off by the end of the session.
-        if not all(p.coverage > 0.98 and (c.closed or p is not c.phases[-1]) for p, c in span):
+        # Data complete, no power switched, and not the unfinished last phase of a cycle cut off by the end of the session.
+        if not all(p.usable and (c.closed or p is not c.phases[-1]) for p, c in span):
             out["gaps"] += 1
             continue
         seen = {p.rule for p, _ in span}

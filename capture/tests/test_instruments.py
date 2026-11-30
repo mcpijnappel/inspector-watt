@@ -203,7 +203,7 @@ def test_power_job_without_an_instrument():
     assert p.max_mv == 3600 and not p.source_on
     p.set_hard_max(3300)  # nothing to switch off: no error either
     assert p.max_mv == 3300
-    for call in (lambda: p.set_voltage(3000), lambda: p.adjust_voltage(3000), lambda: p.adopt(3000, True),
+    for call in (lambda: p.set_voltage(3000), lambda: p.adjust_voltage(3000), lambda: p.adopt(3000), lambda: p.restore(True),
                  lambda: p.switch(True), lambda: p.switch(False)):
         with pytest.raises(DeviceError, match="nothing on this bench"):
             call()

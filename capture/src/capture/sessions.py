@@ -3,8 +3,11 @@
 Recovery rules:
 - The timeline (timeline.py) always runs, so a session goes on without the PPK2: its lines keep their place, the part
   without current is a gap (event), and each handover of the count between the PPK2 and the PC is a "clock" event.
-- PPK2 replugged during a session: with auto_restore the session voltage + board power are set again (dut_restore
-  event). Not after measuring was only switched off and on: the board's power isn't touched by that.
+- PPK2 replugged during a session: with auto_restore the board gets back the voltage and on/off state it had before,
+  as the app last set them (Power.kept; dut_restore event), also when the session itself sets no voltage. A board that
+  was off, or was switched off meanwhile, stays off. When that can't be known or done: a dut_not_restored event, and
+  Power.not_restored for the web UI. Not after measuring was only switched off and on: the board's power isn't touched
+  by that. Without a session nothing is restored.
 - Capture service restarted during a session: the session continues where the PC's clock says it is (gap event for
   the downtime), with or without a PPK2; same auto_restore behaviour, when the PPK2 is there.
 
@@ -107,9 +110,11 @@ class SessionManager:
         self._thread = threading.Thread(target=self._run, name="sessions", daemon=True)
         self._last_retention = 0.0
         self._board_loaded = False
+        self._recovered = False  # a session that was running when capture stopped goes on, or there was none
         self._last_spool_check = 0.0
         self.spool_dir = data_dir / "spool"
         svc.meter.on_resume = self._on_meter_resume
+        svc.power.outlook = self._outlook
         svc.timeline.on_handover = self._on_handover
         svc.timeline.on_gap = self._on_gap
         self._created = time.monotonic()
@@ -257,6 +262,8 @@ class SessionManager:
 
     def _begin(self, name: str, cfg: SessionConfig, notes: str, signals: list[dict]) -> SessionRecorder:
         """The recording starts here, with these signals."""
+        self.svc.power.forget()  # from before a dropout without a recording
+        self.svc.power.not_restored = None
         s0 = self.svc.ring.end
         started_at = self._wall_of(s0)
         sid = self.store.create_session(name, cfg.kind, started_at, cfg.to_dict(), notes, signals)
@@ -340,6 +347,7 @@ class SessionManager:
                 self.last_error = str(e)
             self._ended = Ended(a.id, a.rec, a.rec.cursor, time.monotonic() + AFTER_STOP_S)
             self.active = None
+            self.svc.power.not_restored = None
             if dut_off:
                 try:
                     self.svc.power.switch(False, by="session")
@@ -438,13 +446,14 @@ class SessionManager:
         would lose samples), so the work runs in its own short-lived thread."""
         threading.Thread(target=self._handle_meter_resume, args=(gap_start, gap_samples, reason), daemon=True).start()
 
-    def _dut_still_powered(self, rec: SessionRecorder) -> float | None:
-        """Mean current (A) if the PPK2 still supplies the session voltage and the board draws current, else None.
+    def _dut_still_powered(self, rec: SessionRecorder, mv: int) -> float | None:
+        """Mean current (A) if the PPK2 still supplies the board's voltage and the board draws current, else None.
         Then nothing needs to be restored, and re-sending the commands would only reboot the board."""
         power = self.svc.power
-        mv = self._wanted_mv(rec)
         tolerance = BATTERY_KEEP_MV if rec.cfg.battery else 0
-        if not power.source_on or power.voltage_mv is None or mv is None or abs(power.voltage_mv - mv) > tolerance:
+        if not power.source_on or power.voltage_mv is None or abs(power.voltage_mv - mv) > tolerance:
+            return None
+        if not self.svc.meter.streaming:  # measuring is off: can't tell
             return None
         ring = self.svc.ring
         start = ring.end
@@ -458,29 +467,80 @@ class SessionManager:
             mean = float(np.nanmean(cur))
         return mean if mean > DUT_ALIVE_A else None
 
-    def _restore(self, rec: SessionRecorder) -> None:
-        cfg = rec.cfg
-        if not (cfg.auto_restore and cfg.voltage_mv):
+    def _to_restore(self, rec: SessionRecorder) -> tuple[bool | None, int | None, str | None]:
+        """What the board gets back: (on, voltage, None), or (None, None, why it gets nothing)."""
+        power = self.svc.power
+        k = power.kept
+        if not rec.cfg.auto_restore:
+            return None, None, "restoring is off for this recording"
+        if k is None or k["on"] is None or (k["on"] and k["mv"] is None):
+            return None, None, "it isn't known whether the board was on"
+        if not k["on"]:
+            return False, k["mv"], None
+        if k["board"] != (power.board or {}).get("id"):
+            return None, None, "another board was put on the bench"
+        mv = self._wanted_mv(rec) if rec.cfg.battery else k["mv"]
+        try:
+            power.check_mv(mv)
+        except DeviceError as e:
+            return None, None, f"it was on at {mv / 1000:.2f} V: {e}"
+        return True, mv, None
+
+    def _outlook(self) -> dict | None:
+        """While the PPK2 is away: what the running recording gives the board when it's back (Power.status)."""
+        a = self.active
+        if not a or not a.rec.current:
+            return None
+        on, mv, why = self._to_restore(a.rec)
+        return {"on": on, "voltage_mv": mv, "reason": why}
+
+    def keeps_off(self) -> bool:
+        """Switching off while the PPK2 is away has a meaning: the recording leaves the board off when it's back."""
+        return not self.svc.power.connected and (self._outlook() or {}).get("on") is False
+
+    def _restore(self, a: Active, after: str) -> None:
+        """The PPK2 is back (after: "dropout"), or capture is ("restart"): the board gets back what it had."""
+        rec, power = a.rec, self.svc.power
+        if not power.can_set or power.on is not None:  # someone set it since
             return
-        mean = self._dut_still_powered(rec)
-        if mean is not None:
-            mv = self.svc.power.voltage_mv  # what the PPK2 really outputs (a battery session adjusts it next tick)
-            self.svc.power.adopt(mv, on=True)
-            rec.note("dut_kept", self.svc.ring.end, voltage_mv=mv, mean_a=mean)
-            log.info("session %d: Board still powered (%.1f uA), not restoring", rec.session_id, mean * 1e6)
-        else:
-            self._power_up(rec, "dut_restore")
+        on, mv, why = self._to_restore(rec)
+        if on is None:
+            power.forget()
+            self._not_restored(rec, after, why)
+            return
+        try:
+            mean = self._dut_still_powered(rec, mv) if on else None
+            if mean is not None:
+                was = power.voltage_mv  # what the PPK2 really outputs (a battery session adjusts it next tick)
+                if power.adopt(was):
+                    rec.note("dut_kept", self.svc.ring.end, voltage_mv=was, mean_a=mean)
+                    log.info("session %d: Board still powered (%.1f uA), not restoring", rec.session_id, mean * 1e6)
+            elif power.restore(on, mv if rec.cfg.battery else None):
+                rec.note("dut_restore", self.svc.ring.end, voltage_mv=power.voltage_mv, dut_power=on)
+        except DeviceError as e:  # away again: what it had is kept for when it's back
+            self._not_restored(rec, after, str(e))
+
+    def _not_restored(self, rec: SessionRecorder, after: str, why: str) -> None:
+        rec.note("dut_not_restored", self.svc.ring.end, reason=why)
+        self.svc.power.not_restored = {"after": after, "reason": why}
+        log.warning("session %d: the board's power is not restored: %s", rec.session_id, why)
 
     def _handle_meter_resume(self, gap_start: int, gap_samples: int, reason: str) -> None:
         with self._lock:
-            a = self.active
-            if not a or not a.rec.current:  # plugged in later: the recording goes on without it
+            if reason == MEASURING_OFF:  # the PPK2 stayed: the board's power wasn't touched
                 return
-            if reason == NO_METER and not a.restore_due:  # its first connect: the session started or resumed with it
+            a, power = self.active, self.svc.power
+            if not a and not self._recovered:
+                return  # a recording may still go on, and needs what the board had
+            if a and reason == NO_METER and not a.restore_due and a.rec.current:  # its first connect: the session resumed with it
                 return
+            # Plugged in later: the recording goes on without it. Started after the dropout: nothing recorded it.
+            if not a or not a.rec.current or (not a.restore_due and a.rec.s0 > gap_start):
+                power.forget()
+                return
+            after = "restart" if a.restore_due else "dropout"
             a.restore_due = False
-            if reason != MEASURING_OFF:
-                self._restore(a.rec)
+            self._restore(a, after)
 
     def _resume_after_restart(self, row: dict) -> None:
         cfg = SessionConfig.from_dict(row["config"])
@@ -525,16 +585,15 @@ class SessionManager:
                     (first - prev_end) / SAMPLE_RATE_HZ,
                     "" if with_ppk2 else ", without the PPK2 so far" if current else ", without current")
         if with_ppk2:
-            self._restore(rec)
+            self._restore(a, "restart")
 
     # background loop ------------------------------------------------------------------------------------
     def _run(self) -> None:
-        recovered = False
         while not self._stop_evt.is_set():
             if not self._board_loaded:
                 self._load_board()
-            if not recovered:
-                recovered = self._try_recover()
+            if not self._recovered:
+                self._recovered = self._try_recover()
             if time.monotonic() - self._last_spool_check > SPOOL_EVERY_S:
                 self._last_spool_check = time.monotonic()
                 self._replay_spool()
@@ -593,6 +652,7 @@ class SessionManager:
             self.db_ok, self.last_error = False, str(e)
             return False
         if row is None:
+            self.svc.power.forget()
             return True
         meter = self.svc.meter
         if (has_current(row.get("signals")) and meter.present and not meter.connected and meter.error is None
@@ -603,6 +663,7 @@ class SessionManager:
                 self._resume_after_restart(row)
         except Exception as e:
             log.exception("could not resume session %d", row["id"])
+            self.svc.power.forget()
             self.last_error = f"resume failed: {e}"
             try:
                 self.store.finish_session(row["id"], "interrupted", datetime.now(timezone.utc))

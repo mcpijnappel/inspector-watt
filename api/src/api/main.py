@@ -34,8 +34,8 @@ from . import projects
 from . import resets as reset_finder
 from . import streams as stream_uses
 from .agents import AgentAccess
-from .phases import (compile_wake, cycle_json, find_cycles, log_coverage, match_counts, mix_current, mix_parts, phase_rows, phase_stats,
-                     sleep_rule, snap_time, type_instances, type_kind, type_summary, type_views)
+from .phases import (SWITCHED, compile_wake, cycle_json, find_cycles, log_coverage, mark_switched, match_counts, mix_current, mix_parts,
+                     phase_rows, phase_stats, sleep_rule, snap_time, type_instances, type_kind, type_summary, type_views)
 from .signals import CURRENT as CURRENT_SIGNAL, has_current, words
 from .trace import MAX_RAW_SAMPLES, SAMPLE_PERIOD_S, TIERS, bin_samples, db_trace, pick_tier, raw_from_files
 
@@ -613,16 +613,18 @@ def form_from_config(c: dict) -> dict:
 
 @app.get("/api/last-session-config")
 async def last_config():
-    """Settings of the last session with current of the board on the bench; its project's defaults if it has none yet.
-    (A recording without current has no settings to repeat.)"""
+    """Settings of the last session with current of the board on the bench, with the wake threshold and log speed that
+    apply to it now (its project's, or its revision's or own); its project's defaults if it has none yet. (A recording
+    without current has no settings to repeat.)"""
     b = await active_bench()
     if b:
         s = await q_one("SELECT name, config FROM sessions WHERE controller_id = %s AND signals @> %s "
                         "ORDER BY id DESC LIMIT 1", (b["controller"]["id"], Jsonb(CURRENT_SIGNAL)))
+        own = {"wake_threshold_ua": b["settings"]["wake_threshold_ua"],
+               "uart_baud": (await resolved_streams(b)).get("uart", {}).get("baud")}
         if s is None:
-            return {"name": None, "config": {"voltage_mv": b["controller"]["voltage_mv"],
-                                             "wake_threshold_ua": b["settings"]["wake_threshold_ua"],
-                                             "uart_baud": b["settings"]["log_baud"], "dut_power": True}}
+            return {"name": None, "config": {"voltage_mv": b["controller"]["voltage_mv"], "dut_power": True, **own}}
+        return {"name": s["name"], "config": {**form_from_config(s["config"]), **own}}
     else:
         s = await q_one("SELECT name, config FROM sessions WHERE signals @> %s ORDER BY id DESC LIMIT 1", (Jsonb(CURRENT_SIGNAL),))
     return None if s is None else {"name": s["name"], "config": form_from_config(s["config"])}
@@ -882,7 +884,10 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
 
 
 async def measure_phases(s: dict, cycles: list) -> None:
-    """The charge of every phase and how much of it was recorded; without current only the latter, from the gaps."""
+    """The charge of every phase and how much of it was recorded; without current only the latter, from the gaps. And
+    whether the board's power was switched in it."""
+    sw = await q_all("SELECT start_idx, kind FROM events WHERE session_id = %s AND kind = ANY(%s)", (s["id"], list(SWITCHED)))
+    mark_switched(cycles, [(e["start_idx"] * SAMPLE_PERIOD_S, e["kind"]) for e in sw])
     if has_current(s):
         async with pool.connection() as conn:
             await phase_stats(conn, s, cycles)

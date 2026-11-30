@@ -4,6 +4,7 @@
   import { fmtClock, fmtDuration } from '../lib/format';
   import { bench, VOLTS_KEY } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
+  import { canSwitchOff, powerNote } from '../lib/instruments';
   import { recordsNoCurrent } from '../lib/signals';
   import RecordMenu from './RecordMenu.svelte';
   import SaveMenu from './SaveMenu.svelte';
@@ -160,6 +161,7 @@
     if (c.by === 'agent') return `Switched off at ${fmtClock(c.at).slice(0, 5)} by an agent (MCP).`;
     return '';
   });
+  const note = $derived(powerNote(p));
   const idleMin = $derived(Math.round((st?.idle_power_off.after_s ?? 0) / 60));
 </script>
 
@@ -177,8 +179,8 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"></path></svg>
         {on == null ? 'Power ?' : 'Off'} · Turn on
       </button>
-      {#if on == null}
-        <button class="btn ghost" type="button" disabled={busy || !p?.connected} onclick={askPowerOff} title="State unknown after a restart: make sure the board is off">Off</button>
+      {#if on == null && p?.after_dropout?.on !== false}
+        <button class="btn ghost" type="button" disabled={busy || !canSwitchOff(p)} onclick={askPowerOff} title={p?.after_dropout ? "Leave the board off when the PPK2 is back" : 'State unknown after a restart: make sure the board is off'}>Off</button>
       {/if}
     {/if}
     {#if p?.can_set ?? true}<form class="volts" onsubmit={(e) => { e.preventDefault(); if (on) applyVolts(); else powerOn(); }}>
@@ -245,6 +247,7 @@
   {:else if on && idleMin && !session}
     <div class="note faint">Switches off by itself after {idleMin} min with no browser open and nothing recording.</div>
   {/if}
+  {#if note}<div class="note" class:alert={note.warn} role="status">{note.text}</div>{/if}
   {#if error}<div class="note error">{error}</div>{/if}
 </section>
 
@@ -262,6 +265,7 @@
   .note { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-body); }
   .note.warn { padding: 8px 10px; border-radius: var(--r-control); background: var(--rec-bg); }
   .note:not(.warn):not(.faint):not(.error) { padding: 6px 10px; border-radius: var(--r-control); background: var(--raised); }
+  .note.alert:not(.warn):not(.faint):not(.error) { background: var(--warn-bg); color: var(--warn); }
   .spacer { flex: 1 1 auto; }
   @media (max-width: 720px) {
     .sep { display: none; }

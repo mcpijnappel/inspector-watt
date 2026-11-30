@@ -68,7 +68,8 @@ class Meter:
     error: str | None = None
     auto_stream = True  # start measuring when the meter connects (a setting)
     spike_filter = True  # a setting
-    # callback(gap_start_idx, gap_samples, reason) after the stream started by itself: the meter was (re)connected
+    # callback(gap_start_idx, gap_samples, reason) after the meter was (re)connected, and its stream started if it
+    # should measure
     on_resume = None
 
     @property

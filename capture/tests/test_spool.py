@@ -41,6 +41,7 @@ def _manager_with_ppk2_state(tmp_path, mode_source=True, mv=3700):
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=2))
     svc.power.mode = PowerMode.SOURCE if mode_source else PowerMode.AMPERE
     svc.power.voltage_mv = mv
+    svc.meter.streaming = True
     return svc, SessionManager(svc, FakeStore(), tmp_path, 0)
 
 
@@ -65,16 +66,16 @@ def test_dut_still_powered_is_detected(tmp_path):
     from capture.recorder import SessionConfig
     svc, mgr = _manager_with_ppk2_state(tmp_path)
     _feed_later(svc.ring, 1.5e-3)  # sleeping XIAO
-    assert mgr._dut_still_powered(_rec(SessionConfig(voltage_mv=3700))) == pytest.approx(1.5e-3, rel=1e-6)
+    assert mgr._dut_still_powered(_rec(SessionConfig(voltage_mv=3700)), 3700) == pytest.approx(1.5e-3, rel=1e-6)
 
 
 def test_dut_off_or_other_voltage_needs_restore(tmp_path):
     from capture.recorder import SessionConfig
     svc, mgr = _manager_with_ppk2_state(tmp_path)
     _feed_later(svc.ring, 0.15e-6)  # PPK2 output off: noise floor
-    assert mgr._dut_still_powered(_rec(SessionConfig(voltage_mv=3700))) is None
+    assert mgr._dut_still_powered(_rec(SessionConfig(voltage_mv=3700)), 3700) is None
     svc, mgr = _manager_with_ppk2_state(tmp_path, mv=4200)
-    assert mgr._dut_still_powered(_rec(SessionConfig(voltage_mv=3700))) is None  # no need to even measure
+    assert mgr._dut_still_powered(_rec(SessionConfig(voltage_mv=3700)), 3700) is None  # no need to even measure
 
 
 class RecordingStore(FakeStore):

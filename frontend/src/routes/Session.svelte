@@ -642,7 +642,7 @@
           {/if}
           {#if rangeMode === 'cycle' && cycles.length}
             <button class="btn small ghost icon" type="button" aria-label="Previous cycle" disabled={(cycleIdx ?? 0) <= 0} onclick={() => goCycle((cycleIdx ?? 1) - 1)}>‹</button>
-            <h2 class="mono">{tview?.key ? tview.name : 'Cycle'} {insts.length ? (cycleIdx ?? 0) + 1 : 0} / {insts.length}{#if cycle && !cycle.ok}<span class="warn inc" title="Incomplete cycle: it contains a gap, or it was cut off by the end of the session" aria-label="incomplete cycle"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3l10 18H2z"></path><path d="M12 10v5M12 18v.5"></path></svg></span>{/if}
+            <h2 class="mono">{tview?.key ? tview.name : 'Cycle'} {insts.length ? (cycleIdx ?? 0) + 1 : 0} / {insts.length}{#if cycle && !cycle.ok}<span class="warn inc" title="Incomplete cycle: it contains a gap, the board's power was switched in it, or it was cut off by the end of the session" aria-label="incomplete cycle"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3l10 18H2z"></path><path d="M12 10v5M12 18v.5"></path></svg></span>{/if}
               <span class="muted">· {fmtSessionTime(view.a, span)} ({fmtSpan(span)})</span></h2>
             <button class="btn small ghost icon" type="button" aria-label="Next cycle" disabled={(cycleIdx ?? -1) >= insts.length - 1} onclick={() => goCycle((cycleIdx ?? -1) + 1)}>›</button>
             <select class="typesel" value={typeKey} onchange={(e) => { const el = e.target as HTMLSelectElement; setType(el.value); el.value = typeKey; }} aria-label="Cycle type" title="Which cycles to step through and average">
@@ -797,7 +797,7 @@
                   {@const e = r.e}
                   <button type="button" class="ev" class:inview={e.t >= view.a && e.t <= view.b} onclick={() => showEvent(e)}>
                     <span class="t">{fmtSessionTime(e.t, 10)}</span>
-                    <span class="kind">{e.kind}</span><span class="muted">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''} {e.data.reason ?? ''}</span>
+                    <span class="kind">{e.kind}</span><span class="muted why">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''} {e.data.reason ?? ''}</span>
                   </button>
                 {/if}
               {:else}
@@ -897,6 +897,7 @@
   .events { display: flex; flex-direction: column; max-height: 360px; }
   .evlist { overflow: auto; padding: 4px 0; font-size: var(--fs-small); }
   .ev { display: grid; grid-template-columns: 84px minmax(70px, auto) minmax(60px, auto) 1fr; gap: 10px; white-space: nowrap; width: 100%; padding: 4px 14px; border: 0; background: transparent; text-align: left; cursor: pointer; font-family: var(--mono); font-size: var(--fs-small); }
+  .ev .why { white-space: normal; grid-column: 3 / -1; }
   .ev:hover { background: var(--raised); }
   .ev.inview { box-shadow: inset 3px 0 0 var(--accent); }
   .ev .t { color: var(--faint); }

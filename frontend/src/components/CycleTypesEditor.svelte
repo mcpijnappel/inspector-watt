@@ -156,7 +156,7 @@
           {#if testError}<span class="error">{testError}</span>
           {:else if r?.error}<span class="error">{r.error}</span>
           {:else if r}
-            In this session: <strong>{r.instances.length}</strong> cycle{r.instances.length === 1 ? '' : 's'}{#if r.filtered || r.no_end || r.gaps}<span class="faint">{' · left out: '}{[r.filtered ? `${r.filtered} by must have / excluded${t.woken_by?.length ? ' / woken by' : ''}` : '', r.no_end ? `${r.no_end} without the end phase` : '', r.gaps ? `${r.gaps} with a gap` : ''].filter(Boolean).join(', ')}</span>{/if}
+            In this session: <strong>{r.instances.length}</strong> cycle{r.instances.length === 1 ? '' : 's'}{#if r.filtered || r.no_end || r.gaps}<span class="faint">{' · left out: '}{[r.filtered ? `${r.filtered} by must have / excluded${t.woken_by?.length ? ' / woken by' : ''}` : '', r.no_end ? `${r.no_end} without the end phase` : '', r.gaps ? `${r.gaps} with a gap or a power switch` : ''].filter(Boolean).join(', ')}</span>{/if}
           {:else if sessionId != null}<span class="faint">{valid ? 'Counting…' : 'Fix the phase rules to count'}</span>{/if}
         </div>
       </div>

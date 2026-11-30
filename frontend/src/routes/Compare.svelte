@@ -641,7 +641,7 @@
             <button class="btn icon small ghost" type="button" aria-label="Previous cycle {k.toUpperCase()}" disabled={!side[k].cycle} onclick={() => stepCycle(k, -1)}>‹</button>
             <span class="mono cyc">{unitName} {(side[k].cycle ?? 0) + 1} / {units.length}</span>
             <button class="btn icon small ghost" type="button" aria-label="Next cycle {k.toUpperCase()}" disabled={(side[k].cycle ?? Infinity) >= units.length - 1} onclick={() => stepCycle(k, 1)}>›</button>
-            {#if c && !c.complete}<span class="warn" title="Incomplete cycle: data has a gap, or the session ended in it">⚠</span>{/if}
+            {#if c && !c.complete}<span class="warn" title="Incomplete cycle: data has a gap, the board's power was switched in it, or the session ended in it">⚠</span>{/if}
           {:else if r}
             <span class="faint">no {typeKey || 'cycles'}</span>
           {/if}

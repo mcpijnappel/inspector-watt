@@ -166,8 +166,11 @@ The sensor is switched off by itself when nothing records and no browser has the
 
 If the PPK2 drops out, stops sending (2 s watchdog), measuring is switched off or the capture service restarts
 during a session, the session continues, also while the PPK2 is away: the part without current is stored as a
-**gap** (with the reason), log lines keep their place, and voltage and power are restored when it's back (switching
-measuring off and on doesn't touch the power). The same goes for a computer that was suspended. The average
+**gap** (with the reason), log lines keep their place, and the board gets back the voltage and power it had before,
+also when the session sets none itself (switching measuring off and on doesn't touch the power). A board that was off
+stays off, and so does one you switch off while the PPK2 is away. When the power can't be restored (it isn't known whether the board was on,
+another board is on the bench, the limit is lower now, or restoring is off for this recording), Live and the bench menu
+say so and the session gets a `dut_not_restored` event. The same goes for a computer that was suspended. The average
 current is over the time that was measured, not over the gaps. If the database is briefly unreachable, data waits in memory (up to 1 hour) or on disk
 (`data/spool/`) and is written later.
 
@@ -739,8 +742,8 @@ Without a current meter only `name`, `notes` and `max_duration_s` apply (with on
   sleep. The console opens it with DTR and RTS as the kernel sets them (both on): clearing them one after
   the other passes through "RTS on, DTR off", which resets the chip.
 - The sensor never powers up at a voltage this service hasn't set. After a PPK2 replug outside a
-  session, power isn't restored (set the voltage again first); inside a session the session's voltage is
-  used.
+  session, power isn't restored (set the voltage again first); inside a session the board gets back what
+  the app last set (kept in `data/power.json` for a restart of the capture service).
 - The PPK2 port is opened with DTR kept high on close (HUPCL off): dropping DTR after the port had been
   open a while sometimes switched the PPK2 output off, rebooting the sensor on every restart.
 - The capture container mounts the host's `/dev` read-only and may open USB serial devices (major 166)

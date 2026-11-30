@@ -64,6 +64,10 @@ export type PowerStatus = {
   hard_max_mv: number;
   board: { id: number; name: string; max_mv: number } | null;
   mode: 'source' | 'ampere' | null;
+  /** The running recording couldn't give the board back the power it had. Until it's set, or the recording stops. */
+  not_restored: { after: 'dropout' | 'restart'; reason: string } | null;
+  /** While the PPK2 is away during a recording: what the board gets when it's back (on null: nothing, and why). */
+  after_dropout: { on: boolean | null; voltage_mv: number | null; reason: string | null } | null;
 };
 
 /** What a serial source is for: the main log (phases, resets, markers), an extra log, a bus, or live only. */
