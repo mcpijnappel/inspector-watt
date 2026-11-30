@@ -179,10 +179,20 @@ async def session_detail(sid: int):
                 for r in await q_all(
         "SELECT kind, count(*) AS files, sum(bytes)::bigint AS bytes, sum(n_samples)::bigint AS samples FROM raw_segments "
         "WHERE session_id = %s GROUP BY kind", (sid,))}
+    s["battery"] = await session_battery_set(s)
     s["log_sources"] = await log_sources(s)
     main = next((x for x in s["log_sources"] if x["main"]), None)
     s["resets"] = reset_finder.summary(await session_resets(s, main["lines"] if main else 0))
     return s
+
+
+async def session_battery_set(s: dict) -> dict | None:
+    """The battery its estimates use: its revision's now (projects.battery_of), the project's default without one."""
+    if s.get("project_id") is None:
+        return None
+    p = await q_one("SELECT batteries FROM projects WHERE id = %s", (s["project_id"],))
+    r = await q_one("SELECT overrides FROM revisions WHERE id = %s AND project_id = %s", (s["revision_id"], s["project_id"]))
+    return projects.battery_of(p, r) if p else None
 
 
 # serial logs (any source: the UART adapter, the board's USB, a module's; see streams.py) ------------------------
@@ -938,7 +948,8 @@ async def bench_of(cid: int | None) -> dict | None:
                                              "inputs", "type", "firmware")},
             "revision": {k: r[k] for k in ("id", "name", "status")},
             "project": {"id": p["id"], "name": p["name"], "scratch": bool(p.get("scratch"))},
-            "settings": v["settings"], "from": v["from"], "label": f"{p['name']} · {c['name']}"}
+            "settings": v["settings"], "from": v["from"], "battery": projects.battery_of(p, r),
+            "label": f"{p['name']} · {c['name']}"}
 
 
 async def active_bench() -> dict | None:
@@ -1098,9 +1109,9 @@ def board_label(s: dict) -> str | None:
     return " · ".join(x for x in (s.get("project_name"), s.get("controller_name")) if x) or None
 
 
-async def project_overview(rev: dict, capacity_mah: float) -> dict:
+async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
     """Per controller of a revision, from its last session: sleep and average current, charge per wake, battery
-    life, phases. And its parts on the bus as the newest recording with decoded I2C saw them (with a bus module)."""
+    life (None without a capacity), phases. And its parts on the bus as the newest recording with decoded I2C saw them (with a bus module)."""
     out = []
     for c in rev["controllers"]:
         row = {"id": c["id"], "name": c["name"], "type": c["type"]["name"], "on_bench": c.get("on_bench", False),
@@ -1116,12 +1127,12 @@ async def project_overview(rev: dict, capacity_mah: float) -> dict:
                 row["session"]["profile"] = (res["profile"] or {}).get("name")
                 if not res["stats"] or not res["stats"][0]["usable"]:
                     raise HTTPException(404, "no complete wakes")
-                bat = await session_battery(last["id"], capacity_mah=capacity_mah, sleep_s=None, without=[], type=None, every=None)
+                bat = await session_battery(last["id"], capacity_mah=capacity_mah or 1000, sleep_s=None, without=[], type=None, every=None)
                 allw = next((m for m in bat["mix"] if m["type"] == "All wakes"), bat["mix"][0] if bat["mix"] else None)
                 row["session"].update({
                     "sleep_a": bat["sleep"]["mean_a"], "sleep_phase": bat["sleep"]["phase"],
                     "wake_c": allw["charge_c"] if allw else None, "wakes": allw["wakes"] if allw else None,
-                    "battery_days": (bat["measured"] or {}).get("days"),
+                    "battery_days": (bat["measured"] or {}).get("days") if capacity_mah else None,
                     "phases": (res["stats"][0] if res["stats"] else {}).get("phases")})
             except HTTPException:
                 pass  # no phase rules, or no wakes yet: the averages only

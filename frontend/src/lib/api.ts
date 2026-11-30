@@ -184,7 +184,13 @@ export type BatteryForm = {
 };
 
 /** Settings a revision or a controller may set over its project's. */
-export type Overrides = { profile_id?: number | null; wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null };
+export type Overrides = { profile_id?: number | null; wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null;
+  /** A revision only: one of the project's batteries (its id); none: the project's default. */
+  battery?: string | null };
+/** One of a project's batteries. */
+export type ProjectBattery = { id?: string; name: string; capacity_mah: number; default: boolean };
+/** The battery a revision's estimates use, and who picked it. */
+export type BatteryUsed = { id: string; name: string; capacity_mah: number; from: 'project' | 'revision' };
 export type StreamUse = { use: SourceUse; baud?: number };
 /** A stream use as a level sets it: a revision or controller may change only the use, or only the speed. */
 export type StreamSet = { use?: SourceUse; baud?: number };
@@ -192,7 +198,7 @@ export type Level = 'project' | 'revision' | 'controller';
 /** The settings that apply to a controller, and where each comes from. */
 export type Resolved = { profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
 export type ResolvedFrom = { profile_id: Level; wake_threshold_ua: Level; log_baud: Level; streams: Record<string, Level>; stream_baud: Record<string, Level> };
-/** One row of the Logs and buses tab: a serial source or a bus this bench has (or that a level names). */
+/** One row of Hardware › Logs & buses: a serial source or a bus this bench has (or that a level names). */
 export type StreamSource = {
   id: string; kind: 'serial' | 'bus'; label: string; module: string | null;
   /** Where it comes from: the UART adapter's port, the analyzer's pins, … */
@@ -204,7 +210,7 @@ export type StreamSource = {
   /** Capture's status of a serial source (null: not there now); a bus: its module's health and whether it's wired. */
   status: (SourceStatus & Record<string, unknown>) | { health: { ok: boolean; detail: string } | null; wired: boolean } | null;
 };
-/** One level of the Logs and buses tab: what it sets, and what applies there (with where each value comes from). */
+/** One level of Hardware › Logs & buses: what it sets, and what applies there (with where each value comes from). */
 export type StreamLevel = {
   level: Level; id: number; name: string; on_bench: boolean;
   set: Record<string, StreamSet>; log_baud_set: number | null;
@@ -240,12 +246,14 @@ export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'
 export type Revision = RevisionForm & {
   id: number; project_id: number; created_at: string; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
   clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
+  /** null: the project has no batteries yet. */
+  battery: BatteryUsed | null;
 };
 export type ProjectForm = { name: string; notes: string; profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
 /** A project: one sensor node across its hardware revisions (current first). scratch: the built-in Scratch project. */
-export type Project = ProjectForm & { id: number; scratch: boolean; profile_name: string | null; revisions: Revision[]; sessions: number; updated_at: string };
+export type Project = ProjectForm & { id: number; scratch: boolean; batteries: ProjectBattery[]; profile_name: string | null; revisions: Revision[]; sessions: number; updated_at: string };
 export type ProjectSummary = ProjectForm & {
-  id: number; scratch: boolean; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
+  id: number; scratch: boolean; batteries: ProjectBattery[]; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
   controllers: { id: number; revision_id: number; name: string; type_id: number | null; type_name: string }[]; all_controllers: number;
   sessions: number; last_session_at: string | null;
 };
@@ -254,7 +262,7 @@ export type Bench = {
   controller: { id: number; name: string; power_input: string; voltage_mv: number; max_mv: number | null; limit_mv: number | null; notes: string; inputs: PowerOption[]; type: CtlType };
   revision: { id: number; name: string; status: Revision['status'] };
   project: { id: number; name: string; scratch: boolean };
-  settings: Resolved; from: ResolvedFrom; label: string;
+  settings: Resolved; from: ResolvedFrom; battery: BatteryUsed | null; label: string;
 };
 /** A group of the bench menu: one project revision that isn't retired. */
 export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status']; scratch: boolean;
@@ -265,7 +273,7 @@ export type OverviewRow = { id: number; name: string; type: string; on_bench: bo
     sleep_a?: number | null; sleep_phase?: string | null; wake_c?: number | null; wakes?: number | null; battery_days?: number | null; profile?: string;
     phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null };
 export type PartSeen = { state: 'answered' | 'no_answer' | 'not_seen'; values?: Record<string, string> };
-export type Overview = { project: { id: number; name: string }; revision: { id: number; name: string }; capacity_mah: number; controllers: OverviewRow[];
+export type Overview = { project: { id: number; name: string }; revision: { id: number; name: string }; capacity_mah: number | null; controllers: OverviewRow[];
   /** The revision's bus parts as its newest recording with decoded I2C saw them (null: no bus module or no such recording). */
   sensors: { session: { id: number; name: string; controller: string | null }; parts: Record<string, PartSeen> } | null };
 
@@ -354,6 +362,8 @@ export type ResetGroup = {
   times: number[];
 };
 export type SessionDetail = SessionSummary & {
+  /** Its revision's battery now (the project's default without a revision). */
+  battery: BatteryUsed | null;
   events: Record<string, number>;
   raw: Record<string, { files: number; bytes: number; seconds: number }>;
   /** The serial logs stored with it, the main log first. */
@@ -714,8 +724,10 @@ export const api = {
   addController: (pid: number, c: ControllerForm) => req<Project>('POST', `/api/projects/${pid}/controllers`, c),
   updateProjectController: (pid: number, cid: number, c: ControllerForm) => req<Project>('PUT', `/api/projects/${pid}/controllers/${cid}`, c),
   deleteProjectController: (pid: number, cid: number) => req<Project>('DELETE', `/api/projects/${pid}/controllers/${cid}`),
-  overview: (pid: number, revisionId: number | null, capacityMah = 1000) =>
-    req<Overview>('GET', `/api/projects/${pid}/overview?capacity_mah=${capacityMah}${revisionId != null ? `&revision_id=${revisionId}` : ''}`),
+  overview: (pid: number, revisionId: number | null) =>
+    req<Overview>('GET', `/api/projects/${pid}/overview${revisionId != null ? `?revision_id=${revisionId}` : ''}`),
+  /** All of a project's batteries at once. */
+  setBatteries: (pid: number, b: ProjectBattery[]) => req<Project>('PUT', `/api/projects/${pid}/batteries`, b),
   bench: () => req<Bench | null>('GET', '/api/bench'),
   benchChoices: () => req<BenchChoice[]>('GET', '/api/bench/choices'),
   setBench: (controllerId: number | null) => req<Bench | null>('PUT', '/api/bench', { controller_id: controllerId }),

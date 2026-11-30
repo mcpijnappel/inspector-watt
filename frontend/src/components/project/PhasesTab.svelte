@@ -63,7 +63,7 @@
       </tbody>
     </table>
   </div>
-  <div class="s-foot"><span>A revision picks its own on Edit {rev.name}, a controller on its card.</span></div>
+  <div class="s-foot"><span>A revision or a controller picks its own on Hardware, with Edit.</span></div>
 </section>
 
 <style>

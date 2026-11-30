@@ -1,8 +1,8 @@
 <script lang="ts">
   // A hardware revision: name, status (current / old / retired), notes, its power input when it's built on a bare
   // chip or module, and the project settings it overrides (phase rules, wake threshold; its log speed and stream
-  // uses: the Logs and buses tab).
-  import { api, type Profile, type Project, type Revision, type RevisionForm } from '../../lib/api';
+  // uses: Logs & buses; its battery: the Hardware tab itself).
+  import { api, type Overrides, type Profile, type Project, type Revision, type RevisionForm } from '../../lib/api';
   import { parseMv, parseNum } from '../../lib/projects';
 
   let { project, rev, onsaved, oncancel }: { project: Project; rev: Revision; onsaved: (p: Project) => void; oncancel: () => void } = $props();
@@ -21,7 +21,8 @@
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
-    const o = { ...form.overrides };
+    // the others (logs, battery) as they are now: the page around this form sets them
+    const o: Overrides = { ...rev.overrides, profile_id: form.overrides.profile_id };
     if (wakeMa.trim()) o.wake_threshold_ua = parseNum(wakeMa) * 1000; else delete o.wake_threshold_ua;
     if (o.profile_id == null) delete o.profile_id;
     if (o.log_baud == null) delete o.log_baud;

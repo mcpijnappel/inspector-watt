@@ -1,4 +1,4 @@
-// Battery chemistries (from the capture service, loaded once) and helpers for their curves.
+// Battery chemistries (from the capture service, loaded once) and helpers for their curves; a project's batteries.
 import { api, type BatteryForm, type Chemistry } from './api';
 
 let cache: Promise<Chemistry[]> | null = null;
@@ -35,3 +35,12 @@ export function batteryLabel(b: BatteryForm, chems: Chemistry[]): string {
   const name = c ? c.label.replace(/ \(.*\)$/, '') : (b.chemistry ?? 'LiPo');
   return `${name}${(b.cells ?? 1) > 1 ? ` ×${b.cells}` : ''}`;
 }
+
+/** A project's battery for people: "1000 mAh LiPo", "2× AA · 2500 mAh" (the size unless its name says it). */
+export function batteryText(b: { name: string; capacity_mah: number }): string {
+  const size = `${+b.capacity_mah} mAh`;
+  return b.name.includes(String(+b.capacity_mah)) ? b.name : `${b.name} · ${size}`;
+}
+
+/** Hours on a battery at an average current (NaN: no battery or no average). */
+export const batteryHours = (b: { capacity_mah: number } | null | undefined, a: number | null | undefined) => (b && a ? b.capacity_mah / (a * 1000) : NaN);

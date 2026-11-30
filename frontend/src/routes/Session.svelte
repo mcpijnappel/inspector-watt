@@ -2,10 +2,10 @@
   import { compareHref as compareLink, router, tabHref } from '../lib/router.svelte';
   import { untrack } from 'svelte';
   import BatteryPanel from '../components/BatteryPanel.svelte';
-  import BatteryPicker from '../components/BatteryPicker.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
   import BusPanel from '../components/BusPanel.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import { batteryHours, batteryText } from '../lib/battery';
   import type { BusEvent, BusSource } from '../lib/bus.svelte';
   import type { Chip as BoardChip, Chips } from '../lib/busfold';
   import { library } from '../lib/chips.svelte';
@@ -18,7 +18,6 @@
   import { api, moduleBadges, type BatteryForm, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime, fmtSpan, fmtStarted, splitLevel } from '../lib/format';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
-  import { settings } from '../lib/settings.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import type { ChartBand, ChartCursor, DraftRule } from '../lib/types';
   import { outside as outsideClose } from '../lib/outside';
@@ -560,9 +559,9 @@
       </div>
       {/if}
       <div class="kpi">
-        <div class="label">Battery</div>
-        <div class="value">{avg ? fmtLife(settings.batteries.selected_mah / (avg * 1000)) : '–'}</div>
-        <div class="sub"><BatteryPicker /> at the session average</div>
+        <div class="label">Battery{s.battery ? ` (${s.battery.capacity_mah} mAh)` : ''}</div>
+        <div class="value">{fmtLife(batteryHours(s.battery, avg))}</div>
+        <div class="sub">{#if !s.battery && s.project_id != null}<a href={tabHref(s.project_id, 'hardware', s.revision_id)}>Set a battery</a>{:else}<span title={s.battery ? batteryText(s.battery) : undefined}>at the session average</span>{/if}</div>
       </div>
       {#if flashes.length}
         {@const lastFlash = flashes[flashes.length - 1]}
@@ -770,7 +769,7 @@
         {#if s.config.battery}
           <BatteryPanel {id} duration={s.duration_s} battery={s.config.battery as BatteryForm} startMv={(s.config.voltage_mv as number | null) ?? null} {wakes} />
         {/if}
-        {#if allStats && views.length}<WhatIf result={phasesRes!} sid={id} />{/if}
+        {#if allStats && views.length}<WhatIf result={phasesRes!} sid={id} battery={s.battery} project={s.project_id ?? null} />{/if}
       </aside>
     </div>
 

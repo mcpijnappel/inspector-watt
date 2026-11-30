@@ -1,7 +1,7 @@
 <script lang="ts">
   // Add or edit a project's controller: one real board. What it is comes from the controller library (a dev board,
   // a module or a bare chip), then how it's fed (its power input, default voltage and a lower limit if wanted), its
-  // notes, and the project settings it overrides (its log speed and stream uses: the Logs and buses tab).
+  // notes, and the project settings it overrides (its log speed and stream uses: Hardware › Logs & buses).
   // In Scratch it may also be a Generic board: no library entry, only its voltage and a max (which it then needs).
   import { api, type Ctl, type CtlSummary, type Profile, type Project, type ProjectController, type Revision } from '../../lib/api';
   import { range, volts } from '../../lib/controllers';
@@ -67,7 +67,7 @@
     if (profileId !== '') overrides.profile_id = profileId;
     const body = {
       revision_id: rev.id, name: name.trim(), type_id: typeId === 'generic' ? null : typeId, power_input: inputs.length ? powerInput : '',
-      voltage_mv: parseMv(voltsText), max_mv: maxText.trim() ? parseMv(maxText) : null, notes, overrides: { ...(c0?.overrides.streams ? { streams: c0.overrides.streams } : {}), ...(c0?.overrides.log_baud != null ? { log_baud: c0.overrides.log_baud } : {}), ...overrides },
+      voltage_mv: parseMv(voltsText), max_mv: maxText.trim() ? parseMv(maxText) : null, notes, overrides: { ...(ctl?.overrides.streams ? { streams: ctl.overrides.streams } : {}), ...(ctl?.overrides.log_baud != null ? { log_baud: ctl.overrides.log_baud } : {}), ...overrides },
     };
     if (!body.name) return void (error = 'Give it a name, e.g. C6 #1.');
     if (!Number.isFinite(body.voltage_mv)) return void (error = 'Check the voltage.');
