@@ -55,6 +55,13 @@
   const totalRaw = $derived(mine.reduce((a, s) => a + (s.raw_bytes ?? 0), 0));
   const recordingId = $derived(live.status?.session?.active ? live.status.session.session?.id : undefined);
 
+  /** Ticked sessions, oldest first: with two, the older is A and the newer B (before / after). */
+  const ticked = $derived(picked.map((id) => sessions.find((s) => s.id === id)).filter((s): s is SessionSummary => !!s)
+    .sort((a, b) => a.started_at.localeCompare(b.started_at)));
+  /** One session: A = a typical wake of it, B = the next one (Compare picks them). Two: a typical wake of each. */
+  const compareLink = $derived(ticked.length === 1 ? compareHref(`a=${ticked[0].id}`, projectId)
+    : ticked.length === 2 ? compareHref(`a=${ticked[0].id}&b=${ticked[1].id}`, projectId) : undefined);
+
   function toggle(id: number) {
     picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id].slice(-2);
   }
@@ -96,9 +103,6 @@
         {#each controllers as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
       </select>
     {/if}
-    <span class="spacer"></span>
-    <a class="btn" class:primary={picked.length === 2} href={picked.length === 2 ? compareHref(`a=${picked[0]}&b=${picked[1]}`) : undefined}
-      aria-disabled={picked.length !== 2}>Compare selected ({picked.length}/2)</a>
   </div>
 
   {#if error}<div class="banner bad">{error}</div>{/if}
@@ -168,6 +172,15 @@
       </tbody>
     </table>
   </div>
+  {#if ticked.length}
+    <section class="panel bar" aria-label="Compare">
+      <strong>{ticked.length} picked</strong>
+      <span class="muted">{ticked.length === 1 ? `#${ticked[0].id} ${ticked[0].name}: compare two of its wakes with each other.` : `A = #${ticked[0].id} ${ticked[0].name}, B = #${ticked[1].id} ${ticked[1].name}: a typical wake of each.`}</span>
+      <span class="spacer"></span>
+      <button class="btn" type="button" onclick={() => (picked = [])}>Clear</button>
+      <a class="btn primary" href={compareLink}>Compare selected</a>
+    </section>
+  {/if}
   <div class="foot muted">{mine.length} session{mine.length === 1 ? '' : 's'} · {fmtBytes(totalRaw)} raw data · gaps (restarts, replugs) show as breaks in the charts</div>
 </div>
 
@@ -177,7 +190,6 @@
   h1 { margin: 0 8px 0 0; font-size: var(--fs-title); }
   .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 38px; border: 1px solid var(--line); border-radius: var(--r-control); color: var(--muted); background: var(--panel); }
   .search input { width: 220px; border: 0; background: transparent; outline: none; }
-  a[aria-disabled='true'] { opacity: 0.55; pointer-events: none; }
   .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .tablewrap { overflow-x: auto; }
   table { width: 100%; min-width: 1200px; border-collapse: collapse; }
@@ -208,4 +220,8 @@
   :global(.btn.danger) { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
   .empty { text-align: center; color: var(--faint); padding: 28px; }
   .foot { font-size: var(--fs-small); }
+  .bar { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 16px; box-shadow: var(--shadow); }
+  .bar .muted { font-size: var(--fs-body); }
+  /* phone: above the bottom tab bar */
+  @media (max-width: 720px) { .bar { bottom: 72px; } }
 </style>
