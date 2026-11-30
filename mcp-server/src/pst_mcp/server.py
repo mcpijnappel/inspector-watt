@@ -60,8 +60,8 @@ Concepts:
 - cycle types (with the phase rules): kinds of cycles. A type begins at a phase and runs until the next begin, or until
   its end phase ("stretch", e.g. Connect + upload). "must" / "exclude" keep only cycles with / without some phases;
   "woken_by" keeps only cycles with a wake reason (Timer, an interrupt, ...).
-  "All wakes" is every cycle. A cycle is "complete" (used in averages) when it ended and has no data gaps (in a
-  session without current: gaps in its log).
+  "All wakes" is every cycle. A cycle is "complete" (used in averages) when it ended, has no data gaps (in a
+  session without current: gaps in its log), and the board's power wasn't switched in it.
 - wake reason: what woke the board, from the firmware's log line (the rules' wake_pattern).
 - unexpected resets: every reset in the serial log except deep-sleep wakes and power-ons the tracker caused
   (brownout, watchdog, crash, software reset e.g. after an update, power lost); get_session groups them.
@@ -247,7 +247,7 @@ async def search_log(
 @mcp.tool()
 async def list_events(
     session_id: SessionId,
-    kind: Annotated[str | None, Field(description="e.g. wake, gap, reset, flash, power_on, power_off, dut_restore, battery, battery_end")] = None,
+    kind: Annotated[str | None, Field(description="e.g. wake, gap, reset, flash, power_on, power_off, dut_restore, dut_not_restored, battery, battery_end")] = None,
     start_s: StartS = None, end_s: EndS = None,
     limit: Annotated[int, Field(ge=1, le=2000)] = 100,
 ) -> dict:
@@ -317,7 +317,9 @@ async def live_status() -> dict:
         "meter": {"instrument": m.get("label"), "connected": m.get("connected"), "measuring": m.get("streaming"),
                   "error": m.get("error"), "lost_samples": (m.get("stream") or {}).get("lost")} if m else None,
         "power": {"by": p.get("by"), "can_switch": p.get("can_switch"), "on": p.get("on"), "voltage_mv": p.get("voltage_mv"),
-                  "limit_mv": p.get("max_mv"), "mode": p.get("mode")} if p.get("can_switch") else
+                  "limit_mv": p.get("max_mv"), "mode": p.get("mode"),
+                  # after a dropout during a recording: why the board didn't get its power back, or what it will get
+                  **{k: p[k] for k in ("not_restored", "after_dropout") if p.get(k)}} if p.get("can_switch") else
                  {"by": p.get("by"), "can_switch": False, "note": NO_POWER},
         "timeline_clock": (st.get("timeline") or {}).get("clock"),
         "bench": _bench_brief(await api.get("/api/bench")),

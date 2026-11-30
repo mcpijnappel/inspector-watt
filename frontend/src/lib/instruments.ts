@@ -85,3 +85,19 @@ export function powerWords(p: PowerStatus | undefined, short = false): string {
   const v = `${((p.voltage_mv ?? 0) / 1000).toFixed(2)} V`;
   return short ? v : `on ${v}`;
 }
+
+/** What's to say about the board's power while the PPK2 is away during a recording, and after it when the board didn't
+ *  get its power back (warn). */
+export function powerNote(p: PowerStatus | undefined): { text: string; warn: boolean } | null {
+  const a = p?.after_dropout;
+  if (a) {
+    const then = a.on == null ? `its power won't be set again: ${a.reason}` : a.on ? `the board gets ${((a.voltage_mv ?? 0) / 1000).toFixed(2)} V again` : 'the board stays off';
+    return { text: `The PPK2 is away. When it's back, ${then}.`, warn: a.on == null };
+  }
+  const n = p?.not_restored;
+  if (!n) return null;
+  return { text: `${n.after === 'restart' ? 'The capture service restarted' : 'The PPK2 was away'} and the board's power wasn't restored: ${n.reason}.`, warn: true };
+}
+
+/** Switching off is possible: what powers it answers, or it's away and the board would get its power back. */
+export const canSwitchOff = (p: PowerStatus | undefined) => !!p && (p.connected || p.after_dropout?.on === true);

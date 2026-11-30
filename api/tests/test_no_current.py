@@ -302,6 +302,26 @@ def test_the_cycle_count_follows_the_rules(node):
 
 
 @needs_db
+def test_a_cycle_with_the_power_switched_in_it_is_not_averaged(node):
+    c, _cap, url, proj = node
+    sid = add_session(url, proj, None, [UART], LOG, 330.0)  # cycles start at 0, 60, 120, 130 (a brownout), 180, ...
+    other = add_session(url, proj, None, [UART], LOG, 330.0)
+    full = add_session(url, proj, "soak", [PPK2, UART], LOG, 330.0, charge_c=0.33, measured_s=330.0)
+    for s in (sid, full):
+        for kind, t in (("power_off", 190.0), ("power_on", 239.97), ("wake", 70.0)):
+            sql(url, "INSERT INTO events (session_id, kind, start_idx, ts) VALUES (%s, %s, %s, now())", (s, kind, round(t * 1e5)))
+    look = lambda i: [(x["t"], x["complete"]) for x in c.get(f"/api/sessions/{i}/phases").json()["cycles"]]  # noqa: E731
+    assert look(sid) == [(0, True), (60, True), (120, True), (130, True), (180, False), (240, True), (300, False)]
+    assert look(other)[4] == (180, True)
+    s = c.get(f"/api/sessions/{sid}/cycles").json()["types"]
+    assert (s[0]["cycles"], s[0]["usable"]) == (7, 5) and s[1]["skipped"]["gaps"] == 1
+    sql(url, "INSERT INTO rollup_10ms (session_id, ts, i_min, i_max, i_sum, n, logic) SELECT %s, '2026-11-30T10:00:00Z'::timestamptz "
+             "+ make_interval(secs => k * 0.01), 0.001, 0.001, 1.0, 1000, 0 FROM generate_series(0, 32999) k", (full,))
+    sql(url, "CALL refresh_continuous_aggregate('rollup_1s', NULL, NULL)")
+    assert look(full) == look(sid)
+
+
+@needs_db
 def test_the_overview_takes_its_numbers_from_the_last_session_with_current(node):
     c, _cap, url, proj = node
     row = lambda: c.get(f"/api/projects/{proj[0]}/overview").json()["controllers"][0]  # noqa: E731
@@ -328,6 +348,16 @@ def test_the_last_settings_come_from_one_with_current(node):
     add_session(url, proj, None, [UART], [], 10.0, name="on USB again")
     got = c.get("/api/last-session-config").json()
     assert (got["name"], got["config"]["voltage_mv"]) == ("soak", 3000)
+    # the wake threshold and log speed are the ones that apply now, whatever that session had
+    sql(url, "UPDATE sessions SET config = %s WHERE name = 'soak'",
+        (Jsonb({"kind": "soak", "voltage_mv": 3000, "wake_threshold_a": 500e-6, "uart_baud": 9600, "auto_restore": False}),))
+    look = lambda: [c.get("/api/last-session-config").json()["config"][k]  # noqa: E731
+                    for k in ("wake_threshold_ua", "uart_baud", "voltage_mv", "auto_restore")]
+    assert look() == [5000, 115200, 3000, False]
+    sql(url, "UPDATE revisions SET overrides = %s", (Jsonb({"wake_threshold_ua": 800.0, "log_baud": 57600}),))
+    assert look() == [800, 57600, 3000, False]
+    sql(url, "UPDATE controllers SET overrides = %s", (Jsonb({"wake_threshold_ua": 70.0, "streams": {"uart": {"baud": 38400}}}),))
+    assert look() == [70, 38400, 3000, False]
     sql(url, "UPDATE settings SET value = '{}' WHERE key = 'bench'")
     assert c.get("/api/last-session-config").json()["name"] == "soak"
 

@@ -307,7 +307,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if body.voltage_mv is not None:
             device_call(svc.power.set_voltage, body.voltage_mv)
         if body.on is not None:
-            device_call(svc.power.switch, body.on, body.by)
+            try:
+                svc.power.switch(body.on, body.by)
+            except DeviceError as e:
+                # The PPK2 is away during a recording: the board stays off when it's back.
+                if body.on or not sessions or not sessions.keeps_off():
+                    raise refuse(e) from e
             if sessions:
                 # Mark it in a running recording: the boot after a power-on is then the tracker's own, not "power lost".
                 sessions.note_event("power_on" if body.on else "power_off", svc.ring.end, by=body.by)

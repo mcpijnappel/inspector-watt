@@ -8,7 +8,7 @@
   import { bench } from '../lib/bench.svelte';
   import { volts } from '../lib/controllers';
   import { fmtClock } from '../lib/format';
-  import type { Instrument } from '../lib/instruments';
+  import { canSwitchOff, powerNote, type Instrument } from '../lib/instruments';
   import { live } from '../lib/live.svelte';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
@@ -31,6 +31,7 @@
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const recording = $derived(!!session);
   const powered = $derived(!!p?.on);
+  const note = $derived(powerNote(p));
   const onMv = $derived(bench.onMv());
   const u = $derived(st?.sources.usb);
   const f = $derived(st?.flash);
@@ -145,14 +146,15 @@
           {#if powered}
             <button class="btn small" type="button" disabled={busy || !p.connected} onclick={askOff}>Turn off</button>
           {:else}
-            {#if p.on == null}
-              <button class="btn small ghost" type="button" disabled={busy || !p.connected} onclick={askOff} title="State unknown after a restart: make sure the board is off">Off</button>
+            {#if p.on == null && p.after_dropout?.on !== false}
+              <button class="btn small ghost" type="button" disabled={busy || !canSwitchOff(p)} onclick={askOff} title={p.after_dropout ? "Leave the board off when the PPK2 is back" : 'State unknown after a restart: make sure the board is off'}>Off</button>
             {/if}
             <button class="btn small" type="button" disabled={busy || !p.connected} onclick={() => run(() => bench.powerOn(onMv))}
               title="Set the voltage and power the board">Turn on at {volts(onMv)}</button>
           {/if}
         </div>
       {/if}
+      {#if note}<p class="pad powernote" class:alert={note.warn}>{note.text}</p>{/if}
     {/if}
 
     <div class="hr"></div>
@@ -218,6 +220,8 @@
   .pad { padding: 2px 16px; margin: 0; }
   .nometer { margin-top: -6px; padding-bottom: 6px; }
   .sub .hint, p.hint { font-size: var(--fs-small); }
+  .powernote { margin: 2px 16px 4px; padding: 6px 10px; border-radius: var(--r-control); background: var(--raised); font-size: var(--fs-small); }
+  .powernote.alert { background: var(--warn-bg); color: var(--warn); }
   .confirm { padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 8px; }
   .confirm p { margin: 0; }
   .acts { display: flex; gap: 6px; flex-wrap: wrap; }

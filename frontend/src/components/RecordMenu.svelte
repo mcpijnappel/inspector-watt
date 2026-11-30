@@ -23,8 +23,9 @@
   let last = $state<Partial<SessionForm> | null>(null);
   /** Name of the session the last settings come from (null: the device's defaults, it has no sessions yet). */
   let lastName = $state<string | null>(null);
-  let form = $state<SessionForm>({ ...DEFAULTS, name: autoName('detail') });
-  let nameTouched = $state(false);
+  /** For Record, a preset and the form; empty: an automatic one. */
+  let name = $state('');
+  let form = $state<SessionForm>({ ...DEFAULTS });
   let showForm = $state(false);
   let presetName = $state('');
   let busy = $state(false);
@@ -75,7 +76,7 @@
   });
 
   function load(cfg: Partial<SessionForm>) {
-    form = { ...DEFAULTS, ...cfg, name: form.name, notes: '' };
+    form = { ...DEFAULTS, ...cfg, notes: '' };
     volts = form.voltage_mv == null ? '' : (form.voltage_mv / 1000).toFixed(2);
     thresholdMa = String(form.wake_threshold_ua / 1000);
     stopMin = form.max_duration_s ? String(form.max_duration_s / 60) : '';
@@ -84,7 +85,6 @@
     batStartV = (bat.start_mv / 1000).toFixed(2);
     batCutoffV = (bat.cutoff_mv / 1000).toFixed(2);
     batFloorV = (bat.floor_mv / 1000).toFixed(2);
-    if (!nameTouched) form.name = autoName(form.kind);
   }
 
   $effect(() => {
@@ -118,7 +118,7 @@
     const m = parseFloat(stopMin.replace(',', '.'));
     return {
       ...form,
-      name: form.name.trim() || autoName(form.kind),
+      name: nameFor(form.kind),
       voltage_mv: Number.isFinite(v) ? Math.round(v * 1000) : null,
       wake_threshold_ua: Number.isFinite(t) ? t * 1000 : 5000,
       max_duration_s: Number.isFinite(m) && m > 0 ? m * 60 : null,
@@ -160,14 +160,15 @@
     }
   }
 
-  const startWith = (c: Partial<SessionForm>) => start({ ...DEFAULTS, ...c, name: autoName(c.kind ?? 'detail'), notes: '' });
+  const nameFor = (kind: SessionForm['kind']) => name.trim() || autoName(kind);
+  const startWith = (c: Partial<SessionForm>) => start({ ...DEFAULTS, ...c, name: nameFor(c.kind ?? 'detail'), notes: '' });
 
   async function savePreset() {
-    const name = presetName.trim();
-    if (!name) return;
+    const as = presetName.trim();
+    if (!as) return;
     const { name: _n, notes: _x, ...config } = formToRequest();
     try {
-      await api.savePreset(name, config);
+      await api.savePreset(as, config);
       presets = await api.presets();
       presetName = '';
     } catch (e) {
@@ -217,6 +218,7 @@
   </div>
   {:else}
   <div class="top">
+    <label class="field">Name<input class="input" type="text" maxlength="200" bind:value={name} placeholder={autoName(showForm ? form.kind : (last?.kind ?? 'detail'))} /></label>
     <button class="btn record big" type="button" disabled={busy} onclick={() => startWith(last ?? DEFAULTS)}>
       <span class="dot" style="background:#fff"></span>Record
     </button>
@@ -244,16 +246,13 @@
     <button class="link" type="button" aria-expanded={showForm} onclick={() => (showForm = !showForm)}>{showForm ? '▾' : '▸'} New session with other settings</button>
     {#if showForm}
       <form class="form" onsubmit={(e) => { e.preventDefault(); start(formToRequest()); }}>
-        <label class="field">Name
-          <input class="input" type="text" bind:value={form.name} oninput={() => (nameTouched = true)} />
-        </label>
         <div class="field">
           <span>Kind</span>
           <div class="kinds">
-            <button type="button" class="kind" aria-pressed={form.kind === 'detail'} onclick={() => { form.kind = 'detail'; if (!nameTouched) form.name = autoName('detail'); }}>
+            <button type="button" class="kind" aria-pressed={form.kind === 'detail'} onclick={() => (form.kind = 'detail')}>
               <strong>Detail</strong><span class="hint">Every sample kept. For a cycle or a short test.</span>
             </button>
-            <button type="button" class="kind" aria-pressed={form.kind === 'soak'} onclick={() => { form.kind = 'soak'; if (!nameTouched) form.name = autoName('soak'); }}>
+            <button type="button" class="kind" aria-pressed={form.kind === 'soak'} onclick={() => (form.kind = 'soak')}>
               <strong>Soak</strong><span class="hint">Summaries + raw around each wake. For days or weeks.</span>
             </button>
           </div>

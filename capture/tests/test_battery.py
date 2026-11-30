@@ -117,7 +117,8 @@ def test_restart_keeps_battery_voltage_within_tolerance(tmp_path):
         time.sleep(0.1)
         svc.ring.append(np.full(60_000, 2e-3, np.float32), np.zeros(60_000, np.uint8))
     threading.Thread(target=feed, daemon=True).start()
-    assert mgr._dut_still_powered(rec) == pytest.approx(2e-3, rel=1e-6)  # 20 mV off: no reboot needed
+    svc.meter.streaming = True
+    assert mgr._dut_still_powered(rec, 3840) == pytest.approx(2e-3, rel=1e-6)  # 20 mV off: no reboot needed
     assert battery.BatteryConfig.from_dict(None) is None
 
 
