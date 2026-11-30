@@ -13,6 +13,8 @@
   moved or removed. Two chips at one I2C address on the same bus are a clash.
 - Settings resolve project → revision → controller: the project sets the phase profile, wake threshold, log speed
   and stream uses; a revision's and then a controller's `overrides` change what differs (resolve()).
+- A project lists its batteries (migration 018), one of them the default; a revision uses that one unless its
+  `overrides.battery` picks another of them (battery_of()). Battery-life estimates use the revision's battery.
 
 The board on the bench is a controller (settings.bench); the api turns it into capture's voltage limit and stream
 uses (main.py: active_bench / push_bench). Agents read projects; they write only sensors, and only when Settings →
@@ -40,6 +42,7 @@ STATUSES = ("current", "old", "retired")
 SENSOR_BUSES = ("i2c", "spi", "none")
 SINGLE = ("mcu", "module")  # a revision on one of these has exactly one controller
 NAME = r"^\S(.*\S)?$"
+BATTERY_ID = r"^b[0-9]{1,4}$"
 SPI_KEY = "spi"
 GENERIC = {"id": None, "kind": "generic", "name": "Generic board", "body": {}}  # a Scratch board without a library entry
 
@@ -55,6 +58,14 @@ class Overrides(BaseModel):
     wake_threshold_ua: float | None = Field(None, gt=0, le=1e7)
     log_baud: int | None = Field(None, ge=300, le=12_000_000)
     streams: dict[str, dict] | None = Field(None, max_length=20)
+    battery: str | None = Field(None, pattern=BATTERY_ID)  # a revision only: one of the project's batteries
+
+
+class Battery(BaseModel):
+    id: str | None = Field(None, pattern=BATTERY_ID)  # None: a new one
+    name: str = Field(min_length=1, max_length=40, pattern=NAME)  # "1000 mAh LiPo", "2× AA"
+    capacity_mah: float = Field(gt=0, le=1_000_000)
+    default: bool = False
 
 
 class ProjectIn(BaseModel):
@@ -223,6 +234,42 @@ def streams_view(project: dict, revision: dict, controllers: list[dict]) -> list
                           for sid, v in applied.items()},
         })
     return out
+
+
+# batteries: the project's list, and the one a revision uses -------------------------------------------------------------
+def check_batteries(items: list[Battery | dict]) -> list[dict]:
+    """The stored list: ids given to new ones, names unique, exactly one default (the first when none is marked)."""
+    if len(items) > 20:
+        raise ProjectError("at most 20 batteries")
+    bs = [x if isinstance(x, Battery) else Battery(**x) for x in items]
+    used = [int(b.id[1:]) for b in bs if b.id]
+    if len(used) != len(set(used)):
+        raise ProjectError("two batteries have the same id")
+    if len({b.name.lower() for b in bs}) != len(bs):
+        raise ProjectError("two batteries have the same name")
+    if sum(b.default for b in bs) > 1:
+        raise ProjectError("one battery is the default")
+    nxt = max(used, default=0) + 1
+    out = []
+    for b in bs:
+        bid = b.id
+        if bid is None:
+            bid, nxt = f"b{nxt}", nxt + 1
+        out.append({"id": bid, "name": b.name, "capacity_mah": b.capacity_mah, "default": b.default})
+    if out and not any(b["default"] for b in out):
+        out[0]["default"] = True
+    return out
+
+
+def battery_of(project: dict, revision: dict | None = None) -> dict | None:
+    """The battery a revision's estimates use: the one its overrides pick, else the project's default. {id, name,
+    capacity_mah, from: "revision" | "project"}; None: the project has no batteries."""
+    bs = project.get("batteries") or []
+    own = ((revision or {}).get("overrides") or {}).get("battery")
+    b, src = next((b for b in bs if b["id"] == own), None), "revision"
+    if b is None:
+        b, src = next((b for b in bs if b.get("default")), None), "project"
+    return {**{k: b[k] for k in ("id", "name", "capacity_mah")}, "from": src} if b else None
 
 
 # power ----------------------------------------------------------------------------------------------------------------
@@ -457,7 +504,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 
 
 # the api ------------------------------------------------------------------------------------------------------------
-P_COLS = "id, name, notes, profile_id, wake_threshold_ua, log_baud, streams, scratch, created_at, updated_at"
+P_COLS = "id, name, notes, profile_id, wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at"
 R_COLS = "id, project_id, name, status, notes, overrides, sensors, power, created_at, updated_at"
 C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
@@ -473,7 +520,7 @@ class Deps:
         self.bench_id = bench_id  # async () -> controller id on the bench, or None
         self.bench_changed = bench_changed  # async (controller id | None) -> None: push the bench again
         self.recording = recording  # async () -> bool
-        self.overview = overview  # async (revision view, capacity_mah) -> {controllers: [...], sensors: {...} | None}
+        self.overview = overview  # async (revision view, capacity_mah | None) -> {controllers: [...], sensors: {...} | None}
         self.sources = sources  # async () -> the serial sources and buses this bench has (main.py: stream_sources)
         self.delete_session = delete_session  # async (session id) -> None: a session for good (main.py: remove_session)
 
@@ -575,6 +622,7 @@ def setup(app, d: Deps) -> None:
             onboard = [o for c in mine for o in type_of(types, c["type_id"])["body"].get("onboard", [])] if len(mine) == 1 else []
             out_revs.append({**r, "sensors": [{**s, **status.get(s["id"], {}), "place": place(s)} for s in r["sensors"]],
                              "removed": removed, "clashes": clashes(r["sensors"], onboard),
+                             "battery": battery_of(p, r),
                              "before": revs[i - 1]["name"] if i > 0 else None,
                              "single": any(v["type"]["kind"] in SINGLE for v in views),
                              "controllers": views, "sessions": (per_rev.get(r["id"]) or {}).get("n", 0)})
@@ -710,6 +758,24 @@ def setup(app, d: Deps) -> None:
         await q_one("DELETE FROM projects WHERE id = %s RETURNING id", (pid,))
         return {"deleted": pid, "sessions_deleted": 0, "sessions_moved": len(moved), "to": sp}
 
+    @app.put("/api/projects/{pid:int}/batteries")
+    async def put_batteries(pid: int, body: list[Battery], request: Request):
+        """All of the project's batteries at once (one the default). Not without one a revision picked."""
+        people_only(request)
+        await get_project(pid)
+        try:
+            batteries = check_batteries(body)
+        except ProjectError as e:
+            raise bad(e) from e
+        ids = {b["id"] for b in batteries}
+        picked = [r["name"] for r in await q_all(f"SELECT {R_COLS} FROM revisions WHERE project_id = %s ORDER BY id", (pid,))
+                  if (r["overrides"] or {}).get("battery") not in (None, *ids)]
+        if picked:
+            raise HTTPException(409, f"{', '.join(picked)} use{'s' if len(picked) == 1 else ''} that battery: pick another "
+                                     "one there first")
+        await q_one("UPDATE projects SET batteries = %s, updated_at = now() WHERE id = %s RETURNING id", (Jsonb(batteries), pid))
+        return await full(pid)
+
     # revisions
     @app.post("/api/projects/{pid:int}/revisions")
     async def new_revision(pid: int, body: NewRevisionIn, request: Request):
@@ -745,13 +811,16 @@ def setup(app, d: Deps) -> None:
         notes, overrides of the project's settings, and the power input of a bare chip or module."""
         people_only(request)
         r = await get_revision(rid)
-        if (body.name != r["name"] or body.status != r["status"]) and (await get_project(r["project_id"])).get("scratch"):
+        p = await get_project(r["project_id"])
+        if (body.name != r["name"] or body.status != r["status"]) and p.get("scratch"):
             raise HTTPException(409, "Scratch's revision keeps its name and stays current")
         try:
             overrides = check_overrides(body.overrides)
         except (ProjectError, ValueError) as e:
             raise bad(e) from e
         await check_profile(overrides.get("profile_id"))
+        if overrides.get("battery") and overrides["battery"] not in {b["id"] for b in p["batteries"]}:
+            raise HTTPException(422, "not one of the project's batteries")
         if await q_one("SELECT id FROM revisions WHERE project_id = %s AND lower(name) = lower(%s) AND id <> %s",
                        (r["project_id"], body.name, rid)):
             raise HTTPException(409, f"{body.name} exists already")
@@ -851,6 +920,8 @@ def setup(app, d: Deps) -> None:
                                        (r["id"], cid or 0))]
         if any(o["name"].lower() == body.name.lower() for o in others):
             raise HTTPException(409, f"{body.name} is in this revision already")
+        if body.overrides.battery is not None:
+            raise HTTPException(422, "a controller has no battery of its own: pick it for the revision")
         try:
             overrides = check_overrides(body.overrides)
             chip = library.mcu_of(t["body"], by_name) if t is not GENERIC else None
@@ -1056,13 +1127,16 @@ def setup(app, d: Deps) -> None:
         return await streams_of(pid, revision_id if revision_id is not None else (r["id"] if r else None))
 
     @app.get("/api/projects/{pid:int}/overview")
-    async def overview(pid: int, revision_id: int | None = None, capacity_mah: float = 1000):
+    async def overview(pid: int, revision_id: int | None = None, capacity_mah: float | None = None):
         """The project's home: per controller of a revision (default: the current one) what its last session
-        measured (sleep, average, charge per wake, battery life), and that revision's parts."""
+        measured (sleep, average, charge per wake, battery life with the revision's battery, or with capacity_mah),
+        and that revision's parts. capacity_mah None in the answer: no battery set, so no battery life."""
         p = await full(pid)
         rev = (next((r for r in p["revisions"] if r["id"] == revision_id), None) if revision_id is not None
                else (p["revisions"][0] if p["revisions"] else None))
         if rev is None:
             raise HTTPException(404, "no such revision in this project")
+        if capacity_mah is None and rev["battery"]:
+            capacity_mah = rev["battery"]["capacity_mah"]
         return {"project": {"id": p["id"], "name": p["name"]}, "revision": {"id": rev["id"], "name": rev["name"]},
                 "capacity_mah": capacity_mah, **await d.overview(rev, capacity_mah)}

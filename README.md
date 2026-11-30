@@ -193,8 +193,8 @@ name kinds of cycles.
 - The cycle menu steps through one type and the phase table averages it. A cycle counts when it ended and
   its data is complete; it doesn't need every phase.
 
-**Battery life** uses the real mix of wake-ups, with what-ifs: another sleep time, a phase left out, or a
-type every N wakes.
+**Battery life** uses the real mix of wake-ups, with what-ifs: another sleep time, a phase left out, a
+type every N wakes, or another battery.
 
 ### Compare
 
@@ -239,12 +239,17 @@ instead of a fixed voltage.
   (or a plain part such as a soil probe) and where it sits (I2C main bus or switch port and address, SPI, no bus).
   Against the revision before, a part shows as replaced, moved or removed; two chips at one I2C address are flagged.
 - **Settings** (phase rules, wake threshold, log speed, stream uses) are the project's; a revision and then a
-  controller can override them. Each controller card says where a value comes from.
+  controller can override them. A controller's details say where a value comes from.
+- A project lists its **batteries**, one of them the default; a revision can pick another. Live, the Overview and the
+  session pages estimate battery life with the revision's battery.
+- The **Hardware** tab: the revisions (current on top) and the batteries; per revision its battery, controllers, logs
+  and buses, and sensors (with the analyzer: whether each answered, and its last readings).
 - The **bench menu** in the top bar ("Garden node · C6 #1") picks the controller being measured: a powered board is
   switched off first, it's refused while recording, and the new limit applies at once. Sessions remember project,
   revision and controller, and keep the settings used in `config.bench`.
-- The **Overview** tab: per controller its last session's sleep and average current, charge per wake and battery
-  life, the parts (with the analyzer: whether each answered, and its last readings) and the phases.
+- The **Overview** tab: the board on the bench with its current now, Record and Open Live; per controller the firmware
+  on it and its last session's sleep and average current, charge per wake and battery life; the latest sessions and
+  the notes.
 
 ### Settings
 
@@ -253,8 +258,8 @@ The gear icon in the top bar:
 - **Library:** the controller library (MCUs, modules, dev boards with their pinouts) and, with the logic analyzer,
   the sensor library.
 - **Phase profiles:** rename, edit rules and cycle types, duplicate, delete; record presets.
-- **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes), battery
-  sizes; the `.env`-only limits are shown read-only.
+- **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes); the
+  `.env`-only limits are shown read-only.
 - **Storage:** disk space and data per session.
 - **Agents (MCP):** see below.
 - **System health:** services, PPK2 stream counters (lost samples, gaps, clock drift), UART, live buffer.
@@ -605,8 +610,8 @@ each project's log speed in Projects.
 | `GET /api/sessions/{id}/battery?capacity_mah=&sleep_s=&without=&type=&every=` | battery life with what-ifs |
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
 | `/api/profiles`, `/api/presets` | phase profiles, record presets |
-| `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors` | projects, their hardware revisions, controllers (real boards) and parts |
-| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller its last session's numbers, and which parts answered |
+| `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
+| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller its last session's numbers (battery life: the revision's battery unless given), and which parts answered |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
 | `GET /api/streams` | what each serial source is for with the bench board (set on its project: `streams`, a UART's `baud`) |
 | `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |

@@ -1,14 +1,16 @@
 <script lang="ts">
-  // The revision's parts list (always shown, with or without the analyzer): each part's role, what fills it (a chip
+  // The revision's parts list, its editor (SensorsPanel's Edit and Add sensor open it): each part's role, what fills it (a chip
   // from the sensor library, or a plain part such as a soil probe), its name on the board and where it sits. Against
   // the revision before: replaced, moved, added, and what's gone. Two chips at one I2C address are a clash. The Bus
   // panel names what it decodes from this list.
-  import { api, type Project, type Revision, type Sensor } from '../../lib/api';
+  import { api, type Revision, type Sensor } from '../../lib/api';
   import { bus } from '../../lib/bus.svelte';
   import { library, onBus } from '../../lib/chips.svelte';
   import { hex } from '../../lib/projects';
 
-  let { project, rev, onchange }: { project: Project; rev: Revision; onchange: () => void } = $props();
+  type Props = { rev: Revision; add: boolean; dirty: boolean; onsaved: () => void };
+  /** add: opened with Add sensor, so with a new empty row. */
+  let { rev, add, dirty = $bindable(), onsaved }: Props = $props();
 
   // the library's "measures" tags, plus what non-sensors are for
   const ROLES = ['temperature', 'humidity', 'pressure', 'gas', 'co2', 'light', 'spectral', 'uv', 'infrared', 'acceleration', 'rotation',
@@ -21,13 +23,15 @@
   ];
 
   // svelte-ignore state_referenced_locally
-  let rows = $state<Row[]>(toRows(rev.sensors));
-  let dirty = $state(false);
+  let rows = $state<Row[]>(add ? [...toRows(rev.sensors), empty()] : toRows(rev.sensors));
   let busy = $state(false);
   let error = $state('');
   $effect(() => library.ensure());
   $effect(() => bus.watch());
 
+  function empty(): Row {
+    return { role: '', name: '', chip: '', where: 'm', addr: '', notes: '' };
+  }
   function toRows(list: Sensor[]): Row[] {
     return list.map((s) => ({
       id: s.id, role: s.role, name: s.name, chip: s.chip ?? '', notes: s.notes ?? '', switch: s.switch,
@@ -78,7 +82,7 @@
     try {
       await api.setSensors(rev.id, out);
       dirty = false;
-      onchange();
+      onsaved();
     } catch (e) {
       error = (e as Error).message;
     } finally {
@@ -87,10 +91,8 @@
   }
 </script>
 
-<p class="muted small intro">The parts on {rev.name}: pick a chip from the sensor library, or add a plain part (a soil probe, a button).{#if bus.analyzer}{' '}The Bus panel names what it decodes from this list, and the Overview shows which parts answered.{/if}{#if rev.before}{' '}Compared with {rev.before}.{/if}</p>
-{#each rev.clashes as c (c.message)}<div class="s-banner warn">⚠ {c.message}</div>{/each}
-
-<section class="panel">
+<p class="muted small intro">The parts on {rev.name}: pick a chip from the sensor library, or add a plain part (a soil probe, a button).{#if bus.analyzer}{' '}The Bus panel names what it decodes from this list, and the table shows which parts answered.{/if}{#if rev.before}{' '}Compared with {rev.before}.{/if}</p>
+<div>
   <div class="s-tablewrap">
     <table class="s-table parts">
       <thead><tr><th>Role</th><th>Part (sensor library)</th><th>Name on the board</th><th>Where</th><th>Address</th>{#if rev.before}<th>Since {rev.before}</th>{/if}<th>Notes</th><th></th></tr></thead>
@@ -132,7 +134,7 @@
   </div>
   <datalist id="roles">{#each ROLES as r (r)}<option value={r}></option>{/each}</datalist>
   <div class="s-foot">
-    <button class="btn small" type="button" onclick={() => { rows.push({ role: '', name: '', chip: '', where: 'm', addr: '', notes: '' }); dirty = true; }}>Add part</button>
+    <button class="btn small" type="button" onclick={() => { rows.push(empty()); dirty = true; }}>Add part</button>
     <span class="spacer"></span>
     {#if error}<span class="error">{error}</span>{/if}
     {#if dirty}
@@ -140,11 +142,11 @@
       <button class="btn small primary" type="button" disabled={busy} onclick={save}>Save parts</button>
     {/if}
   </div>
-</section>
-<p class="small faint">The role is what the part is there for: a part with the same role in the next revision shows as replaced. Agents can fill this list too (MCP <span class="mono">set_project_sensors</span>, with library edits allowed in Settings → Agents).</p>
+</div>
+<p class="small faint note">The role is what the part is there for: a part with the same role in the next revision shows as replaced. Agents can fill this list too (MCP <span class="mono">set_project_sensors</span>, with library edits allowed in Settings → Agents).</p>
 
 <style>
-  .intro { margin: 0; }
+  .intro, .note { padding: 10px 16px; }
   .parts { min-width: 940px; }
   .parts td { vertical-align: middle; }
   .sm { min-height: 30px; padding: 0 8px; font-size: var(--fs-body); width: auto; max-width: 100%; }

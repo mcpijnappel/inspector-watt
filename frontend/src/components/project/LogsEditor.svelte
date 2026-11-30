@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Logs and buses (mockup screen 5): one row per serial source and bus this bench has, with its use (main log, extra
+  // Hardware › Logs & buses, its editor (LogsPanel's Edit opens it): one row per serial source and bus this bench has, with its use (main log, extra
   // log, bus, off), its speed and what it's doing now, and the log speed. "Set for" picks the level: the project (what
   // every revision and controller starts from), the revision shown, or one of its controllers; below the project a
   // value is "the project's" (or the revision's) until the level sets its own. At most one main log: picking one makes

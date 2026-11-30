@@ -256,3 +256,22 @@ def test_the_logs_tab_routes():
         assert c.put("/api/projects/1/streams", json=bad).status_code == 422, bad
     assert c.put("/api/projects/1/streams", json={"level": "controller", "id": 99, "streams": {}}).status_code == 404
     assert c.put("/api/projects/1/streams", json={"level": "revision", "id": 2}, headers={"x-pst-client": "mcp"}).status_code == 403
+
+
+def test_batteries_and_the_one_a_revision_uses():
+    got = pj.check_batteries([{"name": "1000 mAh LiPo", "capacity_mah": 1000}, {"id": "b4", "name": "2× AA", "capacity_mah": 2500}])
+    assert got == [{"id": "b5", "name": "1000 mAh LiPo", "capacity_mah": 1000, "default": True},  # none marked: the first
+                   {"id": "b4", "name": "2× AA", "capacity_mah": 2500, "default": False}]
+    assert pj.check_batteries([]) == []
+    for bad in ([{"name": "a", "capacity_mah": 1, "default": True}, {"name": "b", "capacity_mah": 1, "default": True}],
+                [{"name": "a", "capacity_mah": 1}, {"name": "A", "capacity_mah": 2}],
+                [{"id": "b1", "name": "a", "capacity_mah": 1}, {"id": "b1", "name": "b", "capacity_mah": 1}],
+                [{"name": "a", "capacity_mah": 0}], [{"name": " a", "capacity_mah": 1}], [{"id": "x", "name": "a", "capacity_mah": 1}],
+                [{"name": f"b {i}", "capacity_mah": 1} for i in range(21)]):
+        with pytest.raises((ProjectError, ValueError)):
+            pj.check_batteries(bad)
+    p = {"batteries": got}
+    assert pj.battery_of(p) == {"id": "b5", "name": "1000 mAh LiPo", "capacity_mah": 1000, "from": "project"}
+    assert pj.battery_of(p, {"overrides": {"battery": "b4"}}) == {"id": "b4", "name": "2× AA", "capacity_mah": 2500, "from": "revision"}
+    assert pj.battery_of(p, {"overrides": {"battery": "b9"}})["id"] == "b5"  # gone: the default
+    assert pj.battery_of({"batteries": []}, {"overrides": {}}) is None

@@ -1,4 +1,5 @@
-// App-wide preferences stored in the database (same on every device).
+// App-wide preferences stored in the database (same on every device). The saved battery sizes: a project's "Add a
+// battery" and a session's what-if offer them (their page is Library › Batteries, a later branch).
 import { api, type Batteries } from './api';
 
 const DEFAULT_BATTERIES: Batteries = { sizes_mah: [1000], selected_mah: 1000 };
@@ -12,28 +13,6 @@ class Settings {
     this.loaded = true;
     const b = await api.getSetting<Batteries>('batteries').catch(() => null);
     if (b?.sizes_mah?.length) this.batteries = b;
-  }
-
-  private async saveBatteries(b: Batteries) {
-    this.batteries = b;
-    await api.putSetting('batteries', b).catch(() => {});
-  }
-
-  selectBattery(mah: number) {
-    void this.saveBatteries({ ...this.batteries, selected_mah: mah });
-  }
-
-  addBattery(mah: number) {
-    if (!(mah > 0)) return;
-    const sizes = [...new Set([...this.batteries.sizes_mah, Math.round(mah)])].sort((a, b) => a - b);
-    void this.saveBatteries({ sizes_mah: sizes, selected_mah: Math.round(mah) });
-  }
-
-  removeBattery(mah: number) {
-    const sizes = this.batteries.sizes_mah.filter((s) => s !== mah);
-    if (!sizes.length) return;
-    const selected = this.batteries.selected_mah === mah ? sizes[0] : this.batteries.selected_mah;
-    void this.saveBatteries({ sizes_mah: sizes, selected_mah: selected });
   }
 }
 

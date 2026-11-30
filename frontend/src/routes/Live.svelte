@@ -1,7 +1,6 @@
 <script lang="ts">
   import { bench } from '../lib/bench.svelte';
-  import { sessionHref } from '../lib/router.svelte';
-  import BatteryPicker from '../components/BatteryPicker.svelte';
+  import { sessionHref, tabHref } from '../lib/router.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
   import LogPanel from '../components/LogPanel.svelte';
   import UsbConsole from '../components/UsbConsole.svelte';
@@ -9,12 +8,12 @@
   import ChipLanes from '../components/ChipLanes.svelte';
   import { lanesFor, lanesPref, setLanesPref, type ChartScale } from '../lib/lanes';
   import { library } from '../lib/chips.svelte';
+  import { batteryHours, batteryText } from '../lib/battery';
   import { bus } from '../lib/bus.svelte';
   import ControlStrip from '../components/ControlStrip.svelte';
   import { api, type ResetGroup } from '../lib/api';
   import { fmtAmps, fmtClock, fmtDuration, fmtLife } from '../lib/format';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
-  import { settings } from '../lib/settings.svelte';
   import { usb } from '../lib/usb.svelte';
   import type { ChartCursor } from '../lib/types';
 
@@ -133,7 +132,7 @@
   }
 
   // The log tabs: the main log (the UART adapter's by default), then every other source that's an extra log or has
-  // lines (an off one is live only), then the board's USB console. The project's Logs and buses tab sets the uses.
+  // lines (an off one is live only), then the board's USB console. The project's Hardware › Logs & buses sets the uses.
   const USE_WORDS = { main: 'main log', extra: 'extra log, stored', bus: 'bus', off: 'off, not stored' } as const;
   const mainSrc = $derived(st?.main_log ? st.sources[st.main_log] : undefined);
   const otherLogs = $derived(Object.values(st?.sources ?? {})
@@ -187,9 +186,9 @@
       </div>
     {/if}
     <div class="kpi">
-      <div class="label">Battery</div>
-      <div class="value">{lifeAvg ? fmtLife(settings.batteries.selected_mah / (lifeAvg * 1000)) : '–'}</div>
-      <div class="sub"><BatteryPicker /> at the {session ? 'session' : 'window'} average</div>
+      <div class="label">Battery{bench.now?.battery ? ` (${bench.now.battery.capacity_mah} mAh)` : ''}</div>
+      <div class="value">{fmtLife(batteryHours(bench.now?.battery, lifeAvg))}</div>
+      <div class="sub">{#if bench.now && !bench.now.battery}<a href={tabHref(bench.now.project.id, 'hardware', bench.now.revision.id)}>Set a battery</a>{:else}<span title={bench.now?.battery ? batteryText(bench.now.battery) : undefined}>at the {session ? 'session' : 'window'} average</span>{/if}</div>
     </div>
     <div class="kpi">
       <div class="label">Data</div>

@@ -21,7 +21,7 @@
   const SECTIONS = $derived([
     { id: 'devices', label: 'Library', hint: library ? 'Controllers, chips and sensors' : 'Controllers: MCUs, modules, dev boards' },
     { id: 'profiles', label: 'Phase profiles', hint: 'Phase rules, cycle types, record presets' },
-    { id: 'measurement', label: 'Measurement & safety', hint: 'Idle power-off, spike filter, batteries' },
+    { id: 'measurement', label: 'Measurement & safety', hint: 'Idle power-off, spike filter' },
     { id: 'firmware', label: 'Firmware upload', hint: 'Uploads, a token per board, build setup' },
     { id: 'storage', label: 'Storage', hint: 'Disk space and data per session' },
     { id: 'modules', label: 'Modules', hint: 'Logic analyzer and other extras' },
