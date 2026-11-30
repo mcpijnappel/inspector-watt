@@ -82,7 +82,7 @@ class Bus {
   private stopWatch: (() => void) | undefined;
 
   /** Look for the module now and then while a page needs it (the top bar's bench chip, the Live page for the Bus
-   * panel, Settings for the sensor library); more often while one isn't fine, so plugging it in shows within seconds. */
+   * panel, the Library for the sensor library); more often while one isn't fine, so plugging it in shows within seconds. */
   watch() {
     if (this.watchers++ === 0) {
       let stop = false;

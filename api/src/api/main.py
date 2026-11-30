@@ -92,7 +92,10 @@ async def q_one(sql: str, params=None) -> dict | None:
 
 
 # a session's project, revision and controller, by name (they may be gone: the session stays)
-SESSION_NAMES = "pj.name AS project_name, rv.name AS revision_name, ct.name AS controller_name"
+# and the phase rules it's read with: its revision's own, else its project's
+SESSION_NAMES = ("pj.name AS project_name, rv.name AS revision_name, ct.name AS controller_name, "
+                 "(SELECT f.id FROM profiles f WHERE f.project_id = s.project_id AND "
+                 "(f.revision_id = s.revision_id OR f.revision_id IS NULL) ORDER BY f.revision_id NULLS LAST LIMIT 1) AS profile_id")
 SESSION_JOINS = ("LEFT JOIN projects pj ON pj.id = s.project_id LEFT JOIN revisions rv ON rv.id = s.revision_id "
                  "LEFT JOIN controllers ct ON ct.id = s.controller_id")
 
@@ -274,14 +277,13 @@ async def session_resets(s: dict, n_lines: int | None = None) -> list[dict]:
 class SessionPatch(BaseModel):
     name: str | None = None
     notes: str | None = None
-    profile_id: int | None = None
 
 
 @app.patch("/api/sessions/{sid}")
 async def update_session(sid: int, body: SessionPatch):
     await get_session(sid)
-    await q_all("UPDATE sessions SET name = coalesce(%s, name), notes = coalesce(%s, notes), "
-                "profile_id = coalesce(%s, profile_id) WHERE id = %s RETURNING id", (body.name, body.notes, body.profile_id, sid))
+    await q_all("UPDATE sessions SET name = coalesce(%s, name), notes = coalesce(%s, notes) WHERE id = %s RETURNING id",
+                (body.name, body.notes, sid))
     return await get_session(sid)
 
 
@@ -627,7 +629,8 @@ class TypeIn(BaseModel):
 
 
 class ProfileIn(BaseModel):
-    name: str | None = None
+    """A preset in the Library, or a project's (or revision's) own rules: those have no name of their own."""
+    name: str | None = Field(None, max_length=100)
     rules: list[RuleIn] | None = None
     types: list[TypeIn] | None = None
     # Regex for the log line that says what woke the board; its first group is the reason. "" = the default.
@@ -683,70 +686,93 @@ def check_types(types: list[TypeIn], rules: list[dict]) -> list[dict]:
     return out
 
 
-PROFILE_COLS = "id, name, rules, types, wake_pattern, updated_at"
+# A preset (no project) has a name; a project's rules are called after it, a revision's own after both.
+PROFILES = ("SELECT f.id, CASE WHEN f.project_id IS NULL THEN f.name ELSE concat_ws(' ', p.name, r.name) END AS name, "
+            "f.rules, f.types, f.wake_pattern, f.updated_at, f.project_id, f.revision_id, p.name AS project_name, "
+            "r.name AS revision_name FROM profiles f LEFT JOIN projects p ON p.id = f.project_id "
+            "LEFT JOIN revisions r ON r.id = f.revision_id")
+
+
+async def get_profile(pid: int) -> dict:
+    p = await q_one(f"{PROFILES} WHERE f.id = %s", (pid,))
+    if p is None:
+        raise HTTPException(404, "profile not found")
+    return p
 
 
 @app.get("/api/profiles")
 async def list_profiles():
-    return await q_all(f"SELECT {PROFILE_COLS} FROM profiles ORDER BY id")
+    """The Library's presets (project_id null) and the projects' and revisions' own rules."""
+    return await q_all(f"{PROFILES} ORDER BY f.project_id NULLS FIRST, f.revision_id NULLS FIRST, f.id")
+
+
+NAME_TAKEN = "a profile with that name exists"
 
 
 @app.post("/api/profiles")
 async def create_profile(body: ProfileIn):
-    if not body.name:
+    """A new preset in the Library."""
+    name = (body.name or "").strip()
+    if not name:
         raise HTTPException(422, "name required")
     rules = check_rules(body.rules or [])
     types = check_types(body.types or [], rules)
     try:
-        return await q_one(f"INSERT INTO profiles (name, rules, types, wake_pattern) VALUES (%s, %s, %s, %s) RETURNING {PROFILE_COLS}",
-                           (body.name, Jsonb(rules), Jsonb(types), check_wake(body.wake_pattern) or None))
+        r = await q_one("INSERT INTO profiles (name, rules, types, wake_pattern) VALUES (%s, %s, %s, %s) RETURNING id",
+                        (name, Jsonb(rules), Jsonb(types), check_wake(body.wake_pattern) or None))
     except psycopg.errors.UniqueViolation as e:
-        raise HTTPException(409, "a profile with that name exists") from e
+        raise HTTPException(409, NAME_TAKEN) from e
+    return await get_profile(r["id"])
 
 
 @app.put("/api/profiles/{pid}")
 async def update_profile(pid: int, body: ProfileIn):
+    """Change a preset (which touches no project), or a project's or revision's own rules (its sessions are read with
+    them at once)."""
+    cur = await get_profile(pid)
+    name = (body.name or "").strip() or None
+    if cur["project_id"] is not None:
+        if name is not None and name != cur["name"]:
+            raise HTTPException(422, f"these are {cur['name']}'s own rules: only a preset in the Library has a name")
+        name = None
     rules = None if body.rules is None else check_rules(body.rules)
     types = None
     if body.types is not None:
-        if rules is None:
-            cur = await q_one("SELECT rules FROM profiles WHERE id = %s", (pid,))
-            if cur is None:
-                raise HTTPException(404, "profile not found")
         types = check_types(body.types, rules if rules is not None else cur["rules"])
     elif rules is not None:
         # Rules changed without types: keep the types whose phases still exist.
-        cur = await q_one("SELECT types FROM profiles WHERE id = %s", (pid,))
         names = {r["name"] for r in rules}
-        if cur is not None:
-            types = [t for t in cur["types"] if {t["begin"], *t.get("must", []), *t.get("exclude", []),
-                                                 *([t["end"]["phase"]] if t.get("end") else [])} <= names]
+        types = [t for t in cur["types"] if {t["begin"], *t.get("must", []), *t.get("exclude", []),
+                                             *([t["end"]["phase"]] if t.get("end") else [])} <= names]
     wake_set = body.wake_pattern is not None
-    r = await q_one(f"UPDATE profiles SET name = coalesce(%s, name), rules = coalesce(%s, rules), "
-                    f"types = coalesce(%s, types), wake_pattern = CASE WHEN %s THEN %s ELSE wake_pattern END, "
-                    f"updated_at = now() WHERE id = %s RETURNING {PROFILE_COLS}",
-                    (body.name, None if rules is None else Jsonb(rules), None if types is None else Jsonb(types),
+    try:
+        await q_one("UPDATE profiles SET name = coalesce(%s, name), rules = coalesce(%s, rules), "
+                    "types = coalesce(%s, types), wake_pattern = CASE WHEN %s THEN %s ELSE wake_pattern END, "
+                    "updated_at = now() WHERE id = %s RETURNING id",
+                    (name, None if rules is None else Jsonb(rules), None if types is None else Jsonb(types),
                      wake_set, check_wake(body.wake_pattern) or None, pid))
-    if r is None:
-        raise HTTPException(404, "profile not found")
-    return r
+    except psycopg.errors.UniqueViolation as e:
+        raise HTTPException(409, NAME_TAKEN) from e
+    return await get_profile(pid)
 
 
 @app.delete("/api/profiles/{pid}")
 async def delete_profile(pid: int):
+    """A preset goes, which touches no project. A project's or revision's own rules don't go here: a project always
+    has rules, and a revision goes back to its project's with DELETE /api/revisions/{id}/rules."""
+    p = await get_profile(pid)
+    if p["project_id"] is not None:
+        raise HTTPException(409, f"these are {p['name']}'s own rules: only a preset in the Library can be deleted")
     await q_all("DELETE FROM profiles WHERE id = %s RETURNING id", (pid,))
     return {"deleted": pid}
 
 
 async def session_profile(s: dict, profile_id: int | None) -> dict | None:
+    """The rules a session is read with: its revision's own, else its project's (or the ones asked for)."""
     pid = profile_id or s.get("profile_id")
-    if pid:
-        p = await q_one(f"SELECT {PROFILE_COLS} FROM profiles WHERE id = %s", (pid,))
-        if p:
-            return p
-    # Not linked (e.g. saved from the live buffer): the profile used most recently.
-    return await q_one("SELECT p.id, p.name, p.rules, p.types, p.wake_pattern, p.updated_at FROM profiles p LEFT JOIN sessions s ON s.profile_id = p.id "
-                       "ORDER BY s.id DESC NULLS LAST, p.id LIMIT 1")
+    p = await q_one(f"{PROFILES} WHERE f.id = %s", (pid,)) if pid else None
+    # One without a project (from before there were projects): the first preset, Default unless it went.
+    return p or await q_one(f"{PROFILES} WHERE f.project_id IS NULL ORDER BY f.id LIMIT 1")
 
 
 async def main_lines(s: dict) -> list[tuple[float, str]]:
@@ -789,7 +815,8 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
                     c.phases[i - 1].end_t = t
         await phase_stats(conn, s, cycles)
     out = {
-        "profile": {"id": prof["id"], "name": prof["name"], "rules": rules, "types": prof["types"],
+        "profile": {"id": prof["id"], "name": prof["name"], "project_id": prof["project_id"],
+                    "revision_id": prof["revision_id"], "rules": rules, "types": prof["types"],
                     "wake_pattern": prof.get("wake_pattern")},
         "cycles": [cycle_json(i, c) for i, c in enumerate(cycles)],
         "types": types_json(cycles, rules, prof["types"]),
@@ -825,7 +852,7 @@ async def test_rules(sid: int, body: RulesTestIn):
 
 async def session_views(sid: int) -> tuple[dict, list, list[dict]]:
     res, cycles = await phases_and_cycles(sid)
-    if res["profile"] is None:
+    if res["profile"] is None or not res["profile"]["rules"]:
         raise HTTPException(404, "this session has no phase rules")
     return res, cycles, type_views(cycles, res["profile"]["rules"], res["profile"]["types"])
 
@@ -907,15 +934,32 @@ async def session_battery(sid: int, capacity_mah: float = Query(1000, gt=0), sle
 
 class TypesTestIn(BaseModel):
     types: list[TypeIn]
+    rules: list[RuleIn] | None = None  # on these phase rules (not saved yet) instead of the session's
+    wake_pattern: str | None = None
 
 
 @app.post("/api/sessions/{sid}/types/test")
 async def test_types(sid: int, body: TypesTestIn):
-    """Cycle types (not saved yet) on this session's phases, from its saved phase rules (for the type editor)."""
-    res, cycles = await phases_and_cycles(sid)
-    if res["profile"] is None:
-        return []
-    rules = res["profile"]["rules"]
+    """Cycle types (not saved yet) on this session's phases, from its saved phase rules or the ones given (for the
+    type editor)."""
+    if body.rules is not None:
+        s = await get_session(sid)
+        rules = check_rules(body.rules)
+        wake = compile_wake(check_wake(body.wake_pattern))
+        key = (sid, tuple((r["pattern"], r["match"]) for r in rules), body.wake_pattern, s["n_samples"])
+        cycles = _phase_cache.get(key, (None, None))[1]  # kept while the types are edited: only the rules change it
+        if cycles is None:
+            cycles = find_cycles(await main_lines(s), rules, s["duration_s"], wake)
+            async with pool.connection() as conn:
+                await phase_stats(conn, s, cycles)  # which cycles have gaps
+            if len(_phase_cache) > 32:
+                _phase_cache.clear()
+            _phase_cache[key] = ({}, cycles)
+    else:
+        res, cycles = await phases_and_cycles(sid)
+        if res["profile"] is None:
+            return []
+        rules = res["profile"]["rules"]
     out = []
     for t in body.types:
         d = {**t.model_dump(), "name": t.name.strip()}
@@ -941,9 +985,6 @@ async def bench_of(cid: int | None) -> dict | None:
     p = await q_one(f"SELECT {projects.P_COLS} FROM projects WHERE id = %s", (r["project_id"],))
     types, by_name = await projects.library_rows(q_all)
     v = projects.controller_view(c, projects.type_of(types, c["type_id"]), by_name, p, r)
-    prof = v["settings"]["profile_id"]
-    if prof is not None and not await q_one("SELECT id FROM profiles WHERE id = %s", (prof,)):
-        v["settings"]["profile_id"] = None  # an override of a profile that's gone
     return {"controller": {k: v[k] for k in ("id", "name", "power_input", "voltage_mv", "max_mv", "limit_mv", "notes",
                                              "inputs", "type", "firmware")},
             "revision": {k: r[k] for k in ("id", "name", "status")},
@@ -1124,7 +1165,7 @@ async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
                               "avg_a": s["avg_current_a"], "status": s["status"], "voltage_mv": (s["config"] or {}).get("voltage_mv")}
             try:
                 res, _ = await phases_and_cycles(last["id"])
-                row["session"]["profile"] = (res["profile"] or {}).get("name")
+                row["session"]["profile"] = res["profile"]["name"] if res["profile"] and res["profile"]["rules"] else None
                 if not res["stats"] or not res["stats"][0]["usable"]:
                     raise HTTPException(404, "no complete wakes")
                 bat = await session_battery(last["id"], capacity_mah=capacity_mah or 1000, sleep_s=None, without=[], type=None, every=None)
@@ -1488,10 +1529,8 @@ async def agent_actions(limit: int = Query(50, ge=1, le=500)):
 @app.post("/api/sessions")
 async def start_session(request: Request):
     """Start via the capture service, then link the board on the bench (project, revision, controller, and in
-    config.bench what applied, in config.firmware what the tracker last flashed on it) and the phase-rule profile:
-    given, else the bench's, else the last one used."""
+    config.bench what applied, in config.firmware what the tracker last flashed on it)."""
     body = await request.json()
-    profile_id = body.pop("profile_id", None)
     b = await need_bench()
     try:
         r = await capture.post("/sessions", json=body)
@@ -1500,7 +1539,7 @@ async def start_session(request: Request):
     if r.status_code == 200:
         sid = ((r.json() or {}).get("session") or {}).get("id")
         if sid is not None:
-            await link_session(sid, b, profile_id)
+            await link_session(sid, b)
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
 
@@ -1516,16 +1555,13 @@ async def need_bench() -> dict:
     return b
 
 
-async def link_session(sid: int, b: dict, profile_id: int | None = None) -> None:
-    """A new session belongs to the board on the bench: its project, revision and controller, in config.bench what
-    applied and in config.firmware what the tracker last flashed on it; the phase rules given, else the bench's, else
-    the last ones used."""
-    await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, "
-                "config = config || %s, profile_id = coalesce(%s, %s, (SELECT profile_id FROM sessions "
-                "WHERE profile_id IS NOT NULL ORDER BY id DESC LIMIT 1)) WHERE id = %s RETURNING id",
+async def link_session(sid: int, b: dict) -> None:
+    """A new session belongs to the board on the bench: its project, revision and controller (its phase rules come
+    from there), in config.bench what applied and in config.firmware what the tracker last flashed on it."""
+    await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, config = config || %s "
+                "WHERE id = %s RETURNING id",
                 (b["project"]["id"], b["revision"]["id"], b["controller"]["id"],
-                 Jsonb({"bench": bench_snapshot(b), "firmware": b["controller"]["firmware"]}),
-                 profile_id, b["settings"]["profile_id"], sid))
+                 Jsonb({"bench": bench_snapshot(b), "firmware": b["controller"]["firmware"]}), sid))
 
 
 @app.post("/api/device/sessions/save-buffer")

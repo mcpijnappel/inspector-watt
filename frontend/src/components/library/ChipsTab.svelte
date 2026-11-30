@@ -8,7 +8,7 @@
   import { CATEGORY_NAMES, TAG_NAMES, hex, toJson } from '../../lib/chipdraft';
   import { library, onBus } from '../../lib/chips.svelte';
   import ChipForm from './ChipForm.svelte';
-  import SectionHead from './SectionHead.svelte';
+  import SectionHead from '../settings/SectionHead.svelte';
 
   type Filter = { q: string; bus: '' | 'i2c' | 'spi'; category: '' | ChipCategory; tag: '' | ChipTag; source: '' | Chip['source']; onBoard: boolean };
   const FILTER_KEY = 'pst.library.filter';

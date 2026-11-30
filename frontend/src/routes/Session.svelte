@@ -16,10 +16,11 @@
   import RulesEditor from '../components/RulesEditor.svelte';
   import WhatIf from '../components/WhatIf.svelte';
   import { api, moduleBadges, type BatteryForm, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
-  import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime, fmtSpan, fmtStarted, splitLevel } from '../lib/format';
+  import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime, fmtSpan, fmtStarted } from '../lib/format';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import type { ChartBand, ChartCursor, DraftRule } from '../lib/types';
+  import { ruleOf } from '../lib/rules';
   import { outside as outsideClose } from '../lib/outside';
   import { otherColor } from '../lib/palette';
 
@@ -377,6 +378,8 @@
 
   // phases -----------------------------------------------------------------------------------------------------
   const rules = $derived(phasesRes?.profile?.rules ?? []);
+  /** The rules are its project's (or its revision's own); a session without a project shows a preset, not edited here. */
+  const canEditRules = $derived(phasesRes?.profile?.project_id != null);
   const cycles = $derived(phasesRes?.cycles ?? []);
   const views = $derived(typeViews(phasesRes));
   const tview = $derived(views.find((v) => v.key === typeKey) ?? views[0]);
@@ -451,11 +454,7 @@
   }
 
   function ruleFromLine(line: LiveLine): DraftRule {
-    const msg = splitLevel(line.text).msg.trim();
-    const words = msg.replace(/[^A-Za-z ]+/g, ' ').trim().split(/\s+/).slice(0, 3).join(' ');
-    const rule = /\d/.test(msg)
-      ? { name: words || 'New phase', color: '', match: 'regex' as const, pattern: msg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\d+/g, '\\d+'), snap: false }
-      : { name: words || 'New phase', color: '', match: 'contains' as const, pattern: msg, snap: false };
+    const rule = ruleOf(line.text);
     // Insert after the phase this line falls in (rules are in time order).
     let insertAt = rules.length;
     const t = line.x;
@@ -529,7 +528,8 @@
         {/if}
       </div>
       {#if !editing}
-        <button class="btn ghost" type="button" onclick={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }}>Phase rules{phasesRes?.profile ? `: ${phasesRes.profile.name}` : ''}</button>
+        <button class="btn ghost" type="button" disabled={!canEditRules} title={canEditRules || !phasesRes ? '' : 'Move the session to a project first: the rules are a project’s'}
+          onclick={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }}>Phase rules</button>
         <button class="btn ghost" type="button" onclick={() => { editName = s?.name ?? ''; editNotes = s?.notes ?? ''; editing = true; }}>Edit name / notes</button>
         <button class="btn ghost" type="button" aria-expanded={moving} disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop the recording first' : 'Move it to another project, revision or controller'}
           onclick={() => (moving = !moving)}>Move…</button>
@@ -776,12 +776,12 @@
     {#if ctx}
       {@const c = ctx}
       <div class="ctx popover" role="menu" style:left="{Math.min(c.x, innerWidth - 260)}px" style:top="{c.y}px" use:outsideClose={() => (ctx = null)}>
-        <button type="button" role="menuitem" onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
+        <button type="button" role="menuitem" disabled={!canEditRules} onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
         <button type="button" role="menuitem" onclick={() => { selected = c.line; ctx = null; }}>Put the cursor here</button>
       </div>
     {/if}
-    {#if rulesOpen}
-      <RulesEditor sessionId={id} profileId={phasesRes?.profile?.id ?? null} {draft} tab={rulesTab} onclose={() => (rulesOpen = false)}
+    {#if rulesOpen && canEditRules}
+      <RulesEditor sessionId={id} profileId={phasesRes!.profile!.id} {draft} tab={rulesTab} onclose={() => (rulesOpen = false)}
         onsaved={() => { rulesOpen = false; draft = null; void loadPhases(); }} />
     {/if}
   {:else if !error}

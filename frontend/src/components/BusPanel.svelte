@@ -245,7 +245,7 @@
         {#if editing.port == null && a != null && a >= 0x70 && a <= 0x77 && !library.get(draftType)}
           <label class="check"><input type="checkbox" bind:checked={draftSwitch} /> I2C switch: its writes open ports</label>
         {/if}
-        <p class="hint">Kept in the parts of {source ? source.board ?? 'this board' : bench.now ? `${bench.now.project.name} ${bench.now.revision.name}` : 'the board on the bench'} (Projects → Sensors). Tables: <a href="#/settings/library">Sensor library</a>.</p>
+        <p class="hint">Kept in the parts of {source ? source.board ?? 'this board' : bench.now ? `${bench.now.project.name} ${bench.now.revision.name}` : 'the board on the bench'} (Hardware › Sensors). Tables: <a href="#/library/chips">Sensor library</a>.</p>
         {#if saveError}<p class="error">{saveError}</p>{/if}
         <div class="actions">
           <button class="btn small ghost" type="button" onclick={() => (editing = null)}>Cancel</button>

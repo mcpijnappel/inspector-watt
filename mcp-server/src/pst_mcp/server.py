@@ -38,18 +38,19 @@ and wake reasons read it, and log tools use it unless you name a `source` (get_s
 
 Concepts:
 - session: one recording ("detail" keeps every sample; "soak" keeps 10 ms summaries plus raw data around wakes).
-- phase rules (per profile): a phase starts at the first log line matching its rule; the first rule starts a
-  new cycle (usually a wake). Each phase runs until the next phase starts. The "Default" profile finds plain
+- phase rules: each project has its own (a revision may have its own too), and its sessions are read with them; the
+  Library has presets to copy from. A phase starts at the first log line matching its rule; the first rule starts a
+  new cycle (usually a wake). Each phase runs until the next phase starts. The "Default" preset finds plain
   lines firmware can print at the start of each phase, in this order: Boot (ESP32's "rst:0x..", or "Booting"),
   "Measuring", "Connecting to ...", "Uploading ..." / "Sending ..." / "Publishing ...", "Going to deep sleep
   for N s"; plus "Wake source: <reason>" once per wake. When the user asks you to make their firmware work
   with the tracker, add those lines (flush the serial output before sleeping) rather than writing new rules; the guide
   is docs/firmware-logging.md in the Inspector Watt repository.
-- cycle types (per profile): kinds of cycles. A type begins at a phase and runs until the next begin, or until
+- cycle types (with the phase rules): kinds of cycles. A type begins at a phase and runs until the next begin, or until
   its end phase ("stretch", e.g. Connect + upload). "must" / "exclude" keep only cycles with / without some phases;
   "woken_by" keeps only cycles with a wake reason (Timer, an interrupt, ...).
   "All wakes" is every cycle. A cycle is "complete" (used in averages) when it ended and has no data gaps.
-- wake reason: what woke the board, from the firmware's log line (profile's wake_pattern).
+- wake reason: what woke the board, from the firmware's log line (the rules' wake_pattern).
 - unexpected resets: every reset in the serial log except deep-sleep wakes and power-ons the tracker caused
   (brownout, watchdog, crash, software reset e.g. after an update, power lost); get_session groups them.
 - battery life uses the real mix of complete wakes; what-ifs change sleep time, drop phases or change how
@@ -68,10 +69,10 @@ controllers_list / controller_get; controller_save adds or fills one from the ma
 
 Projects: one sensor node each, across its hardware revisions (Rev A on breakouts, Rev B on a carrier PCB, ...). A
 revision has controllers (the real boards, e.g. "C6 #1", each a library entry) and sensors (the parts list: role,
-chip, where it sits on the bus). Settings (phase profile, wake threshold, log speed, stream uses) are the project's;
-a revision and then a controller can override them. The board on the bench is one project's controller; every
-session records project, revision and controller, so recording needs a board on the bench (Scratch is the built-in
-project for a board that isn't part of one). project_list / project_get read them (read-only for agents);
+chip, where it sits on the bus). Settings (wake threshold, log speed, stream uses) are the project's; a revision
+and then a controller can override them. The phase rules are the project's, or the revision's own. The board on the
+bench is one project's controller; every session records project, revision and controller, so recording needs a board
+on the bench (Scratch is the built-in project for a board that isn't part of one). project_list / project_get read them (read-only for agents);
 project_sensors / set_project_sensors read and change a revision's parts (the latter only with "Agents may edit the
 library" in Settings → Agents).
 
@@ -395,12 +396,15 @@ class CycleType(BaseModel):
 
 @mcp.tool()
 async def list_profiles() -> dict:
-    """Phase-rule profiles (one per firmware): their phase rules (in order; the first starts a cycle), cycle
-    types, and which sessions use them."""
+    """Phase rules: the Library's presets (kind "preset"), and each project's own rules (kind "project") and a
+    revision's own (kind "revision"), copied from a preset once. Each with its phase rules (in order; the first starts
+    a cycle), cycle types, and the sessions read with them (a preset has none)."""
     profiles = await api.get("/api/profiles")
     sessions = await api.get("/api/sessions")
     for p in profiles:
-        p["sessions"] = [s["id"] for s in sessions if s.get("profile_id") == p["id"]]
+        p["kind"] = "preset" if p.get("project_id") is None else "project" if p.get("revision_id") is None else "revision"
+        if p["kind"] != "preset":
+            p["sessions"] = [s["id"] for s in sessions if s.get("profile_id") == p["id"]]
     return {"profiles": profiles}
 
 
@@ -423,16 +427,17 @@ async def test_cycle_types(session_id: SessionId, types: list[CycleType]) -> dic
 
 @mcp.tool()
 async def save_profile(
-    profile_id: Annotated[int | None, Field(description="Profile to change; leave out to create a new one")] = None,
-    name: Annotated[str | None, Field(description="Name (required for a new profile)")] = None,
+    profile_id: Annotated[int | None, Field(description="The rules to change (list_profiles; a session's profile_id are "
+                                                        "its project's); leave out to make a new preset")] = None,
+    name: Annotated[str | None, Field(description="A preset's name (required for a new one); a project's rules have none")] = None,
     rules: Annotated[list[Rule] | None, Field(description="All phase rules, in order (replaces them)")] = None,
     types: Annotated[list[CycleType] | None, Field(description="All cycle types (replaces them)")] = None,
     wake_pattern: Annotated[str | None, Field(description="Regex for the log line saying what woke the board; its first "
                                                           "group is the reason. Empty string = the default")] = None,
-    link_session_id: Annotated[int | None, Field(description="Also make this session use the profile")] = None,
 ) -> dict:
-    """Create or change a phase-rule profile (rules and/or cycle types). Changes apply to every session that uses
-    the profile; test first with test_phase_rules / test_cycle_types."""
+    """Change a project's (or a revision's own) phase rules and/or cycle types: every session of it is read with them at
+    once. Or make or change a preset in the Library, which touches no project (the user loads a preset in a project's
+    Phases tab). Test first with test_phase_rules / test_cycle_types."""
     body: dict = {}
     if name:
         body["name"] = name
@@ -444,13 +449,11 @@ async def save_profile(
         body["wake_pattern"] = wake_pattern
     if profile_id is None:
         if not name:
-            raise ApiError("a new profile needs a name")
+            raise ApiError("a new preset needs a name")
         p = await api.request("POST", "/api/profiles", json=body)
     else:
         p = await api.request("PUT", f"/api/profiles/{profile_id}", json=body)
-    if link_session_id is not None:
-        await api.request("PATCH", f"/api/sessions/{link_session_id}", json={"profile_id": p["id"]})
-    return {"profile": p, "linked_session": link_session_id}
+    return {"profile": p}
 
 
 # the sensor library and a board's chips -------------------------------------------------------------------------
@@ -551,7 +554,7 @@ async def chip_get(name: Annotated[str, Field(description="Chip type name, e.g. 
 async def chip_save(table: ChipTable, ctx: Context) -> dict:
     """Add a chip type to the sensor library, or replace its table (matched by name), e.g. from its datasheet.
     Only put in what the datasheet says: leave out registers or formulas you're not sure of, and name the datasheet
-    and its revision. What you save is marked "by agent, not checked" until the user checks it in Settings → Library →
+    and its revision. What you save is marked "by agent, not checked" until the user checks it in the Library →
     Chips and sensors; saving over a built-in table makes it yours (the user can put the built-in back). Needs
     "Agents may edit the sensor library" in Settings → Agents; if it's off, ask the user to switch it on."""
     body = table.model_dump(exclude_none=True)
@@ -637,18 +640,19 @@ async def project_get(
     project: Annotated[str, Field(description="Project name or id (project_list)")],
     revision: Annotated[str | None, Field(description="One hardware revision by name (default: all of them)")] = None,
 ) -> dict:
-    """One project: its settings (phase profile, wake threshold, log speed, stream uses) and per hardware revision
-    its controllers (library entry, power input, voltage and limit, the settings that apply to each and where each
-    comes from: project, revision or controller), its parts (role, chip, where it sits; replaced / moved / added
-    against the revision before, and what it dropped) and I2C address clashes. Read-only."""
+    """One project: its settings (phase rules, wake threshold, log speed, stream uses) and per hardware revision its
+    own phase rules if it has them (profile_id, else it follows the project), its controllers (library entry, power
+    input, voltage and limit, the settings that apply to each and where each comes from: project, revision or
+    controller), its parts (role, chip, where it sits; replaced / moved / added against the revision before, and what
+    it dropped) and I2C address clashes. Read-only."""
     full, rev = await _revision(project, revision)
     revs = [rev] if revision else full["revisions"]
     return {"id": full["id"], "name": full["name"], "notes": full["notes"],
-            "settings": {"profile": full["profile_name"], "profile_id": full["profile_id"],
+            "settings": {"profile_id": full["profile_id"], "phases": full["phases"],
                          "wake_threshold_ua": full["wake_threshold_ua"], "log_baud": full["log_baud"], "streams": full["streams"]},
             "sessions": full["sessions"],
             "revisions": [{"id": r["id"], "name": r["name"], "status": r["status"], "before": r["before"],
-                           "notes": r["notes"], "overrides": r["overrides"], "power": r["power"], "sessions": r["sessions"],
+                           "notes": r["notes"], "profile_id": r.get("profile_id"), "overrides": r["overrides"], "power": r["power"], "sessions": r["sessions"],
                            "one_controller": r["single"], "controllers": [_controller_brief(c) for c in r["controllers"]],
                            "sensors": [_part(s) for s in r["sensors"]], "removed": r["removed"],
                            "clashes": [c["message"] for c in r["clashes"]]} for r in revs]}
@@ -875,7 +879,7 @@ async def controller_save(entry: ControllerEntry, ctx: Context) -> dict:
     """Add an MCU, module or dev board to the controller library, or replace one (matched by name), e.g. from the
     maker's pinout page and datasheet. Only put in what those say, and name the document and its version. A board's
     pins name their MCU GPIO (what a pin can do comes from the MCU's GPIO list), so add the MCU first. What you save is
-    marked "by agent, not checked" until the user checks it in Settings → Library → Controllers; saving over a
+    marked "by agent, not checked" until the user checks it in Library → Controllers; saving over a
     built-in makes it yours (the user can put the built-in back). Needs "Agents may edit the library" in Settings →
     Agents; if it's off, ask the user to switch it on."""
     body = entry.model_dump(exclude_none=True, exclude={"default_power"})

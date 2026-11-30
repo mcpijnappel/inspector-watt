@@ -16,7 +16,7 @@ class ApiError(Exception):
     pass
 
 
-# Writes the MCP server may do: phase-rule profiles and their tests, and linking a session to a profile.
+# Writes the MCP server may do: phase rules (presets and projects' own) and their tests.
 WRITABLE = ("/api/profiles", "/api/sessions/")
 WRITE_SUFFIXES = ("/phases/test", "/types/test")
 
@@ -62,8 +62,7 @@ def allowed(method: str, path: str) -> bool:
     if path.startswith("/api/profiles"):
         return method in ("POST", "PUT")
     if path.startswith("/api/sessions/"):
-        # tests of rules on a session, or PATCH {profile_id} to link one
-        return (method == "POST" and path.endswith(WRITE_SUFFIXES)) or method == "PATCH"
+        return method == "POST" and path.endswith(WRITE_SUFFIXES)  # tests of rules on a session
     return False
 
 

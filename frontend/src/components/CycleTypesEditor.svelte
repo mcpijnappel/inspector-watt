@@ -1,12 +1,13 @@
 <script lang="ts">
-  // Cycle types of a profile: per type the phase list with a role for each phase (begin, end, must have, excluded),
+  // Cycle types: per type the phase list with a role for each phase (begin, end, must have, excluded),
   // a plain sentence of what it does, and how many cycles it finds in this session.
   import { api, type CycleType, type Rule, type TypeResult } from '../lib/api';
   import { CAT_COUNT } from '../lib/palette';
 
-  /** reasons: the wake reasons in this session's log (for "Woken by"). */
-  type Props = { sessionId: number; rules: Rule[]; types: CycleType[]; phasesChanged: boolean; reasons?: string[] };
-  let { sessionId, rules, types = $bindable(), phasesChanged, reasons = [] }: Props = $props();
+  /** sessionId: the session they're tried on (null: none yet). reasons: the wake reasons in its log (for "Woken by").
+   *  valid: the phase rules can be tried. inline: in a page, not a dialog (no scrolling of its own). */
+  type Props = { sessionId: number | null; rules: Rule[]; types: CycleType[]; wakePattern: string; valid: boolean; reasons?: string[]; inline?: boolean };
+  let { sessionId, rules, types = $bindable(), wakePattern, valid, reasons = [], inline = false }: Props = $props();
 
   type Role = '' | 'begin' | 'must' | 'exclude' | 'stop' | 'end';
   const ROLES: [Role, string][] = [['', '—'], ['begin', 'Begin'], ['must', 'Must have'], ['exclude', 'Excluded'], ['stop', 'End: stop before it'], ['end', 'End: include it']];
@@ -18,16 +19,19 @@
   const t = $derived(types[cur] ?? null);
   const names = $derived(rules.map((r) => r.name));
 
-  // How many cycles each type finds here (debounced; with the saved phase rules).
+  // How many cycles each type finds in the session (debounced; with the phase rules as they're edited).
   $effect(() => {
     const snapshot = JSON.stringify(types);
+    const ruleSnap = JSON.stringify(rules);
+    const wake = wakePattern;
+    const sid = sessionId;
     const ready = types.every((x) => x.name.trim() && x.begin);
-    if (!types.length || !ready) {
+    if (sid == null || !types.length || !ready || !valid) {
       found = null;
       return;
     }
     const h = setTimeout(() => {
-      api.testTypes(sessionId, JSON.parse(snapshot)).then((r) => { found = r; testError = ''; }).catch((e) => (testError = (e as Error).message));
+      api.testTypes(sid, JSON.parse(snapshot), JSON.parse(ruleSnap), wake).then((r) => { found = r; testError = ''; }).catch((e) => (testError = (e as Error).message));
     }, 350);
     return () => clearTimeout(h);
   });
@@ -88,7 +92,7 @@
   }
 </script>
 
-<div class="types">
+<div class="types" class:inline>
   <p class="intro">A cycle type picks out some cycles: it <strong>begins</strong> at a phase and runs until the next begin, or until its <strong>end</strong> phase (then it's a stretch, like Connect + upload). <strong>Must have</strong> and <strong>Excluded</strong> keep only the cycles with or without a phase; <strong>Woken by</strong> only the ones with a wake reason. Types show up in the cycle menu, the phase table and battery life.</p>
   <div class="split">
     <div class="list" role="listbox" aria-label="Cycle types">
@@ -97,7 +101,7 @@
         <button type="button" class="item" role="option" aria-selected={i === cur} onclick={() => (cur = i)}>
           <span class="sw" style:background={`var(--cat-${(i % CAT_COUNT) + 1})`}></span>
           <span class="tx"><span class="tn">{x.name || 'Unnamed'}</span><span class="kind">{kindOf(x)}</span></span>
-          <span class="mono count" class:bad={!!r?.error || missing(x).length > 0}>{missing(x).length || r?.error ? '!' : r ? r.instances.length : '…'}</span>
+          <span class="mono count" class:bad={!!r?.error || missing(x).length > 0}>{missing(x).length || r?.error ? '!' : r ? r.instances.length : sessionId == null ? '' : '…'}</span>
         </button>
       {:else}
         <p class="faint empty">No types yet: every wake counts as one cycle.</p>
@@ -134,7 +138,7 @@
           {#each wakeChoices as r (r)}
             <button type="button" class="chip" aria-pressed={(t.woken_by ?? []).includes(r)} onclick={() => toggleWake(r)}>{r}</button>
           {:else}
-            <span class="faint small">No wake reasons in this session's log (Phases → Wake reason).</span>
+            <span class="faint small">{sessionId == null ? 'any' : "No wake reasons in this session's log (Phases → Wake reason)."}</span>
           {/each}
           {#if wakeChoices.length && !(t.woken_by ?? []).length}<span class="faint small">any</span>{/if}
         </div>
@@ -153,8 +157,7 @@
           {:else if r?.error}<span class="error">{r.error}</span>
           {:else if r}
             In this session: <strong>{r.instances.length}</strong> cycle{r.instances.length === 1 ? '' : 's'}{#if r.filtered || r.no_end || r.gaps}<span class="faint">{' · left out: '}{[r.filtered ? `${r.filtered} by must have / excluded${t.woken_by?.length ? ' / woken by' : ''}` : '', r.no_end ? `${r.no_end} without the end phase` : '', r.gaps ? `${r.gaps} with a gap` : ''].filter(Boolean).join(', ')}</span>{/if}
-          {:else}<span class="faint">Counting…</span>{/if}
-          {#if phasesChanged}<span class="faint">{' · counted with the saved phases: save to count with your changes'}</span>{/if}
+          {:else if sessionId != null}<span class="faint">{valid ? 'Counting…' : 'Fix the phase rules to count'}</span>{/if}
         </div>
       </div>
     {/if}
@@ -166,6 +169,7 @@
   .intro { margin: 0; padding: 10px 16px; font-size: var(--fs-body); color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
   .split { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 14px; padding: 12px 16px; max-height: 58vh; overflow: auto; }
   @media (max-width: 640px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  .inline .split { max-height: none; overflow: visible; }
   .list { display: flex; flex-direction: column; gap: 4px; }
   .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: var(--r-control); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
   .item:hover { background: var(--raised); }

@@ -1,8 +1,8 @@
 <script lang="ts">
   // A hardware revision: name, status (current / old / retired), notes, its power input when it's built on a bare
-  // chip or module, and the project settings it overrides (phase rules, wake threshold; its log speed and stream
+  // chip or module, and the project settings it overrides (wake threshold; its phase rules: Phases; its log speed and stream
   // uses: Logs & buses; its battery: the Hardware tab itself).
-  import { api, type Overrides, type Profile, type Project, type Revision, type RevisionForm } from '../../lib/api';
+  import { api, type Overrides, type Project, type Revision, type RevisionForm } from '../../lib/api';
   import { parseMv, parseNum } from '../../lib/projects';
 
   let { project, rev, onsaved, oncancel }: { project: Project; rev: Revision; onsaved: (p: Project) => void; oncancel: () => void } = $props();
@@ -14,17 +14,14 @@
   let pName = $state(r0.power?.name ?? 'battery');
   let pMin = $state(r0.power?.min_mv != null ? (r0.power.min_mv / 1000).toFixed(2) : '');
   let pMax = $state(r0.power ? (r0.power.max_mv / 1000).toFixed(2) : '');
-  let profiles = $state<Profile[]>([]);
   let busy = $state(false);
   let error = $state('');
-  $effect(() => void api.profiles().then((p) => (profiles = p)).catch(() => {}));
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
     // the others (logs, battery) as they are now: the page around this form sets them
-    const o: Overrides = { ...rev.overrides, profile_id: form.overrides.profile_id };
+    const o: Overrides = { ...rev.overrides };
     if (wakeMa.trim()) o.wake_threshold_ua = parseNum(wakeMa) * 1000; else delete o.wake_threshold_ua;
-    if (o.profile_id == null) delete o.profile_id;
     if (o.log_baud == null) delete o.log_baud;
     let power = null;
     if (pMax.trim()) power = { name: pName.trim() || 'supply', min_mv: pMin.trim() ? parseMv(pMin) : null, max_mv: parseMv(pMax) };
@@ -38,7 +35,6 @@
       busy = false;
     }
   }
-  const pick = (v: string) => (v === '' ? null : Number(v));
 </script>
 
 <form class="form" onsubmit={save}>
@@ -49,12 +45,6 @@
         <option value="current">current</option>
         <option value="old">old</option>
         <option value="retired">retired: readable, off the bench menu</option>
-      </select>
-    </label>
-    <label class="field">Phase rules
-      <select class="input" value={form.overrides.profile_id ?? ''} onchange={(e) => (form.overrides.profile_id = pick((e.target as HTMLSelectElement).value))}>
-        <option value="">the project's ({project.profile_name ?? 'last used'})</option>
-        {#each profiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
       </select>
     </label>
     <label class="field">Wake threshold<span class="input-unit"><input type="text" inputmode="decimal" bind:value={wakeMa} placeholder={String(project.wake_threshold_ua / 1000)} /><span class="muted">mA</span></span>

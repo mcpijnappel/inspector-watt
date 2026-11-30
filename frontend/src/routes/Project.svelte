@@ -2,7 +2,7 @@
   // One project, and the frame's five tabs inside it (#/p/<id>/<tab>, lib/router.svelte.ts):
   //   Overview: its bench state, its controllers' numbers, its latest sessions and notes (OverviewTab).
   //   Hardware: its revisions and batteries, and what the revision picked is made of (?rev=<revision id>, HardwareTab).
-  //   Phases: the phase rules, per revision.
+  //   Phases: the phase rules and cycle types of the revision picked (its own, else the project's), next to a log.
   //   Live: the bench's Live when this project's board is on the bench, else "not on the bench" (Put on the bench).
   //   Sessions: this project's sessions; a session (#/p/<id>/sessions/<sid>) and Compare (#/p/<id>/compare?…) open here.
   // Scratch (built in): no revision list (it has one), can't be deleted or renamed.
@@ -76,7 +76,7 @@
 {:else if view === 'live'}
   <div class="page"><p class="muted">{error || 'Loading…'}</p></div>
 {:else}
-<div class="page settings" class:wide={view !== 'phases'}>
+<div class="page settings" class:wide={view !== 'phases'} class:full={view === 'phases'}>
   {#if !project}
     {#if error}<div class="s-banner">{error}</div><a href="#/projects">All projects</a>{:else}<p class="muted">Loading…</p>{/if}
   {:else if !rev}
@@ -87,8 +87,7 @@
       <HardwareTab {project} {rev} onchange={changed} onreload={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />
     {:else if view === 'phases'}
       <div class="txt">
-        <h1>{project.name}</h1>
-        {#if project.notes}<p class="muted">{project.notes}</p>{/if}
+        <h1>Phases</h1>
       </div>
       {#if !project.scratch}
         <div class="revbar">
@@ -96,7 +95,7 @@
           <div class="seg revs" role="group" aria-label="Hardware revision">
             {#each project.revisions as r (r.id)}
               <button type="button" aria-pressed={r.id === rev.id} onclick={() => (location.hash = tabHref(id, 'phases', r.id))} class:retired={r.status === 'retired'}>
-                {r.name}{r.status !== 'old' ? ` · ${r.status}` : ''}
+                {r.name}{r.status !== 'old' ? ` · ${r.status}` : ''}{r.profile_id != null ? ' · own rules' : ''}
               </button>
             {/each}
           </div>
@@ -112,6 +111,7 @@
 
 <style>
   .page { max-width: 1180px; margin: 0 auto; padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
+  .page.full { max-width: 1680px; }
   .page.wide { max-width: 1400px; gap: 16px; }
   .txt { display: flex; flex-direction: column; gap: 4px; }
   h1 { margin: 0; font-size: var(--fs-title); }

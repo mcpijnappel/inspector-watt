@@ -6,7 +6,7 @@
   import { CAN_NAMES, CAUTION, KIND_NAMES, copyOf, flashText, pinCan, powerText, provenance, range, toJson, usbText } from '../../lib/controllers';
   import { bus } from '../../lib/bus.svelte';
   import ControllerForm from './ControllerForm.svelte';
-  import SectionHead from './SectionHead.svelte';
+  import SectionHead from '../settings/SectionHead.svelte';
 
   const SEL_KEY = 'pst.controllers.selected';
   let list = $state<CtlSummary[]>([]);
@@ -138,7 +138,7 @@
 </script>
 
 <div class="s-section">
-  <SectionHead title="Controllers" intro="The chips your boards are built on, the modules that carry them and the dev boards on either: pinouts with what each pin can do, power inputs, USB and onboard parts. Built-ins are checked against the makers' pinout pages; a project's controller (later) points at one of them.">
+  <SectionHead title="Controllers" intro="The chips your boards are built on, the modules that carry them and the dev boards on either: pinouts with what each pin can do, power inputs, USB and onboard parts. Built-ins are checked against the makers' pinout pages; a project's controller points at one of them.">
     {#snippet action()}
       <button class="btn" type="button" onclick={() => (form = { id: null, start: { kind: 'board', name: '', based_on: '', pins: [] }, json: true })}>Import JSON</button>
       <button class="btn primary" type="button" disabled={!boards} onclick={addBoard}>Add dev board</button>

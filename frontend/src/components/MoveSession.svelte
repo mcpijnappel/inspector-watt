@@ -68,7 +68,7 @@
 <form class="panel move" onsubmit={move} aria-labelledby="move-title">
   <div class="head">
     <h2 id="move-title">Move #{s0.id} to another project</h2>
-    <p class="muted">Now in {s0.project_name ?? 'no project'}{s0.revision_name && s0.revision_name !== s0.project_name ? ` · ${s0.revision_name}` : ''}{s0.controller_name ? ` · ${s0.controller_name}` : ''}. The recording stays as it is; what applied when it was recorded stays in its settings.</p>
+    <p class="muted">Now in {s0.project_name ?? 'no project'}{s0.revision_name && s0.revision_name !== s0.project_name ? ` · ${s0.revision_name}` : ''}{s0.controller_name ? ` · ${s0.controller_name}` : ''}. The recording stays as it is; what applied when it was recorded stays in its settings. Its phases are then read with that project's rules.</p>
   </div>
   <div class="grid">
     <label class="field">Project

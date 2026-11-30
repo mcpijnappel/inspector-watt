@@ -172,8 +172,9 @@ restored. If the database is briefly unreachable, data waits in memory (up to 1 
 The session page shows the whole session at the top and a detailed chart with the serial log below. The
 **Time** view scrolls through the session; the **Cycles** view steps from wake-up to wake-up.
 
-**Phase rules** (button on the session page; kept as named profiles) turn log lines into phases. The
-**Default** profile needs no setup when the firmware prints `Measuring`, `Connecting…`, `Uploading…` and
+**Phase rules** (the project's **Phases** tab, or the button on the session page) turn log lines into phases. A project
+has its own rules, copied from a preset in **Library › Phase profiles**, and all its sessions are read with them. The
+**Default** preset needs no setup when the firmware prints `Measuring`, `Connecting…`, `Uploading…` and
 `Going to deep sleep…` at the start of those phases: see [Logging for Inspector Watt](docs/firmware-logging.md),
 which you can also hand to a coding agent. A cycle
 begins at each line that matches the first rule; the next rules mark where the next phases begin (text
@@ -182,13 +183,13 @@ duration, average current and charge; a boundary can snap to the nearest current
 arrive 1–2 ms after the work they describe. The phase table unfolds a **spread** per phase over all cycles,
 with the typical and unusual ones and links to compare them.
 
-**Cycle types** (*Edit types...* in the cycle menu): not every wake-up does the same work, so a profile can
+**Cycle types** (*Edit types...* in the cycle menu): not every wake-up does the same work, so the rules can
 name kinds of cycles.
 
 - A type **begins** at a phase and runs until the next begin, or until its **end** phase (stop before it,
   or include it: then it's a stretch of a cycle, such as Connect + upload).
 - **Must have** / **Excluded** keep only the cycles with or without a phase.
-- Examples (in the Default profile): *Measure only* = begin Boot, exclude Connect. *Upload to upload* =
+- Examples (in the Default preset): *Measure only* = begin Boot, exclude Connect. *Upload to upload* =
   begin Connect (a period spanning several wake-ups).
 - The cycle menu steps through one type and the phase table averages it. A cycle counts when it ended and
   its data is complete; it doesn't need every phase.
@@ -226,7 +227,7 @@ instead of a fixed voltage.
 
 ### Projects
 
-**Projects** in the top bar: one sensor node each, across its life.
+Everything lives in a **project** (the switcher in the top bar): one sensor node each, across its life.
 
 - A project has **hardware revisions** (Rev A on breakouts, Rev B on a carrier PCB, …): one is current, old ones
   stay, a retired one stays readable with its sessions but can't go on the bench. A new revision starts as a copy
@@ -238,8 +239,11 @@ instead of a fixed voltage.
 - A revision has **sensors**: the parts list, each with a role (what it measures), the chip from the sensor library
   (or a plain part such as a soil probe) and where it sits (I2C main bus or switch port and address, SPI, no bus).
   Against the revision before, a part shows as replaced, moved or removed; two chips at one I2C address are flagged.
-- **Settings** (phase rules, wake threshold, log speed, stream uses) are the project's; a revision and then a
-  controller can override them. A controller's details say where a value comes from.
+- **Settings** (wake threshold, log speed, stream uses) are the project's; a revision and then a controller can
+  override them. A controller's details say where a value comes from.
+- The **Phases** tab: the phase rules and cycle types, edited next to a session's log and tried on it. *Load a preset*
+  replaces them with a copy from the Library, *Save to the library* makes a preset of them. A revision follows the
+  project's rules unless you give it its own. The measurements never change, only how they are read.
 - A project lists its **batteries**, one of them the default; a revision can pick another. Live, the Overview and the
   session pages estimate battery life with the revision's battery.
 - The **Hardware** tab: the revisions (current on top) and the batteries; per revision its battery, controllers, logs
@@ -251,15 +255,24 @@ instead of a fixed voltage.
   on it and its last session's sleep and average current, charge per wake and battery life; the latest sessions and
   the notes.
 
+### Library
+
+The book icon in the top bar: what every project picks from.
+
+- **Controllers:** the controller library (MCUs, modules, dev boards with their pinouts).
+- **Chips and sensors:** the sensor library (with the logic analyzer).
+- **Phase profiles:** presets of phase rules and cycle types. *Use in a project…* copies one over a project's rules;
+  editing or deleting a preset changes no project.
+- **Batteries:** battery sizes, offered in a project's *Add a battery* and in a session's what-if.
+
 ### Settings
 
 The gear icon in the top bar:
 
-- **Library:** the controller library (MCUs, modules, dev boards with their pinouts) and, with the logic analyzer,
-  the sensor library.
-- **Phase profiles:** rename, edit rules and cycle types, duplicate, delete; record presets.
-- **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes); the
+- **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes), record presets; the
   `.env`-only limits are shown read-only.
+- **Firmware upload:** uploads, a token per board, the build setup.
+- **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
 - **Agents (MCP):** see below.
 - **System health:** services, PPK2 stream counters (lost samples, gaps, clock drift), UART, live buffer.
@@ -280,10 +293,10 @@ Tools: `list_sessions`, `get_session`, `range_stats`, `current_over_time`, `sear
 `list_uploads`, `list_profiles`, `test_phase_rules`, `test_cycle_types`, `save_profile`, `controllers_list`,
 `controller_get`, `project_list`, `project_get`, `project_sensors`, `chips_list`, `chip_get`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
 
-**Sensor library** (Settings → Library → Chips and sensors): chip tables shared by every board, one
+**Sensor library** (Library → Chips and sensors): chip tables shared by every board, one
 entry per bus a chip talks on (I2C addresses, or SPI's read/write bit), each with its own registers or commands and
-formulas that turn bytes into readings, so the logic analyzer's Bus panel can name what it decodes. A project revision lists its chips on its Sensors tab
-(Projects). Filter the list by bus, what a chip measures (fixed tags: temperature, humidity, light, current, …), type, who
+formulas that turn bytes into readings, so the logic analyzer's Bus panel can name what it decodes. A project revision lists its chips on the project's
+Hardware tab. Filter the list by bus, what a chip measures (fixed tags: temperature, humidity, light, current, …), type, who
 made it or whether a project uses it; add and edit chips in a form (formulas are
 checked as you type) or as JSON, and import or export a chip as a JSON file. The built-in tables (29 common chips)
 were checked against the datasheet each one names; change one and it's yours, with *Back to built in* to undo that.
@@ -291,7 +304,7 @@ With *Agents may edit the library* on (Settings → Agents, off by default), age
 `chip_save` (e.g. a table from a datasheet) and `set_project_sensors` (a revision's parts); tables they save are marked *not checked* until
 you check it. Agents can't check, restore or delete tables.
 
-**Controller library** (Settings → Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
+**Controller library** (Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
 (ADC channel, wakes from deep sleep, strapping, USB, JTAG, flash/PSRAM, …), the modules built on them with their
 pads, and dev boards built on a module or a bare chip: pin → GPIO with the label and default bus printed next to
 it, power inputs with the maker's range (battery pads, 5V, 3V3), USB ports (the chip's own USB or a bridge, whether
@@ -302,7 +315,7 @@ taken from the maker's pinout page or datasheet (linked on the entry) and counte
 copies one (Form or JSON); a changed built-in can go *Back to built in*, and built-ins can't be deleted. Agents read
 it with `controllers_list` / `controller_get`, and with the library switch on add or fill entries with
 `controller_save` (marked *not checked*). The library is the base for projects: a project's controller (a real
-board) will point at one of its entries.
+board) points at one of its entries.
 
 **Hardware control** (Settings → Agents, off by default) adds `dut_power`, `power_cycle`, `set_voltage`, `measuring`,
 `start_recording`, `stop_recording`, `save_live_range`, `usb_console`, `usb_key` and `usb_send`. Three locks:
@@ -330,7 +343,7 @@ With the sensor's own USB port connected (5 V blocked, see [Requirements](#requi
 machine on the network goes to the tracker, which flashes it with esptool (ESP32) or picotool (RP2040 /
 RP2350, [below](#rp2040--rp2350)). The PPK2 keeps powering an ESP32 sensor the whole time.
 
-Every way needs an **upload token**, and **each board has its own**: Projects › the project › Controllers
+Every way needs an **upload token**, and **each board has its own**: the project's Hardware tab
 and Settings → Firmware upload show it (Copy / New). The token says which board the upload is for, so use
 one PlatformIO environment per board. The tracker checks that the build's chip fits that board (the
 library's MCU). If that board isn't the one on the bench, the tracker asks "switch the bench to it?" (that
@@ -580,7 +593,7 @@ use in the web UI comes with projects.
 Defaults are in `compose.yaml`; see `.env.example`. The rest is set in the web UI: the voltage limit (4.2 V
 at first; changing it needs a confirmation, and agents can't), idle power-off, measuring when the PPK2
 connects and raw precision in Settings → Measurement & safety, the free disk to keep in Settings → Storage,
-each project's log speed in Projects.
+each project's log speed in its Hardware tab.
 
 | Setting | Default | What |
 |---|---|---|
@@ -609,7 +622,7 @@ each project's log speed in Projects.
 | `GET /api/sessions/{id}/cycles?type=&index=` | cycle summary per type, or one cycle |
 | `GET /api/sessions/{id}/battery?capacity_mah=&sleep_s=&without=&type=&every=` | battery life with what-ifs |
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
-| `/api/profiles`, `/api/presets` | phase profiles, record presets |
+| `/api/profiles`, `POST`, `DELETE /api/revisions/{id}/rules`, `/api/presets` | phase rules (the Library's presets, a project's and a revision's own), record presets |
 | `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
 | `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller its last session's numbers (battery life: the revision's battery unless given), and which parts answered |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |

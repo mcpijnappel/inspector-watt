@@ -25,7 +25,7 @@ def test_a_projects_batteries_and_a_revisions(api):  # noqa: F811
     assert c.put("/api/projects/9999/batteries", json=[]).status_code == 404
 
     # the project's other settings leave them alone
-    body = {k: p[k] for k in ("name", "notes", "profile_id", "wake_threshold_ua", "log_baud", "streams")}
+    body = {k: p[k] for k in ("name", "notes", "wake_threshold_ua", "log_baud", "streams")}
     assert len(c.put(f"/api/projects/{pid}", json={**body, "notes": "soil"}).json()["batteries"]) == 2
 
     # the revision picks the other one; a copy of it does too; a controller can't

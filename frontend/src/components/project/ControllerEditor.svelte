@@ -3,12 +3,12 @@
   // a module or a bare chip), then how it's fed (its power input, default voltage and a lower limit if wanted), its
   // notes, and the project settings it overrides (its log speed and stream uses: Hardware › Logs & buses).
   // In Scratch it may also be a Generic board: no library entry, only its voltage and a max (which it then needs).
-  import { api, type Ctl, type CtlSummary, type Profile, type Project, type ProjectController, type Revision } from '../../lib/api';
+  import { api, type Ctl, type CtlSummary, type Project, type ProjectController, type Revision } from '../../lib/api';
   import { range, volts } from '../../lib/controllers';
   import { KIND_WORDS, parseMv, parseNum } from '../../lib/projects';
 
-  type Props = { project: Project; rev: Revision; ctl?: ProjectController; types: CtlSummary[]; profiles: Profile[]; onsaved: (p: Project) => void; oncancel: () => void };
-  let { project, rev, ctl, types, profiles, onsaved, oncancel }: Props = $props();
+  type Props = { project: Project; rev: Revision; ctl?: ProjectController; types: CtlSummary[]; onsaved: (p: Project) => void; oncancel: () => void };
+  let { project, rev, ctl, types, onsaved, oncancel }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const c0 = ctl;
@@ -24,7 +24,6 @@
   let maxText = $state(c0?.max_mv != null ? (c0.max_mv / 1000).toFixed(2) : '');
   let notes = $state(c0?.notes ?? '');
   let wakeMa = $state(c0?.overrides.wake_threshold_ua != null ? String(c0.overrides.wake_threshold_ua / 1000) : '');
-  let profileId = $state<number | ''>(c0?.overrides.profile_id ?? '');
   let entry = $state<Ctl | null>(null);
   let busy = $state(false);
   let error = $state('');
@@ -64,7 +63,6 @@
     if (typeId === 'generic' && !maxText.trim()) return void (error = 'A Generic board needs its max voltage.');
     const overrides: Record<string, number> = {};
     if (wakeMa.trim()) overrides.wake_threshold_ua = parseNum(wakeMa) * 1000;
-    if (profileId !== '') overrides.profile_id = profileId;
     const body = {
       revision_id: rev.id, name: name.trim(), type_id: typeId === 'generic' ? null : typeId, power_input: inputs.length ? powerInput : '',
       voltage_mv: parseMv(voltsText), max_mv: maxText.trim() ? parseMv(maxText) : null, notes, overrides: { ...(ctl?.overrides.streams ? { streams: ctl.overrides.streams } : {}), ...(ctl?.overrides.log_baud != null ? { log_baud: ctl.overrides.log_baud } : {}), ...overrides },
@@ -94,7 +92,7 @@
           {#if list.length}<optgroup {label}>{#each list as t (t.id)}<option value={t.id}>{t.name}{t.flash_family ? '' : ' (no flash yet)'}</option>{/each}</optgroup>{/if}
         {/each}
       </select>
-      <span class="hint">{onlyBoards ? 'A second controller here is a dev board (one footprint, several boards)' : 'Settings → Library → Controllers has them all'}</span>
+      <span class="hint">{onlyBoards ? 'A second controller here is a dev board (one footprint, several boards)' : 'Library › Controllers has them all'}</span>
     </label>
     <label class="field">Name<input class="input" type="text" bind:value={name} maxlength="40" placeholder="C6 #1" /><span class="hint">This one board</span></label>
     {#if inputs.length}
@@ -111,12 +109,6 @@
     <label class="field">Limit<span class="input-unit"><input type="text" inputmode="decimal" bind:value={maxText} placeholder={input?.max_mv ? (input.max_mv / 1000).toFixed(2) : ''} /><span class="muted">V</span></span>
       <span class="hint">{input?.max_mv ? `Empty: the input's ${volts(input.max_mv)}` : 'Nothing goes above it'}</span></label>
     <label class="field">Wake threshold<span class="input-unit"><input type="text" inputmode="decimal" bind:value={wakeMa} placeholder={String(project.wake_threshold_ua / 1000)} /><span class="muted">mA</span></span><span class="hint">Empty: the project's</span></label>
-    <label class="field">Phase rules
-      <select class="input" bind:value={profileId}>
-        <option value="">the project's</option>
-        {#each profiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-      </select>
-    </label>
     <label class="field wide">Notes<textarea class="input" rows="2" bind:value={notes} placeholder="Light sensors not soldered on this one…"></textarea></label>
   </div>
   {#if entry && entry.kind !== 'board'}<p class="hint">A {KIND_WORDS[entry.kind]} on your own PCB: {rev.name} then has this one controller. Another chip goes in a sibling revision (3.A, 3.B).</p>{/if}

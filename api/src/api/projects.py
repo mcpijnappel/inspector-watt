@@ -11,8 +11,10 @@
   type from the sensor library, or none for a plain part such as a soil probe) and where it sits (I2C main bus or a
   switch port and address, SPI, or no bus). A revision compared with the one before it shows a part replaced,
   moved or removed. Two chips at one I2C address on the same bus are a clash.
-- Settings resolve project → revision → controller: the project sets the phase profile, wake threshold, log speed
-  and stream uses; a revision's and then a controller's `overrides` change what differs (resolve()).
+- Settings resolve project → revision → controller: the project sets the wake threshold, log speed and stream uses; a
+  revision's and then a controller's `overrides` change what differs (resolve()).
+- A project has its own phase rules (migration 019: a row in profiles with its project_id), copied from a preset in
+  the Library; a revision may have its own, a copy of the project's. A session is read with the rules of where it is.
 - A project lists its batteries (migration 018), one of them the default; a revision uses that one unless its
   `overrides.battery` picks another of them (battery_of()). Battery-life estimates use the revision's battery.
 
@@ -37,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import controllers as library
 from . import streams as stream_uses
 
-SETTINGS = ("profile_id", "wake_threshold_ua", "log_baud")  # the ones a revision or controller may override
+SETTINGS = ("wake_threshold_ua", "log_baud")  # the ones a revision or controller may override
 STATUSES = ("current", "old", "retired")
 SENSOR_BUSES = ("i2c", "spi", "none")
 SINGLE = ("mcu", "module")  # a revision on one of these has exactly one controller
@@ -54,7 +56,6 @@ class ProjectError(ValueError):
 # models -------------------------------------------------------------------------------------------------------------
 class Overrides(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    profile_id: int | None = None
     wake_threshold_ua: float | None = Field(None, gt=0, le=1e7)
     log_baud: int | None = Field(None, ge=300, le=12_000_000)
     streams: dict[str, dict] | None = Field(None, max_length=20)
@@ -71,7 +72,6 @@ class Battery(BaseModel):
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=60, pattern=NAME)
     notes: str = Field("", max_length=2000)
-    profile_id: int | None = None
     wake_threshold_ua: float = Field(5000, gt=0, le=1e7)
     log_baud: int = Field(115200, ge=300, le=12_000_000)
     streams: dict[str, dict] = Field(default_factory=dict, max_length=20)
@@ -89,6 +89,7 @@ class StreamsIn(BaseModel):
 
 class NewProjectIn(ProjectIn):
     revision: str = Field("Rev A", min_length=1, max_length=30, pattern=NAME)  # its first hardware revision
+    preset_id: int | None = None  # its phase rules start as a copy of this preset; None: without rules
 
 
 class PowerIn(BaseModel):
@@ -190,6 +191,8 @@ def resolve(project: dict, revision: dict | None = None, controller: dict | None
     levels = [("revision", (revision or {}).get("overrides") or {}), ("controller", (controller or {}).get("overrides") or {})]
     out: dict = {}
     src: dict = {}
+    own = (revision or {}).get("profile_id")  # the revision's own phase rules, else the project's
+    out["profile_id"], src["profile_id"] = (own, "revision") if own is not None else (project.get("profile_id"), "project")
     for k in SETTINGS:
         out[k], src[k] = project.get(k), "project"
         for lvl, o in levels:
@@ -504,8 +507,11 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 
 
 # the api ------------------------------------------------------------------------------------------------------------
-P_COLS = "id, name, notes, profile_id, wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at"
-R_COLS = "id, project_id, name, status, notes, overrides, sensors, power, created_at, updated_at"
+# profile_id: the phase rules (profiles), a project's, and the revision's own if it has them
+P_COLS = ("id, name, notes, (SELECT f.id FROM profiles f WHERE f.project_id = projects.id AND f.revision_id IS NULL) AS profile_id, "
+          "wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at")
+R_COLS = ("id, project_id, name, status, notes, (SELECT f.id FROM profiles f WHERE f.revision_id = revisions.id) AS profile_id, "
+          "overrides, sensors, power, created_at, updated_at")
 C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 
@@ -586,9 +592,13 @@ def setup(app, d: Deps) -> None:
             raise HTTPException(500, "the built-in Scratch project is missing (migration 017)")
         return r["id"], r["rid"]
 
-    async def check_profile(pid: int | None) -> None:
-        if pid is not None and not await q_one("SELECT id FROM profiles WHERE id = %s", (pid,)):
-            raise HTTPException(422, f"no phase profile {pid}")
+    async def new_rules(pid: int, rid: int | None, source: int | None) -> None:
+        """A project's phase rules, or a revision's own: a copy of a preset or of other rules; None: empty."""
+        if source is None:
+            await q_one("INSERT INTO profiles (name, project_id, revision_id) VALUES ('', %s, %s) RETURNING id", (pid, rid))
+        else:
+            await q_one("INSERT INTO profiles (name, project_id, revision_id, rules, types, wake_pattern) "
+                        "SELECT '', %s, %s, rules, types, wake_pattern FROM profiles WHERE id = %s RETURNING id", (pid, rid, source))
 
     async def counts(col: str) -> dict[int, dict]:
         return {r["k"]: r for r in await q_all(
@@ -607,7 +617,7 @@ def setup(app, d: Deps) -> None:
             "SELECT DISTINCT ON (controller_id) controller_id, id, name, started_at FROM sessions "
             "WHERE controller_id = ANY(%s) ORDER BY controller_id, id DESC", ([c["id"] for c in ctls],))}
         bench = await d.bench_id()
-        prof = await q_one("SELECT name FROM profiles WHERE id = %s", (p["profile_id"],)) if p["profile_id"] else None
+        prof = await q_one("SELECT rules FROM profiles WHERE id = %s", (p["profile_id"],))
         out_revs = []
         for i, r in enumerate(revs):
             mine = [c for c in ctls if c["revision_id"] == r["id"]]
@@ -627,7 +637,7 @@ def setup(app, d: Deps) -> None:
                              "single": any(v["type"]["kind"] in SINGLE for v in views),
                              "controllers": views, "sessions": (per_rev.get(r["id"]) or {}).get("n", 0)})
         out_revs.sort(key=lambda r: (STATUS_ORDER[r["status"]], -r["id"]))
-        return {**p, "profile_name": prof["name"] if prof else None, "revisions": out_revs,
+        return {**p, "phases": [x["name"] for x in (prof["rules"] if prof else [])], "revisions": out_revs,
                 "sessions": sum(r["sessions"] for r in out_revs)}
 
     async def bench_in(pid: int | None = None, rid: int | None = None, cid: int | None = None) -> bool:
@@ -693,16 +703,19 @@ def setup(app, d: Deps) -> None:
     @app.post("/api/projects")
     async def create_project(body: NewProjectIn, request: Request):
         people_only(request)
-        await check_profile(body.profile_id)
+        if body.preset_id is not None and not await q_one(
+                "SELECT id FROM profiles WHERE id = %s AND project_id IS NULL", (body.preset_id,)):
+            raise HTTPException(422, f"no preset {body.preset_id}")
         try:
             streams = check_streams(body.streams)
         except ProjectError as e:
             raise bad(e) from e
         if await q_one("SELECT id FROM projects WHERE lower(name) = lower(%s)", (body.name,)):
             raise HTTPException(409, "a project with that name exists")
-        p = await q_one("INSERT INTO projects (name, notes, profile_id, wake_threshold_ua, log_baud, streams) "
-                        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-                        (body.name, body.notes, body.profile_id, body.wake_threshold_ua, body.log_baud, Jsonb(streams)))
+        p = await q_one("INSERT INTO projects (name, notes, wake_threshold_ua, log_baud, streams) "
+                        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                        (body.name, body.notes, body.wake_threshold_ua, body.log_baud, Jsonb(streams)))
+        await new_rules(p["id"], None, body.preset_id)
         await q_one("INSERT INTO revisions (project_id, name, status) VALUES (%s, %s, 'current') RETURNING id",
                     (p["id"], body.revision))
         return await full(p["id"])
@@ -719,7 +732,6 @@ def setup(app, d: Deps) -> None:
         old = await get_project(pid)
         if old.get("scratch") and body.name != old["name"]:
             raise HTTPException(422, f"{old['name']} is built in: its name stays")
-        await check_profile(body.profile_id)
         try:
             streams = check_streams(body.streams)
         except ProjectError as e:
@@ -728,9 +740,9 @@ def setup(app, d: Deps) -> None:
             raise HTTPException(409, "a project with that name exists")
         if old["streams"] != streams and await bench_in(pid=pid) and await d.recording():
             raise HTTPException(409, "a session is recording on this project: stop it before changing the stream uses")
-        await q_one("UPDATE projects SET name = %s, notes = %s, profile_id = %s, wake_threshold_ua = %s, log_baud = %s, "
+        await q_one("UPDATE projects SET name = %s, notes = %s, wake_threshold_ua = %s, log_baud = %s, "
                     "streams = %s, updated_at = now() WHERE id = %s RETURNING id",
-                    (body.name, body.notes, body.profile_id, body.wake_threshold_ua, body.log_baud, Jsonb(streams), pid))
+                    (body.name, body.notes, body.wake_threshold_ua, body.log_baud, Jsonb(streams), pid))
         await refresh_bench(pid=pid)
         return await full(pid)
 
@@ -779,8 +791,8 @@ def setup(app, d: Deps) -> None:
     # revisions
     @app.post("/api/projects/{pid:int}/revisions")
     async def new_revision(pid: int, body: NewRevisionIn, request: Request):
-        """A new current revision, a copy of another (controllers, sensors, settings, power); the current one
-        becomes old."""
+        """A new current revision, a copy of another (controllers, sensors, settings, power, its own phase rules if
+        it has them); the current one becomes old."""
         people_only(request)
         p = await get_project(pid)
         if p.get("scratch"):
@@ -803,6 +815,8 @@ def setup(app, d: Deps) -> None:
             await q_all("INSERT INTO controllers (revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides) "
                         "SELECT %s, name, type_id, power_input, voltage_mv, max_mv, notes, overrides FROM controllers "
                         "WHERE revision_id = %s ORDER BY id RETURNING id", (r["id"], src["id"]))
+            if src["profile_id"] is not None:
+                await new_rules(pid, r["id"], src["profile_id"])
         return await full(pid)
 
     @app.put("/api/revisions/{rid:int}")
@@ -818,7 +832,6 @@ def setup(app, d: Deps) -> None:
             overrides = check_overrides(body.overrides)
         except (ProjectError, ValueError) as e:
             raise bad(e) from e
-        await check_profile(overrides.get("profile_id"))
         if overrides.get("battery") and overrides["battery"] not in {b["id"] for b in p["batteries"]}:
             raise HTTPException(422, "not one of the project's batteries")
         if await q_one("SELECT id FROM revisions WHERE project_id = %s AND lower(name) = lower(%s) AND id <> %s",
@@ -850,6 +863,31 @@ def setup(app, d: Deps) -> None:
         if n["n"] <= 1:
             raise HTTPException(409, "a project keeps at least one revision")
         await q_one("DELETE FROM revisions WHERE id = %s RETURNING id", (rid,))
+        return await full(r["project_id"])
+
+    @app.post("/api/revisions/{rid:int}/rules")
+    async def own_rules(rid: int, request: Request):
+        """Give a revision its own phase rules: a copy of the project's. Its sessions are read with them."""
+        people_only(request)
+        r = await get_revision(rid)
+        p = await get_project(r["project_id"])
+        if p.get("scratch"):
+            raise HTTPException(409, f"{p['name']} has one revision: edit the project's rules")
+        if r["profile_id"] is not None:
+            raise HTTPException(409, f"{r['name']} has its own rules already")
+        await new_rules(p["id"], rid, p["profile_id"])
+        await refresh_bench(rid=rid)
+        return await full(p["id"])
+
+    @app.delete("/api/revisions/{rid:int}/rules")
+    async def project_rules(rid: int, request: Request):
+        """A revision's own phase rules go: it and its sessions follow the project's again."""
+        people_only(request)
+        r = await get_revision(rid)
+        if r["profile_id"] is None:
+            raise HTTPException(404, f"{r['name']} follows the project's rules already")
+        await q_one("DELETE FROM profiles WHERE id = %s RETURNING id", (r["profile_id"],))
+        await refresh_bench(rid=rid)
         return await full(r["project_id"])
 
     # sensors
@@ -928,7 +966,6 @@ def setup(app, d: Deps) -> None:
             check_controller(body, t["kind"], power_inputs(t["kind"], t["body"], chip, r), others, scratch)
         except (ProjectError, ValueError) as e:
             raise bad(e) from e
-        await check_profile(overrides.get("profile_id"))
         return r, overrides
 
     @app.post("/api/projects/{pid:int}/controllers")

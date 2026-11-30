@@ -5,7 +5,7 @@
   // board again uses the same one. A powered board is switched off first, after asking; nothing switches on by itself.
   // Not while recording. Afterwards Scratch's Live opens.
   import { untrack } from 'svelte';
-  import ControllerForm from './settings/ControllerForm.svelte';
+  import ControllerForm from './library/ControllerForm.svelte';
   import { api, type Ctl, type CtlBody, type CtlSummary, type Project } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
   import { copyOf, range, volts } from '../lib/controllers';

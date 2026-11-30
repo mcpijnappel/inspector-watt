@@ -26,7 +26,7 @@ CONTROLLER = {"id": 1, "name": "C6 #1", "type": {"name": "XIAO ESP32C6", "kind":
 BENCH = {"controller": CONTROLLER, "revision": {"id": 9, "name": "Rev B", "status": "current"},
          "project": {"id": 4, "name": "Garden node"}, "settings": CONTROLLER["settings"], "from": CONTROLLER["from"],
          "label": "Garden node · C6 #1"}
-PROJECT = {"id": 4, "name": "Garden node", "notes": "", "profile_id": 1, "profile_name": "Default", "wake_threshold_ua": 5000,
+PROJECT = {"id": 4, "name": "Garden node", "notes": "", "profile_id": 1, "phases": ["Boot", "Sleep"], "wake_threshold_ua": 5000,
            "log_baud": 115200, "streams": {}, "sessions": 3, "revisions": [
                {"id": 9, "name": "Rev B", "status": "current", "before": "Rev A", "notes": "", "overrides": {}, "power": None,
                 "sessions": 3, "single": False, "controllers": [CONTROLLER], "removed": [{"label": "TCA9548A"}],
@@ -216,7 +216,7 @@ def test_only_safe_writes():
                  ("POST", "/api/projects"), ("PUT", "/api/projects/1"), ("DELETE", "/api/projects/1"),
                  ("POST", "/api/projects/1/revisions"), ("PUT", "/api/revisions/1"), ("POST", "/api/projects/1/controllers"),
                  ("PUT", "/api/projects/1/controllers/2"), ("DELETE", "/api/revisions/1"),
-                 ("DELETE", "/api/profiles/1"), ("POST", "/api/device/sessions/save-buffer"),
+                 ("DELETE", "/api/profiles/1"), ("PATCH", "/api/sessions/3"), ("POST", "/api/revisions/1/rules"), ("POST", "/api/device/sessions/save-buffer"),
                  ("POST", "/api/flash"), ("GET", "/api/flash/settings"), ("POST", "/api/flash/1/answer"),
                  ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"),
                  ("POST", "/api/device/sources/usb/send"), ("PUT", "/api/streams"), ("POST", "/api/modules/analyzer/lines"),
@@ -230,7 +230,7 @@ def test_only_safe_writes():
                  ("POST", "/api/controllers/5/restore"), ("DELETE", "/api/controllers/5"), ("PUT", "/api/controllers")]:
         assert not allowed(m, p), (m, p)
     for m, p in [("PUT", "/api/profiles/1"), ("POST", "/api/profiles"), ("POST", "/api/sessions/3/phases/test"),
-                 ("POST", "/api/sessions/3/types/test"), ("PATCH", "/api/sessions/3"), ("GET", "/api/flash/jobs"),
+                 ("POST", "/api/sessions/3/types/test"), ("GET", "/api/flash/jobs"),
                  ("GET", "/api/flash/3"), ("POST", "/api/agents/requests"), ("GET", "/api/agents/requests/3"),
                  ("POST", "/api/agents/actions"), ("POST", "/api/chips"), ("PUT", "/api/chips/3"),
                  ("PUT", "/api/revisions/1/sensors"), ("PUT", "/api/revisions/1/bus-chips"), ("POST", "/api/modules/analyzer/decode"),
@@ -442,7 +442,7 @@ def test_project_tools(calls):
     r = run(server.project_list())
     assert r["bench"]["controller"] == "C6 #1" and r["projects"][0]["revisions"] == ["Rev B (current)", "Rev A (retired)"]
     g = run(server.project_get("garden node"))
-    assert [x["name"] for x in g["revisions"]] == ["Rev B", "Rev A"] and g["settings"]["profile"] == "Default"
+    assert [x["name"] for x in g["revisions"]] == ["Rev B", "Rev A"] and g["settings"]["phases"] == ["Boot", "Sleep"]
     c = g["revisions"][0]["controllers"][0]
     assert c["limit_mv"] == 4200 and c["from"]["wake_threshold_ua"] == "project" and c["flash"] == "esp32"
     assert [x["name"] for x in run(server.project_get("4", revision="rev a"))["revisions"]] == ["Rev A"]
