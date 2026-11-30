@@ -12,7 +12,7 @@ from capture.instruments import PROVIDE_KINDS, DeviceError
 from capture.power import Power
 from capture.recorder import SessionConfig
 from capture.service import CaptureService
-from capture.sessions import SessionError, SessionManager
+from capture.sessions import SessionManager
 
 
 def wait_for(cond, timeout=8.0):
@@ -185,22 +185,12 @@ class FakeStore:
     row = None
 
 
-def test_recording_without_a_meter_is_refused_for_now(tmp_path):
-    svc = CaptureService(Config(ppk2_port="", uart_port="", usb_port="", ring_seconds=10, data_dir=str(tmp_path)))
-    mgr = SessionManager(svc, FakeStore(), tmp_path, 0)
-    with pytest.raises(SessionError, match="no current meter on this bench"):
-        mgr.start_session("t", SessionConfig(voltage_mv=3700))
-    with pytest.raises(SessionError, match="no current meter on this bench"):
-        mgr.save_range("t", 0, 100_000)
-    assert mgr.active is None and mgr._try_recover()
-
-
 def test_an_interrupted_recording_resumes_at_once_when_the_meter_is_gone_for_good(tmp_path):
     """PPK2_PORT= was set while a recording ran: it resumes (and can be stopped) without waiting for a PPK2."""
     from datetime import datetime, timezone
     svc = CaptureService(Config(ppk2_port="", uart_port="", usb_port="", ring_seconds=10, data_dir=str(tmp_path)))
     store = FakeStore()
-    store.row = {"id": 7, "name": "t", "kind": "soak", "charge_c": 0.5, "measured_s": 1.0, "n_samples": 100_000,
+    store.row = {"id": 7, "name": "t", "kind": "soak", "signals": [{"kind": "current", "id": "ppk2", "label": "PPK2"}], "charge_c": 0.5, "measured_s": 1.0, "n_samples": 100_000,
                  "started_at": datetime.fromtimestamp(time.time() - 5, timezone.utc), "clock_points": [],
                  "config": SessionConfig(kind="soak", voltage_mv=3300).to_dict()}
     mgr = SessionManager(svc, store, tmp_path, 0)

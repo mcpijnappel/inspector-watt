@@ -87,7 +87,7 @@ class RecordingStore(FakeStore):
     def ping(self):
         return True
 
-    def create_session(self, name, kind, started_at, config, notes):
+    def create_session(self, name, kind, started_at, config, notes, signals):
         self.created.append((name, kind, config))
         return 42
 

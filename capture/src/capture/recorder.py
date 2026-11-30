@@ -8,6 +8,9 @@ Every tick it takes the new samples from the ring buffer and produces:
 - the lines of every serial source whose use is main or extra, mapped onto the session timeline and tagged with the
   source.
 
+A recording without current (`current` False) has only the last of these and the clock points: it goes on with the
+timeline and looks at no sample, also when a meter is plugged in while it runs (what it records is fixed at its start).
+
 The recorder works in stream indices (ring buffer positions); session index = stream index - s0.
 It never talks to the database itself: tick() returns a batch, the session manager writes it.
 """
@@ -40,7 +43,7 @@ MAX_BINS_PER_TICK = 6000  # 60 s; limits the work per tick when catching up
 
 @dataclass
 class SessionConfig:
-    kind: str = "soak"  # detail | soak
+    kind: str | None = "soak"  # detail | soak: how much of the current is kept (None: a recording without current)
     voltage_mv: int | None = None  # set + board on at start (and again after a dropout) when given
     dut_power: bool = True
     wake_threshold_a: float = 500e-6
@@ -55,7 +58,13 @@ class SessionConfig:
     battery: dict | None = None  # battery emulation (battery.BatteryConfig as a dict); None = fixed voltage
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        return d if self.kind is not None else {k: d[k] for k in ("kind", "uart_baud", "main_log", "max_duration_s")}
+
+    def without_current(self) -> SessionConfig:
+        """What's left of it for a recording without current: nothing about current, and nothing it would power."""
+        return SessionConfig(kind=None, dut_power=False, auto_restore=False, uart_baud=self.uart_baud,
+                             main_log=self.main_log, max_duration_s=self.max_duration_s)
 
     @classmethod
     def from_dict(cls, d: dict) -> SessionConfig:
@@ -63,7 +72,8 @@ class SessionConfig:
 
 
 def new_batch() -> dict:
-    """progress: (samples processed, charge, seconds with current); clock: the clock points when they changed."""
+    """progress: (samples processed, charge (None: without current), seconds with current); clock: the clock points
+    when they changed."""
     return {"rollups": [], "lines": [], "events": [], "segments": [], "progress": None, "clock": None}
 
 
@@ -142,7 +152,7 @@ class SessionRecorder:
     def __init__(self, session_id: int, started_at: datetime, s0: int, first_idx: int, cfg: SessionConfig,
                  ring: RingBuffer, sources: dict[str, Source], cursors: dict[str, int] | None, data_dir: Path,
                  min_free_bytes: int = 10 * 2**30, charge_c: float = 0.0, mantissa_bits: int = 23,
-                 measured_s: float = 0.0, clock_points: list | None = None):
+                 measured_s: float = 0.0, clock_points: list | None = None, current: bool = True):
         """sources: the capture service's serial sources (the live dict: one can appear while recording). cursors:
         per source, the last line already taken (default: none of the lines so far)."""
         assert (first_idx - s0) % BIN == 0, "bins must be aligned to the session start"
@@ -152,6 +162,7 @@ class SessionRecorder:
         self.first = first_idx  # where this recorder began (later than s0 after a restart of capture)
         self.cursor = first_idx
         self.cfg = cfg
+        self.current = current  # it records current
         self.ring = ring
         self.sources = sources
         self.cursors = {sid: (cursors or {}).get(sid, src.log.last_seq) for sid, src in list(sources.items())}
@@ -177,6 +188,8 @@ class SessionRecorder:
 
     def _open_streams(self, idx: int) -> None:
         self._streams = []
+        if not self.current:
+            return
         if self.cfg.kind == "detail":
             s = RawStream("detail")
             s.open(idx)
@@ -237,6 +250,11 @@ class SessionRecorder:
         batch = new_batch()
         ring = self.ring
 
+        if not self.current:
+            limit = ring.end if self.stop_at is None else min(ring.end, self.stop_at)
+            self.cursor += max(0, limit - self.cursor) // BIN * BIN
+            return self._finish_tick(batch)
+
         if self.cursor < ring.start:  # fell behind the ring buffer (or a very long dropout)
             new = ring.start + (-(ring.start - self.s0)) % BIN
             lost_to = min(new, ring.data_end)  # what follows has no data anyway (its own gap event says why)
@@ -268,12 +286,16 @@ class SessionRecorder:
             self._open_gap(batch)
 
         self._write_raw(batch, final)
+        return self._finish_tick(batch)
+
+    def _finish_tick(self, batch: dict) -> dict:
+        """What every recording has, with or without current: lines, events from outside, progress, the clock."""
         self._collect_lines(batch)
         with self._notes_lock:
             notes, self._notes = self._notes, []
         for n in notes:
             batch["events"].append(self._event(n["kind"], n["start"], n["end"], data=n["data"], module=n.get("module")))
-        batch["progress"] = (self.processed_samples, self.charge_c, self.measured_s)
+        batch["progress"] = (self.processed_samples, self.charge_c if self.current else None, self.measured_s)
         if self._clock_changed:
             self._clock_changed = False
             batch["clock"] = [list(p) for p in self.clock.points]
@@ -281,7 +303,7 @@ class SessionRecorder:
 
     def _open_gap(self, batch: dict) -> None:
         """The recording ends (here) while the meter gives no samples: its gap ends here too."""
-        gap = self.missing()
+        gap = self.missing() if self.current else None
         if gap is None:
             return
         start = max(gap[0], self.first)

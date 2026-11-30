@@ -3,7 +3,8 @@
 // only shapes the cycles for the charts and steppers, and totals a single cycle per phase.
 import type { CycleRow, PhasesResult, TypeResult, TypeSummary } from './api';
 
-export type FlatPhase = { rule: number; t: number; end_t: number; charge: number; mean: number | null; peak: number | null; ci: number };
+/** charge null: the session has no current. */
+export type FlatPhase = { rule: number; t: number; end_t: number; charge: number | null; mean: number | null; peak: number | null; ci: number };
 
 /** One cycle of a type: a run of phases, possibly over several wakes (a period) or part of one (a stretch). */
 export type Instance = {
@@ -12,7 +13,8 @@ export type Instance = {
   t0: number;
   t1: number;
   dur: number;
-  charge: number;
+  /** null: the session has no current. */
+  charge: number | null;
   /** The wakes (cycle rows) it covers, first and last. */
   first: number;
   last: number;
@@ -40,10 +42,14 @@ export function flatPhases(cycles: CycleRow[]): FlatPhase[] {
   return out;
 }
 
+/** The charges together; null when there is none to add (a session without current). */
+export const addCharge = (ps: { charge: number | null }[]): number | null =>
+  ps.reduce<number | null>((a, p) => (a == null || p.charge == null ? null : a + p.charge), 0);
+
 function instance(k: number, phases: FlatPhase[], ok: boolean): Instance {
   const t0 = phases[0].t;
   const t1 = phases[phases.length - 1].end_t;
-  return { k, t0, t1, dur: t1 - t0, charge: phases.reduce((a, p) => a + p.charge, 0), first: phases[0].ci, last: phases[phases.length - 1].ci, phases, ok };
+  return { k, t0, t1, dur: t1 - t0, charge: addCharge(phases), first: phases[0].ci, last: phases[phases.length - 1].ci, phases, ok };
 }
 
 function fromResult(flat: FlatPhase[], r: TypeResult): TypeView {
@@ -87,7 +93,7 @@ export function statsFor(res: PhasesResult | null | undefined, key: string): Typ
 
 /** A row of a phase table. dur/mean: over the cycles that have the phase (seen of n); charge: per cycle over all n,
  *  so the rows add up; times: how often it occurs in a cycle that has it (periods). */
-export type PhaseRowView = { rule: number; seen: number; n: number; dur: number | null; mean: number | null; charge: number; times: number; peak: number | null };
+export type PhaseRowView = { rule: number; seen: number; n: number; dur: number | null; mean: number | null; charge: number | null; times: number; peak: number | null };
 
 /** The api's per-phase averages of a type as table rows. */
 export function avgRows(s: TypeSummary | undefined): PhaseRowView[] {
@@ -100,9 +106,9 @@ export function cycleRows(x: Instance, nRules: number): PhaseRowView[] {
   return Array.from({ length: nRules }, (_, rule) => {
     const ps = x.phases.filter((p) => p.rule === rule);
     const d = ps.reduce((a, p) => a + p.end_t - p.t, 0);
-    const q = ps.reduce((a, p) => a + p.charge, 0);
+    const q = addCharge(x.phases) == null ? null : addCharge(ps);
     const peaks = ps.map((p) => p.peak).filter((v): v is number => v != null);
-    return { rule, seen: ps.length ? 1 : 0, n: 1, dur: ps.length ? d : null, mean: d > 0 ? q / d : null, charge: q, times: ps.length || 1, peak: peaks.length ? Math.max(...peaks) : null };
+    return { rule, seen: ps.length ? 1 : 0, n: 1, dur: ps.length ? d : null, mean: d > 0 && q != null ? q / d : null, charge: q, times: ps.length || 1, peak: peaks.length ? Math.max(...peaks) : null };
   });
 }
 
@@ -111,10 +117,16 @@ export type UnitRow = CycleRow & { wakeIndex: number };
 export function asCycleRow(x: Instance): UnitRow {
   return {
     i: x.k, t: x.t0, end_t: x.t1, closed: true, complete: x.ok, charge_c: x.charge,
-    mean_a: x.dur > 0 ? x.charge / x.dur : null,
+    mean_a: x.dur > 0 && x.charge != null ? x.charge / x.dur : null,
     phases: x.phases.map((p) => [p.rule, p.t, p.end_t, p.charge, p.mean, p.peak, 1]),
     wakeIndex: x.first,
   };
+}
+
+/** The typical cycle of a type by how long it takes: what two sessions are compared by when one has no charge. */
+export function typicalByDuration(v: TypeView | undefined): number | null {
+  const xs = v ? usable(v).sort((a, b) => a.dur - b.dur) : [];
+  return xs.length ? xs[Math.floor(xs.length / 2)].k : v?.instances.length ? 0 : null;
 }
 
 /** The typical cycle of a type (median charge, from the api); with `not`, a usable one next to it instead. */

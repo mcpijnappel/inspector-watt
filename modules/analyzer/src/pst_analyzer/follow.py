@@ -7,6 +7,8 @@ wake" (post_ms) past its end; it's decoded from the buffer once that has passed,
 "Decode last 30 s" does (capture stores them with the recording). A wake still going on is decoded in pieces as it
 goes, and so is "all of it", so nothing falls out of the buffer first.
 
+A recording without current has no wakes to decode around: "around each wake" decodes all of it then.
+
 Pieces: [a, b) is decoded with OVERLAP_S more on each side and keeps the messages that start inside it, so a message
 across a cut is neither lost nor kept twice. Each decoded stretch is also sent as a "bus_window" event (how many
 messages; or `missed` and why: the analyzer wasn't streaming, the data had left the buffer), so the session can tell
@@ -79,7 +81,7 @@ class Follower:
         if feed is None:
             return
         rec = feed.get("recording")
-        mode = self.a.values.get("record", "wakes")
+        mode = self.mode(rec)
         first, self.fresh = self.fresh, False
         if rec is None or mode == "off" or not self.a.values.get("enabled", True):
             if self.session is not None and rec is None:
@@ -107,6 +109,11 @@ class Follower:
         if stop is not None and all(self.done_t is not None and b <= self.done_t for _, b in windows):
             self.finished = True
             log.info("recording %s: done (%s)", self.session, self.brief())
+
+    def mode(self, rec: dict | None) -> str:
+        """What to decode of it: "wakes", "all" or "off" (the setting; a recording without current has no wakes)."""
+        mode = self.a.values.get("record", "wakes")
+        return "all" if mode == "wakes" and rec is not None and not rec.get("current", True) else mode
 
     def _add(self, w: list[float]) -> None:
         if self.windows and w[0] <= self.windows[-1][1]:

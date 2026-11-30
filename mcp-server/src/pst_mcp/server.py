@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .client import Api, ApiError
 from .hardware import HW_ANNOTATIONS, HW_META, Hardware
-from .jobs import NO_METER, NO_POWER, NO_RECORDING, Jobs
+from .jobs import NO_METER, NO_POWER, Jobs
 from .modules import Modules
 
 INSTRUCTIONS = """\
@@ -27,8 +27,9 @@ analyse recordings and the live measurement.
 Instruments: a bench has the ones the user owns, and none of them is required: the PPK2 (current, power), a UART adapter,
 the board's own USB, a logic analyzer (UART, I2C, SPI). live_status lists the ones this bench has, how each is doing and
 what it provides. One the bench doesn't have isn't broken: don't tell the user to connect it unless they ask how to get
-what it gives. Without a current meter there is no current, charge or battery life live and recording isn't possible yet,
-but the serial logs and bus messages are there; when nothing can switch the board's power, the power tools are gone.
+what it gives. Without a current meter everything but current works, live and recorded: the serial logs, bus messages,
+phases, cycles and their durations, resets, wake reasons. When nothing can switch the board's power, the power tools are
+gone.
 
 Hardware (board power, voltage, measuring, recording, the board's USB console) only when the user has switched on
 "Hardware control" in the tracker (Settings → Agents); otherwise those tools don't exist and you ask the user.
@@ -44,7 +45,10 @@ usb = the board's own USB, a module's like analyzer:uart0). One of them is the m
 and wake reasons read it, and log tools use it unless you name a `source` (get_session lists them).
 
 Concepts:
-- session: one recording ("detail" keeps every sample; "soak" keeps 10 ms summaries plus raw data around wakes).
+- session: one recording. `recorded` says what it stored (current, log, I2C, ...), fixed when it started. With current,
+  "detail" keeps every sample and "soak" 10 ms summaries plus raw data around wakes. A session without current has no
+  kind, and everything about current (average, charge, wakes, battery life) is empty (null): it wasn't measured, so it's
+  not 0. Its phases, cycles, durations, resets and wake reasons are as good as any other's: compare durations with it.
 - phase rules: each project has its own (a revision may have its own too), and its sessions are read with them; the
   Library has presets to copy from. A phase starts at the first log line matching its rule; the first rule starts a
   new cycle (usually a wake). Each phase runs until the next phase starts. The "Default" preset finds plain
@@ -56,7 +60,8 @@ Concepts:
 - cycle types (with the phase rules): kinds of cycles. A type begins at a phase and runs until the next begin, or until
   its end phase ("stretch", e.g. Connect + upload). "must" / "exclude" keep only cycles with / without some phases;
   "woken_by" keeps only cycles with a wake reason (Timer, an interrupt, ...).
-  "All wakes" is every cycle. A cycle is "complete" (used in averages) when it ended and has no data gaps.
+  "All wakes" is every cycle. A cycle is "complete" (used in averages) when it ended and has no data gaps (in a
+  session without current: gaps in its log).
 - wake reason: what woke the board, from the firmware's log line (the rules' wake_pattern).
 - unexpected resets: every reset in the serial log except deep-sleep wakes and power-ons the tracker caused
   (brownout, watchdog, crash, software reset e.g. after an update, power lost); get_session groups them.
@@ -134,6 +139,9 @@ Source = Annotated[str | None, Field(pattern=r"^[a-z0-9_-]+(:[a-z0-9_-]+)?$",
                                                  "(default: the main log)")]
 
 
+NO_CURRENT = "this session recorded no current (see `recorded`): its log, phases, cycles and durations are there"
+
+
 def iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds") if ts else None
 
@@ -149,8 +157,9 @@ async def list_sessions(
     kind: Annotated[Literal["detail", "soak"] | None, Field(description="Only this kind")] = None,
     limit: Annotated[int, Field(ge=1, le=200)] = 20,
 ) -> dict:
-    """Recorded sessions, newest first: name, kind, start, duration, average current, charge, project, revision,
-    controller (the board), wakes."""
+    """Recorded sessions, newest first: name, what was recorded (recorded: current, log, I2C, ...), kind, start, duration,
+    average current, charge, project, revision, controller (the board), wakes. One without current has no kind, average,
+    charge or wakes (null), but a number of cycles."""
     rows = await api.get("/api/sessions")
     out = []
     for s in rows:
@@ -167,9 +176,10 @@ async def list_sessions(
             continue
         out.append({
             "id": s["id"], "name": s["name"], "kind": s["kind"], "status": s["status"], "started_at": s["started_at"],
-            "duration_s": s.get("duration_s"), "avg_current_a": s.get("avg_current_a"), "charge_c": s.get("charge_c"),
+            "recorded": s.get("recorded"), "duration_s": s.get("duration_s"), "avg_current_a": s.get("avg_current_a"), "charge_c": s.get("charge_c"),
             "project": s.get("project_name"), "revision": s.get("revision_name"), "controller": s.get("controller_name"),
             "profile_id": s.get("profile_id"), "wakes": s.get("wakes"),
+            **({"cycles": s["cycles"]} if s.get("cycles") is not None else {}),
             **({"notes": s["notes"][:300]} if s.get("notes") else {}),
         })
     return {"sessions": out[:limit], "total": len(out)}
@@ -177,12 +187,12 @@ async def list_sessions(
 
 @mcp.tool()
 async def get_session(session_id: SessionId) -> dict:
-    """One session: settings (voltage, kind, battery emulation, ...; config.bench: the project's settings that
+    """One session: what it recorded (recorded, in words; signals: which source), settings (voltage, kind, battery emulation, ...; config.bench: the project's settings that
     applied when it started), project, revision and controller, notes, event counts, stored data, its
     serial logs (log_sources: id, lines, which is the main log), unexpected board resets (grouped by kind and the log line before them), and per cycle type how many cycles it
     has and what woke them."""
     s = await api.get(f"/api/sessions/{session_id}")
-    out = {k: s.get(k) for k in ("id", "name", "kind", "status", "started_at", "stopped_at", "duration_s", "avg_current_a",
+    out = {k: s.get(k) for k in ("id", "name", "recorded", "signals", "kind", "status", "started_at", "stopped_at", "duration_s", "avg_current_a",
                                  "charge_c", "notes", "project_name", "revision_name", "controller_name", "profile_id", "config", "events", "log_sources", "raw",
                                  "resets")}
     try:
@@ -198,7 +208,7 @@ async def get_session(session_id: SessionId) -> dict:
 @mcp.tool()
 async def range_stats(session_id: SessionId, start_s: StartS = None, end_s: EndS = None) -> dict:
     """Average, charge, peak and minimum current over a time range of a session (exact from raw samples when
-    they're stored there, else from summaries), plus the wakes in it."""
+    they're stored there, else from summaries), plus the wakes in it. All null in a session without current."""
     return await api.get(f"/api/sessions/{session_id}/stats", start_s=start_s, end_s=end_s)
 
 
@@ -214,6 +224,7 @@ async def current_over_time(
     rows = [[round(x, 6), mean[i], mn[i] if i < len(mn) else None, mx[i] if i < len(mx) else None] for i, x in enumerate(xs)]
     step = max(1, len(rows) // points)
     return {"start_s": t.get("start_s"), "end_s": t.get("end_s"), "source": t.get("source"),
+            **({"note": NO_CURRENT} if t.get("source") == "none" else {}),
             "columns": ["t_s", "mean_a", "min_a", "max_a"], "rows": rows[::step][:points]}
 
 
@@ -255,8 +266,9 @@ async def cycle_summary(
     cycle_type: Annotated[str | None, Field(description="One cycle type by name (default: all wakes and every type)")] = None,
 ) -> dict:
     """Cycles of a session per cycle type: count, typical / p10-p90 duration and charge, average current, what woke
-    them (woken_by: reason -> count), a per-phase table (in how many cycles, duration, charge per cycle, share) and
-    unusual cycles (index, start)."""
+    them (woken_by: reason -> count), a per-phase table (in how many cycles, duration, charge per cycle, share of the
+    charge, time_share) and unusual cycles (index, start). Without current the charges are null, and the typical and the
+    unusual cycles go by duration."""
     return await api.get(f"/api/sessions/{session_id}/cycles", type=cycle_type)
 
 
@@ -279,7 +291,7 @@ async def battery_life(
     cycle_type: Annotated[str | None, Field(description="What if: this whole-wake type happens every N wakes")] = None,
     every_n_wakes: Annotated[float | None, Field(ge=1, description="N for cycle_type")] = None,
 ) -> dict:
-    """Battery life from the session's measured mix of wakes, and optionally a what-if."""
+    """Battery life from the session's measured mix of wakes, and optionally a what-if. Null in a session without current."""
     return await api.request("GET", f"/api/sessions/{session_id}/battery", params={
         "capacity_mah": capacity_mah, "sleep_s": sleep_s, "without": without_phases or None,
         "type": cycle_type, "every": every_n_wakes})
@@ -291,7 +303,7 @@ async def live_status() -> dict:
     """Right now: the instruments on this bench (how each is doing, what it provides), the current meter (connected,
     measuring; null: this bench has none), the board's power (what powers it, whether it can be switched from here, on,
     voltage, limit), the board on the bench (project, revision, controller), the serial logs (each source's use: main,
-    extra, bus or off; which one is the main log), and the session being recorded (if any)."""
+    extra, bus or off; which one is the main log), and the session being recorded (if any; recorded: what it stores)."""
     st = await api.get("/api/device/status")
     m, p = st.get("meter"), st.get("power") or {}
     sources = st.get("sources") or {}
@@ -312,11 +324,17 @@ async def live_status() -> dict:
         "serial_logs": {sid: {k: v for k, v in src.items() if k in ("label", "use", "connected", "baud", "lines", "error")}
                         for sid, src in sources.items()},
         "main_log": st.get("main_log"),
-        "recording": sess.get("session") if sess.get("active") else None,
+        "recording": _recording_brief(sess["session"], m) if sess.get("active") else None,
         "idle_power_off": st.get("idle_power_off"),
         "usb": usb_brief(sources.get("usb")),
         "last_flash": flash_brief(st.get("flash")),
     }
+
+
+def _recording_brief(s: dict, meter: dict | None) -> dict:
+    """The running recording, and a word when a meter was plugged in after it started: that isn't recorded."""
+    late = meter and meter.get("connected") and not any(x["kind"] == "current" for x in s.get("signals") or [])
+    return {**s, **({"note": f"{meter['label']} connected: stop and start again to record its current"} if late else {})}
 
 
 def _bench_brief(b: dict | None) -> dict | None:
@@ -967,13 +985,6 @@ async def _power_status() -> tuple[dict, bool]:
     return p, bool((st.get("meter") or {}).get("streaming"))
 
 
-async def _need_meter(reason: str) -> dict:
-    st = await _status()
-    if st.get("meter") is None:
-        raise ApiError(reason)
-    return st
-
-
 def _power_brief(st: dict) -> dict:
     p = st.get("power") or {}
     return {"board_power": p.get("on"), "voltage_mv": p.get("voltage_mv"), "measuring": (st.get("meter") or {}).get("streaming"),
@@ -1049,9 +1060,10 @@ async def measuring(
     on: Annotated[bool, Field(description="true = the current meter measures, false = it stops")],
     ctx: Context | None = None,
 ) -> dict:
-    """Start or stop measuring (the current meter's stream). Recording needs it on; the board's power doesn't change."""
+    """Start or stop measuring (the current meter's stream). Recording current needs it on; the board's power doesn't change."""
     async def act():
-        await _need_meter(NO_METER)
+        if (await _status()).get("meter") is None:
+            raise ApiError(NO_METER)
         await api.hardware("POST", "/api/device/meter/stream", {"on": on})
         return _power_brief(await _status())
     return await hw.run(ctx, "measuring", {"on": on}, act)
@@ -1073,15 +1085,30 @@ async def start_recording(
     voltage_mv: Annotated[int | None, Field(ge=800, le=5000, description="Default: as last time / the device's")] = None,
     max_duration_s: Annotated[float | None, Field(gt=0, description="Stop by itself after this long")] = None,
     notes: Annotated[str, Field(max_length=2000)] = "",
+    without_current: Annotated[bool, Field(description="Only when the bench's current meter isn't connected, and the user "
+                                                       "wants to record anyway: the logs and buses")] = False,
     ctx: Context | None = None,
 ) -> dict:
-    """Start a recording with the last recording's settings (like the web UI's Record), changing only what you
-    give. Powers the board at the session voltage. Needs a current meter, and a board on the bench (live_status: bench): the session
-    belongs to its project (Scratch for a quick test)."""
-    args = {"name": name, "kind": kind, "voltage_mv": voltage_mv, "max_duration_s": max_duration_s}
+    """Start a recording. On a bench with a current meter: with the last recording's settings (like the web UI's Record),
+    changing only what you give, and it powers the board at the session voltage. On a bench without one it records the
+    logs and buses (kind and voltage don't apply); what it stores is fixed at the start. Needs a board on the bench
+    (live_status: bench): the session belongs to its project (Scratch for a quick test)."""
+    args = {"name": name, "kind": kind, "voltage_mv": voltage_mv, "max_duration_s": max_duration_s,
+            **({"without_current": True} if without_current else {})}
 
     async def act():
-        await _need_meter(NO_RECORDING)
+        m = (await _status()).get("meter")
+        if m is None or without_current:
+            body = {"name": name, "notes": notes, **({"max_duration_s": max_duration_s} if max_duration_s else {}),
+                    **({"without_current": True} if without_current else {})}
+            try:
+                r = await api.hardware("POST", "/api/sessions", body)
+            except ApiError as e:
+                raise _no_bench(e) from e
+            return {"recording": r.get("session"), "settings": {"max_duration_s": max_duration_s}}
+        if not m.get("connected"):
+            raise ApiError(f"the {m.get('label') or 'current meter'} is set up but not connected: ask the user to plug it in, or "
+                           "whether to record without current (without_current)")
         last = await api.get("/api/last-session-config") or {}
         body = {k: v for k, v in (last.get("config") or {}).items() if v is not None}
         body.update({"name": name, "notes": notes, "kind": kind or body.get("kind") or "detail"})
@@ -1116,17 +1143,19 @@ async def save_live_range(
     notes: Annotated[str, Field(max_length=2000)] = "",
     ctx: Context | None = None,
 ) -> dict:
-    """Keep the last N seconds of the live measurement (and its serial log) as a session, without recording. Like
-    a recording it needs a board on the bench, and belongs to its project."""
+    """Keep the last N seconds of the live measurement (and its serial log) as a session, without recording; when nothing
+    was measured in them, only the log. Like a recording it needs a board on the bench, and belongs to its project."""
     async def act():
-        b = (await _need_meter(NO_RECORDING)).get("buffer") or {}
+        st = await _status()
+        b = st.get("buffer") or {}
         end = b.get("end_idx", 0)
         start = max(b.get("start_idx", 0), end - round(seconds / b.get("sample_period_s", 1e-5)))
         if end - start < 10:
             raise ApiError("no live data yet: capture just started")
         try:
             return await api.hardware("POST", "/api/device/sessions/save-buffer",
-                                      {"name": name, "start_idx": start, "end_idx": end, "notes": notes})
+                                      {"name": name, "start_idx": start, "end_idx": end, "notes": notes,
+                                       **({} if (st.get("meter") or {}).get("connected") else {"without_current": True})})
         except ApiError as e:
             raise _no_bench(e) from e
     return await hw.run(ctx, "save_live_range", {"name": name, "seconds": seconds}, act)

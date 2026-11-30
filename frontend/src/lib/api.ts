@@ -73,10 +73,17 @@ export type SourceStatus = { id: string; kind: 'serial'; label: string; use: Sou
 /** A serial port read all the time (the UART adapter). */
 export type SerialPortStatus = SourceStatus & { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number };
 
+/** One of the signals a recording stores: current (id: the meter), voltage, serial (a log: its source), bus. */
+export type Signal = { kind: 'current' | 'voltage' | 'serial' | 'bus'; id: string; label: string };
+/** How much of the current is kept; null: a recording without current. */
+export type SessionKind = 'detail' | 'soak' | null;
+
 export type ActiveSession = {
   id: number;
   name: string;
-  kind: 'detail' | 'soak';
+  kind: SessionKind;
+  /** What it records, fixed at its start (lib/signals.ts). */
+  signals: Signal[];
   started_at: string;
   config: Record<string, unknown>;
   s0: number;
@@ -85,7 +92,8 @@ export type ActiveSession = {
   /** Seconds with current (the duration also counts gaps): averages divide by this. */
   measured_s: number;
   lag_s: number;
-  charge_c: number;
+  /** null: it records no current. */
+  charge_c: number | null;
   awake: boolean;
   wakes: number;
   segments: number;
@@ -210,6 +218,17 @@ export type SessionForm = {
   battery?: BatteryForm | null;
 };
 
+/** A recording without current: only what applies. without_current: this bench has a meter, but it isn't connected. */
+export type PlainForm = { name: string; notes: string; max_duration_s: number | null; without_current?: boolean };
+/** What a recording started now would store (GET /api/record/signals); recorded: in words. */
+export type RecordSignals = { meter: 'ready' | 'offline' | 'none'; signals: Signal[]; recorded: string[] };
+/** The phases and cycles in the live buffer, in stream seconds (GET /api/live/cycles). phases: [rule, t, end_t]. */
+export type LiveCycles = {
+  profile: { id: number; name: string } | null; rules: { name: string; color: string }[];
+  cycles: { t: number; end_t: number; closed: boolean; wake: string | null; phases: [number, number, number][] }[];
+  last_cycle_s: number | null; lines_per_min: number; end_s: number;
+};
+
 export type BatteryForm = {
   mode: 'charge' | 'time';
   chemistry: string;
@@ -311,11 +330,13 @@ export type Bench = {
 /** A group of the bench menu: one project revision that isn't retired. */
 export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status']; scratch: boolean;
   controllers: { id: number; name: string; type: string; kind: CtlType['kind']; power_input: string; voltage_mv: number; limit_mv: number | null; on_bench: boolean }[] };
-/** The project's home: per controller, its last session's numbers. */
+/** The project's home: per controller, the numbers of its last session with current. */
 export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null;
   session: { id: number; name: string; started_at: string; duration_s: number; avg_a: number | null; status: string; voltage_mv?: number;
     sleep_a?: number | null; sleep_phase?: string | null; wake_c?: number | null; wakes?: number | null; battery_days?: number | null; profile?: string;
-    phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null };
+    phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null;
+  /** Its last session, when that's one without current: the numbers are from the last one with. */
+  newer: { id: number; name: string; started_at: string } | null };
 export type PartSeen = { state: 'answered' | 'no_answer' | 'not_seen'; values?: Record<string, string> };
 export type Overview = { project: { id: number; name: string }; revision: { id: number; name: string }; capacity_mah: number | null; controllers: OverviewRow[];
   /** The revision's bus parts as its newest recording with decoded I2C saw them (null: no bus module or no such recording). */
@@ -357,13 +378,17 @@ export type Batteries = { sizes_mah: number[]; selected_mah: number };
 export type SessionSummary = {
   id: number;
   name: string;
-  kind: 'detail' | 'soak';
+  kind: SessionKind;
+  /** What it recorded, and that in words (["current", "log", "I2C"]). */
+  signals: Signal[];
+  recorded: string[];
   status: 'running' | 'stopped' | 'interrupted';
   started_at: string;
   stopped_at: string | null;
   n_samples: number;
   sample_period_s?: number;
-  charge_c: number;
+  /** null: it has no current. */
+  charge_c: number | null;
   config: Record<string, unknown>;
   notes: string;
   duration_s: number;
@@ -375,7 +400,9 @@ export type SessionSummary = {
   project_name?: string | null;
   revision_name?: string | null;
   controller_name?: string | null;
-  wakes?: number;
+  /** null: no current to find them in (cycles then: how many its log has). */
+  wakes?: number | null;
+  cycles?: number;
   raw_bytes?: number;
   /** Modules that added to the session (analyzer: its decoded bus messages and stretches); null: none. */
   modules?: Record<string, ModuleUse> | null;
@@ -416,9 +443,9 @@ export type SessionDetail = SessionSummary & {
 };
 
 export type Trace = {
-  tier: 'raw' | '10ms' | '1s' | '1m' | '1h';
+  tier: 'raw' | '10ms' | '1s' | '1m' | '1h' | 'none';
   bucket_s: number;
-  source: 'parquet' | 'live' | 'db';
+  source: 'parquet' | 'live' | 'db' | 'none';
   raw_available?: boolean;
   coverage?: number;
   start_s: number;
@@ -434,12 +461,12 @@ export type SessionStats = {
   end_s: number;
   duration_s: number;
   mean_a: number | null;
-  charge_c: number;
+  charge_c: number | null;
   min_a: number | null;
   max_a: number | null;
   coverage: number;
   exact: boolean;
-  wakes: { n: number; avg_duration_s: number | null; avg_charge_c: number | null; max_peak_a: number | null; charge_c: number | null; charge_share: number };
+  wakes: { n: number | null; avg_duration_s: number | null; avg_charge_c: number | null; max_peak_a: number | null; charge_c: number | null; charge_share: number | null };
 };
 
 export type SessionEvent = {
@@ -480,21 +507,21 @@ export type TypeResult = {
   error: string | null;
 };
 
-/** [rule, t, end_t, charge_c, mean_a, peak_a, coverage] */
-export type PhaseRow = [number, number, number, number, number | null, number | null, number];
-export type CycleRow = { i: number; t: number; end_t: number; closed: boolean; complete: boolean; charge_c: number; mean_a: number | null; phases: PhaseRow[]; wake?: string | null };
+/** [rule, t, end_t, charge_c, mean_a, peak_a, coverage]; charge null: the session has no current */
+export type PhaseRow = [number, number, number, number | null, number | null, number | null, number];
+export type CycleRow = { i: number; t: number; end_t: number; closed: boolean; complete: boolean; charge_c: number | null; mean_a: number | null; phases: PhaseRow[]; wake?: string | null };
 /** One phase averaged over a type's usable cycles: duration and mean current over the cycles that have it
  *  (in_cycles), charge per cycle over all of them, so the rows add up. */
 export type PhaseAvg = {
   phase: string; rule: number; in_cycles: number; duration_s: number | null; mean_a: number | null;
-  charge_per_cycle_c: number; share: number | null; times_per_cycle?: number; peak_a: number | null;
+  charge_per_cycle_c: number | null; share: number | null; time_share: number | null; times_per_cycle?: number; peak_a: number | null;
 };
 type Spread = { mean: number | null; typical: number | null; p10: number | null; p90: number | null };
 /** A cycle type's averages, worked out by the api (the same numbers the MCP tools give). */
 export type TypeSummary = {
   type: string; kind: 'wake' | 'period' | 'stretch'; error: string | null;
   cycles: number; usable: number; duration_s: Spread; charge_c: Spread; mean_a: number | null;
-  /** The cycle with the median charge (index within the type). */
+  /** The cycle with the median charge, without current the median duration (index within the type). */
   typical_index: number | null;
   /** What woke its usable cycles: reason -> count, most first. */
   woken_by: Record<string, number>;
@@ -506,7 +533,7 @@ export type PhasesResult = {
   types: TypeResult[];
   /** All wakes first, then the profile's types in order. */
   stats: TypeSummary[];
-  /** The sleep phase (lowest average current over all wakes); -1 when there is none. */
+  /** The sleep phase (lowest average current over all wakes); -1 when there is none (always so without current). */
   sleep_rule: number;
 };
 /** Battery life from the measured mix of wakes, and a what-if. */
@@ -713,12 +740,14 @@ export const api = {
   sourceLines: (source: string, afterSeq: number, limit = 1000) =>
     req<LogLine[]>('GET', `/api/device/sources/${source}/lines?after_seq=${afterSeq}&limit=${limit}`),
   rangeStats: (start: number, end: number) => req<RangeStats>('GET', `/api/device/buffer/stats?start=${start}&end=${end}`),
-  saveBuffer: (name: string, start_idx: number, end_idx: number, notes = '') =>
-    req<{ saved: number; duration_s: number }>('POST', '/api/device/sessions/save-buffer', { name, start_idx, end_idx, notes }),
+  saveBuffer: (name: string, start_idx: number, end_idx: number, notes = '', without_current = false) =>
+    req<{ saved: number; duration_s: number }>('POST', '/api/device/sessions/save-buffer', { name, start_idx, end_idx, notes, ...(without_current ? { without_current } : {}) }),
   getSetting: <T>(key: string) => req<T | null>('GET', `/api/settings/${key}`),
   putSetting: <T>(key: string, value: T) => req<T>('PUT', `/api/settings/${key}`, { value }),
 
-  startSession: (form: SessionForm) => req<SessionStatus>('POST', '/api/sessions', form),
+  recordSignals: () => req<RecordSignals>('GET', '/api/record/signals'),
+  liveCycles: () => req<LiveCycles>('GET', '/api/live/cycles'),
+  startSession: (form: SessionForm | PlainForm) => req<SessionStatus>('POST', '/api/sessions', form),
   stopSession: (dut_off = false) => req<{ stopped: number }>('POST', '/api/sessions/stop', { dut_off }),
   lastConfig: () => req<{ name: string | null; config: Partial<SessionForm> } | null>('GET', '/api/last-session-config'),
 

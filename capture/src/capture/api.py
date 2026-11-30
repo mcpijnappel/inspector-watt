@@ -140,9 +140,14 @@ class ChoiceIn(BaseModel):
     choice: str
 
 
+class BusIn(BaseModel):
+    id: str = Field(min_length=1, max_length=80)  # "analyzer:i2c"
+    label: str = Field(min_length=1, max_length=80)
+
+
 class SessionIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    kind: str = Field(pattern="^(detail|soak)$")
+    kind: str | None = Field(None, pattern="^(detail|soak)$")  # needed when it records current
     notes: str = ""
     voltage_mv: int | None = Field(None, ge=800, le=5000)
     dut_power: bool = True
@@ -155,6 +160,8 @@ class SessionIn(BaseModel):
     uart_baud: int | None = None
     max_duration_s: float | None = Field(None, gt=0)
     battery: BatteryIn | None = None
+    without_current: bool = False  # the bench has a meter, but it isn't connected: record the rest
+    buses: list[BusIn] = []  # what modules store with it (the api says)
 
     def config(self) -> SessionConfig:
         return SessionConfig(kind=self.kind, voltage_mv=self.voltage_mv, dut_power=self.dut_power,
@@ -194,6 +201,7 @@ class SaveRangeIn(BaseModel):
     start_idx: int
     end_idx: int
     notes: str = ""
+    without_current: bool = False  # nothing was measured in it: the lines only (a bench with a meter has to say so)
 
 
 def create_app(cfg: Config | None = None) -> FastAPI:
@@ -263,7 +271,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.post("/sessions")
     def start_session(body: SessionIn):
         try:
-            return require_sessions().start_session(body.name, body.config(), body.notes)
+            return require_sessions().start_session(body.name, body.config(), body.notes,
+                                                    [{"kind": "bus", **b.model_dump()} for b in body.buses],
+                                                    body.without_current)
         except (SessionError, DeviceError, SourceError) as e:
             raise refuse(e) from e
 
@@ -271,7 +281,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def save_buffer(body: SaveRangeIn):
         """Keep a piece of the live buffer (stream indices) as a session, e.g. after watching without recording."""
         try:
-            return require_sessions().save_range(body.name, body.start_idx, body.end_idx, body.notes)
+            return require_sessions().save_range(body.name, body.start_idx, body.end_idx, body.notes, body.without_current)
         except SessionError as e:
             raise refuse(e) from e
 

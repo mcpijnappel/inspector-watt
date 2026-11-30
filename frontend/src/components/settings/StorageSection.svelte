@@ -81,7 +81,7 @@
             {#each all ? st.sessions : st.sessions.slice(0, 10) as r (r.id)}
               <tr>
                 <td class="name"><a href={sessionHref(r)}>#{r.id} {r.name}</a>{#if r.status === 'running'} <span class="rec small">recording</span>{/if}</td>
-                <td>{r.kind}</td>
+                <td>{r.kind ?? 'no current'}</td>
                 <td class="num mono">{fmtDuration(r.duration_s)}</td>
                 <td class="muted">{kept(r)}{r.raw_bytes && !r.raw_kinds.includes('detail') ? ` (${fmtDuration(r.raw_seconds)})` : ''}</td>
                 <td class="num mono">{r.raw_bytes ? fmtBytes(r.raw_bytes) : '–'}</td>

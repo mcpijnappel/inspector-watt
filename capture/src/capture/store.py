@@ -10,6 +10,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .signals import has_current
+
 log = logging.getLogger(__name__)
 
 
@@ -68,11 +70,15 @@ class Store:
         return r["value"] if r else None
 
     # sessions --------------------------------------------------------------------------------------------
-    def create_session(self, name: str, kind: str, started_at: datetime, config: dict, notes: str) -> int:
+    def create_session(self, name: str, kind: str | None, started_at: datetime, config: dict, notes: str,
+                       signals: list[dict]) -> int:
+        """signals: what it records (signals.py). Without current its charge is empty, not 0."""
         def q(c):
             return c.execute(
-                "INSERT INTO sessions (name, kind, started_at, config, notes) VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                (name, kind, started_at, Jsonb(config), notes)).fetchone()["id"]
+                "INSERT INTO sessions (name, kind, started_at, config, notes, signals, charge_c) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (name, kind, started_at, Jsonb(config), notes, Jsonb(signals),
+                 0.0 if has_current(signals) else None)).fetchone()["id"]
         return self._run(q)
 
     def running_session(self) -> dict | None:

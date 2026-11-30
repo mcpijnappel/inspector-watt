@@ -7,6 +7,9 @@ Recovery rules:
   event). Not after measuring was only switched off and on: the board's power isn't touched by that.
 - Capture service restarted during a session: the session continues where the PC's clock says it is (gap event for
   the downtime), with or without a PPK2; same auto_restore behaviour, when the PPK2 is there.
+
+What a session records is fixed at its start (signals.py). Without current, the PPK2 isn't touched by it: not its
+power, not its measuring, and one that's plugged in later isn't recorded.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import pickle
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,7 +30,8 @@ from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .recorder import BIN, SessionConfig, SessionRecorder, merge_batches, new_batch
 from .instruments import DeviceError
 from .service import CaptureService
-from .sources import SourceError
+from .signals import current_signal, has_current, log_signals
+from .sources import STORED_USES, SourceError
 from .store import Store, StoreUnavailable
 from .timeline import MEASURING_OFF, METER, NO_METER
 
@@ -52,7 +56,8 @@ AFTER_STOP_S = 60.0
 CLOCK_POINT_EVERY_S = 60.0  # the recording notes the clock time of an index this often
 CLOCK_SET_S = 10e-3  # the PC's clock moved this much at once: it was set
 PPK2_WAIT_S = 10.0  # a recording to resume after a restart waits this long for a PPK2 that's still connecting
-NO_METER_YET = "no current meter on this bench: recording without one isn't possible yet"
+NOTHING_TO_RECORD = ("there is nothing to record: no current meter on this bench, and no log or bus is set up to be stored "
+                     "(Hardware › Logs & buses)")
 SCAN = 1_000_000  # samples looked at at a time
 
 
@@ -64,10 +69,11 @@ class SessionError(RuntimeError):
 class Active:
     id: int
     name: str
-    kind: str
+    kind: str | None
     started_at: datetime
     cfg: SessionConfig
     rec: SessionRecorder
+    signals: list[dict] = field(default_factory=list)  # what it records (signals.py)
     bat_set_at: float = 0.0  # monotonic time of the last battery voltage change
     bat_logged_mv: int | None = None
     restore_due: bool = False  # resumed after a restart without a PPK2: set the power when it's there
@@ -185,7 +191,7 @@ class SessionManager:
             return
         a.rec.note("clock", max(idx, a.rec.first), clock=to, reason=reason)
         start = max(since, a.rec.first)
-        if to == METER and idx > start:
+        if to == METER and idx > start and a.rec.current:
             a.rec.note("gap", start, idx, reason=reason)
 
     def _on_gap(self, start: int, end: int, reason: str) -> None:
@@ -194,16 +200,20 @@ class SessionManager:
             a.rec.note("gap", max(start, a.rec.first), end, reason=reason)
 
     # commands --------------------------------------------------------------------------------------------
-    def start_session(self, name: str, cfg: SessionConfig, notes: str = "") -> dict:
+    def start_session(self, name: str, cfg: SessionConfig, notes: str = "", buses: list[dict] | None = None,
+                      without_current: bool = False) -> dict:
+        """buses: the bus signals a module stores with it (the api says which). without_current: don't record current
+        although the bench has a meter (it isn't connected); a bench without a meter never does."""
         with self._lock:
             if self.active:
                 raise SessionError(f"session {self.active.id} is already running")
-            if cfg.kind not in ("detail", "soak"):
+            current = self.svc.meter.present and not without_current
+            if current and cfg.kind not in ("detail", "soak"):
                 raise SessionError("kind must be 'detail' or 'soak'")
-            if not self.svc.meter.present:
-                raise SessionError(NO_METER_YET)
             if not self.store.ping():
                 raise SessionError("database not reachable")
+            if not current:
+                return self._start_without_current(name, cfg, notes, buses or [])
             bat = battery.BatteryConfig.from_dict(cfg.battery)
             if bat:
                 try:
@@ -215,35 +225,55 @@ class SessionManager:
                 cfg.dut_power = True
             if cfg.voltage_mv and cfg.voltage_mv > self.svc.power.max_mv:
                 raise SessionError(f"{cfg.voltage_mv} mV is above the limit ({self.svc.power.max_mv} mV)")
-            if cfg.uart_baud and "uart" in self.svc.sources:
-                try:
-                    self.svc.sources["uart"].set_baud(cfg.uart_baud)
-                except SourceError as e:
-                    raise SessionError(str(e)) from e
+            self._set_log_speed(cfg)
             cfg.main_log = self.svc.main_log
             try:
                 self._wait_for_stream()
             except DeviceError as e:
                 raise SessionError(str(e)) from e
-            s0 = self.svc.ring.end
-            started_at = self._wall_of(s0)
-            sid = self.store.create_session(name, cfg.kind, started_at, cfg.to_dict(), notes)
-            rec = self._recorder(sid, started_at, s0, s0, cfg)
-            rec.note_clock(s0, started_at.timestamp())
-            self.active = Active(sid, name, cfg.kind, started_at, cfg, rec, clock_at=time.monotonic(),
-                                 wall_off=self.svc.timeline.wall_offset())
-            log.info("session %d '%s' (%s) started", sid, name, cfg.kind)
+            rec = self._begin(name, cfg, notes, [current_signal(self.svc.meter), *log_signals(self.svc.sources), *(buses or [])])
             if cfg.voltage_mv:  # after creating the session, so the boot is recorded
                 self._power_up(rec, "power_on")
             return self.status()
 
-    def save_range(self, name: str, start_idx: int, end_idx: int, notes: str = "") -> dict:
-        """Store a piece of the live buffer (stream indices [start, end)) as a finished detail session."""
+    def _start_without_current(self, name: str, cfg: SessionConfig, notes: str, buses: list[dict]) -> dict:
+        signals = [*log_signals(self.svc.sources), *buses]
+        if not signals:
+            raise SessionError(NOTHING_TO_RECORD)
+        self._set_log_speed(cfg)
+        cfg = cfg.without_current()
+        cfg.main_log = self.svc.main_log
+        rec = self._begin(name, cfg, notes, signals)
+        if not self.svc.timeline.metered:  # the session says which clock it has
+            rec.note("clock", rec.s0, clock="pc", reason=NO_METER)
+        return self.status()
+
+    def _set_log_speed(self, cfg: SessionConfig) -> None:
+        if cfg.uart_baud and "uart" in self.svc.sources:
+            try:
+                self.svc.sources["uart"].set_baud(cfg.uart_baud)
+            except SourceError as e:
+                raise SessionError(str(e)) from e
+
+    def _begin(self, name: str, cfg: SessionConfig, notes: str, signals: list[dict]) -> SessionRecorder:
+        """The recording starts here, with these signals."""
+        s0 = self.svc.ring.end
+        started_at = self._wall_of(s0)
+        sid = self.store.create_session(name, cfg.kind, started_at, cfg.to_dict(), notes, signals)
+        rec = self._recorder(sid, started_at, s0, s0, cfg, current=has_current(signals))
+        rec.note_clock(s0, started_at.timestamp())
+        self.active = Active(sid, name, cfg.kind, started_at, cfg, rec, signals, clock_at=time.monotonic(),
+                             wall_off=self.svc.timeline.wall_offset())
+        log.info("session %d '%s' (%s) started", sid, name, cfg.kind or "without current")
+        return rec
+
+    def save_range(self, name: str, start_idx: int, end_idx: int, notes: str = "", without_current: bool = False) -> dict:
+        """Store a piece of the live buffer (stream indices [start, end)) as a finished session: a detail recording, or,
+        when nothing was measured in it, one without current (the lines that are in it). On a bench with a meter that has
+        to be asked for (without_current)."""
         with self._lock:
             if self.active:
                 raise SessionError("a session is recording; its data is stored already")
-            if not self.svc.meter.present:
-                raise SessionError(NO_METER_YET)
             if not self.store.ping():
                 raise SessionError("database not reachable")
             ring = self.svc.ring
@@ -252,16 +282,24 @@ class SessionManager:
             end = start + (end - start) // BIN * BIN
             if end - start < BIN:
                 raise SessionError("range is too short or no longer in the live buffer")
-            if not self._has_data(start, end):
-                raise SessionError("no live data: nothing was measured in that range")
-            cfg = SessionConfig(kind="detail", main_log=self.svc.main_log)
-            started_at = self._wall_of(start)
-            sid = self.store.create_session(name, "detail", started_at, {**cfg.to_dict(), "saved_from_buffer": True},
-                                            notes)
             sources = self.svc.sources
+            signals = log_signals(sources)
+            current = self._has_data(start, end)
+            if current:
+                signals.insert(0, current_signal(self.svc.meter))
+            elif self.svc.meter.present and not without_current:
+                raise SessionError("no live data: nothing was measured in that range")
+            elif not any(src.log.any_in(start, end) for src in list(sources.values()) if src.use in STORED_USES):
+                raise SessionError("nothing to save: no log line came in during that range")
+            cfg = SessionConfig(kind="detail", main_log=self.svc.main_log)
+            if not current:
+                cfg = cfg.without_current()
+            started_at = self._wall_of(start)
+            sid = self.store.create_session(name, cfg.kind, started_at, {**cfg.to_dict(), "saved_from_buffer": True},
+                                            notes, signals)
             rec = SessionRecorder(sid, started_at, start, start, cfg, ring, sources,
                                   {k: src.log.seq_before(start) for k, src in list(sources.items())}, self.data_dir,
-                                  self.min_free_bytes, 0.0, self.mantissa_bits)
+                                  self.min_free_bytes, 0.0, self.mantissa_bits, current=current)
             rec.stop_at = end
             rec.note_clock(start, started_at.timestamp())
             rec.note_clock(end, self._wall_t(end))
@@ -350,6 +388,7 @@ class SessionManager:
             w = rec._wake
             return {
                 "recording": {"id": sid, "started_t": self._wall_t(rec.s0),
+                              "current": rec.current,  # False: there's no current to find wakes in
                               "stopped_t": None if stop is None else self._wall_t(stop),
                               "processed_t": self._wall_t(rec.cursor if stop is None else stop)},
                 "open_start_t": self._wall_t(w.start) if (w is not None and stop is None) else None,
@@ -435,7 +474,7 @@ class SessionManager:
     def _handle_meter_resume(self, gap_start: int, gap_samples: int, reason: str) -> None:
         with self._lock:
             a = self.active
-            if not a:
+            if not a or not a.rec.current:  # plugged in later: the recording goes on without it
                 return
             if reason == NO_METER and not a.restore_due:  # its first connect: the session started or resumed with it
                 return
@@ -446,14 +485,19 @@ class SessionManager:
     def _resume_after_restart(self, row: dict) -> None:
         cfg = SessionConfig.from_dict(row["config"])
         svc, timeline = self.svc, self.svc.timeline
-        with_ppk2 = svc.meter.connected
+        current = has_current(row.get("signals"))
+        signals = row.get("signals") or [current_signal(svc.meter)]
+        if not current:
+            cfg = cfg.without_current()
+        with_ppk2 = current and svc.meter.connected
         if with_ppk2:
             try:
                 self._wait_for_stream()
             except (SessionError, DeviceError) as e:
                 with_ppk2 = False
                 log.warning("session %d resumes without the PPK2: %s", row["id"], e)
-        svc.meter.want_stream()
+        if current:
+            svc.meter.want_stream()
         started_at = row["started_at"]
         points = row.get("clock_points") or []
         # Where the session is now: on from its newest clock point (else from its start), by the PC's clock. Never
@@ -464,20 +508,22 @@ class SessionManager:
         s0 = end - now_idx
         first = s0 + -(-now_idx // BIN) * BIN  # first bin boundary at or after the newest sample
         # Lines that came in since capture started belong to it too.
-        rec = self._recorder(row["id"], started_at, s0, first, cfg, row["charge_c"],
+        rec = self._recorder(row["id"], started_at, s0, first, cfg, row["charge_c"] or 0.0,
                              cursors={sid: -1 for sid in list(svc.sources)}, measured_s=row.get("measured_s") or 0.0,
-                             clock_points=points)
+                             clock_points=points, current=current)
         prev_end = s0 + row["n_samples"]
         if first > prev_end:
             rec.note("gap", prev_end, first, reason="capture_restart")
-        if not with_ppk2:
+        if not with_ppk2 and (current or not timeline.metered):
             rec.note("clock", first, clock="pc", reason=NO_METER)
-        a = Active(row["id"], row["name"], row["kind"], started_at, cfg, rec, restore_due=not with_ppk2)
+        a = Active(row["id"], row["name"], row["kind"], started_at, cfg, rec, signals,
+                   restore_due=current and not with_ppk2)
         rec.note_clock(first, self._wall_t(first))
         a.clock_at, a.wall_off = time.monotonic(), timeline.wall_offset()
         self.active = a
         log.warning("session %d resumed after restart (%.1f s gap)%s", row["id"],
-                    (first - prev_end) / SAMPLE_RATE_HZ, "" if with_ppk2 else ", without the PPK2 so far")
+                    (first - prev_end) / SAMPLE_RATE_HZ,
+                    "" if with_ppk2 else ", without the PPK2 so far" if current else ", without current")
         if with_ppk2:
             self._restore(rec)
 
@@ -549,7 +595,8 @@ class SessionManager:
         if row is None:
             return True
         meter = self.svc.meter
-        if meter.present and not meter.connected and meter.error is None and time.monotonic() - self._created < PPK2_WAIT_S:
+        if (has_current(row.get("signals")) and meter.present and not meter.connected and meter.error is None
+                and time.monotonic() - self._created < PPK2_WAIT_S):
             return False  # still connecting
         try:
             with self._lock:
@@ -688,12 +735,13 @@ class SessionManager:
             "error": self.last_error,
             "session": {
                 "id": a.id, "name": a.name, "kind": a.kind, "started_at": a.started_at.isoformat(),
+                "signals": a.signals,
                 "config": a.cfg.to_dict(),
                 "s0": r.s0,  # stream index of session sample 0 (to read the live buffer)
                 "processed_samples": r.processed_samples,
                 "duration_s": r.processed_samples * SAMPLE_PERIOD_S,
                 "lag_s": (self.svc.ring.end - r.cursor) * SAMPLE_PERIOD_S,
-                "charge_c": r.charge_c,
+                "charge_c": r.charge_c if r.current else None,
                 "measured_s": r.measured_s,
                 "awake": r.awake,
                 **r.state.__dict__,

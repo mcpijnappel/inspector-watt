@@ -9,6 +9,7 @@
 // moment from the capture service's RAM buffer (the last 5 minutes).
 
 import { api, type BufferWindow, type InstrumentInfo, type LogLine, type RangeStats, type Status } from './api';
+import { showsStrip } from './signals';
 
 export const PERIOD = 1e-5;
 const POINTS = 1500; // bins across the visible window
@@ -30,6 +31,8 @@ class LiveStore {
   statusError = $state<string | null>(null);
   /** Every instrument, the modules' too (the bench chip and its menu); null until first known. */
   instruments = $state.raw<InstrumentInfo[] | null>(null);
+  /** Live is the timeline strip instead of the chart: there's no current to draw (lib/signals.ts). */
+  strip = $derived(showsStrip(this.status));
   /** This bench has no current meter: nothing measures, and that isn't an error (false while unknown). */
   noMeter = $derived(this.status != null && this.status.meter == null);
   wsOpen = $state(false);
@@ -232,15 +235,20 @@ class LiveStore {
       return;
     }
     const period = starts[starts.length - 1] - starts[starts.length - 2];
-    // Show the last complete cycle, starting just before its wake.
-    const a = starts[starts.length - 2] - Math.min(1, period * 0.02);
+    this.fitCycle(starts[starts.length - 2], period);
+    this.message = `One cycle: ${period.toFixed(1)} s from wake to wake.`;
+  }
+
+  /** Show exactly one cycle: the last complete one while paused, else a window as long as one. */
+  fitCycle(start: number, period: number) {
+    // starting just before its wake
+    const a = start - Math.min(1, period * 0.02);
     if (this.paused) void this.loadView({ a, b: a + period });
     else {
       this.windowS = Math.ceil(period * 1.02);
       saveWindow(this.windowS);
       void this.connect();
     }
-    this.message = `One cycle: ${period.toFixed(1)} s from wake to wake.`;
   }
 
   // streaming ---------------------------------------------------------------------------------------------

@@ -55,6 +55,8 @@ def fake_api(calls):
             return httpx.Response(409, json={"detail": "nothing is on the bench: put a board on the bench first, one of a "
                                                        "project's controllers, or a board in Scratch for a quick test, so the "
                                                        "session knows its project"})
+        if p in ("/api/sessions", "/api/device/sessions/save-buffer") and req.method == "POST":
+            return httpx.Response(200, json={"session": {"id": 9}})
         if p == "/api/sessions":
             return httpx.Response(200, json=SESSIONS)
         if p == "/api/sessions/2/battery":
@@ -388,16 +390,70 @@ def test_power_tools_are_gone_without_anything_that_switches_the_power(calls):
             run(server.mcp.call_tool(name, args))
     with pytest.raises(Exception, match="no current meter on this bench"):
         run(server.mcp.call_tool("measuring", {"on": True}))
-    for name, args in (("start_recording", {"name": "t"}), ("save_live_range", {"name": "t"})):
-        with pytest.raises(Exception, match="recording without one isn't possible yet"):
-            run(server.mcp.call_tool(name, args))
     assert not any(p.startswith("/api/agents") for _m, p, _q, _b in calls)
     assert not any(m == "POST" for m, _p, _q, _b in calls)
     # and the tools themselves check too
-    for call in (lambda: server.dut_power(on=True, ctx=fake_ctx()), lambda: server.measuring(on=True, ctx=fake_ctx()),
-                 lambda: server.start_recording(name="t", ctx=fake_ctx())):
+    for call in (lambda: server.dut_power(on=True, ctx=fake_ctx()), lambda: server.measuring(on=True, ctx=fake_ctx())):
         with pytest.raises(ApiError, match="on this bench"):
             run(call())
+
+
+def posted(calls, path="/api/sessions"):
+    return [json.loads(b) for m, p, _q, b in calls if m == "POST" and p == path]
+
+
+def test_recording_without_a_current_meter(calls):
+    """Only what applies: no kind, voltage or battery of the last recording with current."""
+    STATE.update(hardware=True, ppk2=False)
+    run(server.start_recording(name="t", kind="soak", voltage_mv=3300, max_duration_s=60, notes="n", ctx=fake_ctx()))
+    assert posted(calls) == [{"name": "t", "notes": "n", "max_duration_s": 60}]
+    run(server.save_live_range(name="s", seconds=5, ctx=fake_ctx()))
+    (body,) = posted(calls, "/api/device/sessions/save-buffer")
+    assert body["without_current"] is True and body["end_idx"] - body["start_idx"] == 500_000
+
+
+def test_recording_with_a_meter_that_isnt_connected_has_to_be_asked_for(calls, monkeypatch):
+    STATE.update(hardware=True)
+    status = {"meter": {"label": "PPK2", "connected": False}, "session": {"active": False}}
+
+    async def get():
+        return status
+    monkeypatch.setattr(server, "_status", get)
+    with pytest.raises(ApiError, match="PPK2 is set up but not connected.*without_current"):
+        run(server.start_recording(name="t", ctx=fake_ctx()))
+    assert posted(calls) == []
+    run(server.start_recording(name="t", without_current=True, ctx=fake_ctx()))
+    assert posted(calls) == [{"name": "t", "notes": "", "without_current": True}]
+    # with the meter there it's what it was: the last recording's settings
+    calls.clear()
+    status["meter"]["connected"] = True
+    run(server.start_recording(name="t", ctx=fake_ctx()))
+    assert posted(calls) == [{"kind": "detail", "voltage_mv": 3700, "name": "t", "notes": ""}]
+
+
+def test_sessions_without_current_are_empty_not_0(calls, monkeypatch):
+    s = {"id": 3, "name": "on USB", "notes": "", "kind": None, "status": "stopped", "started_at": "2026-11-30T10:00:00Z", "duration_s": 2400,
+         "avg_current_a": None, "charge_c": None, "project_name": "Garden node", "wakes": None, "cycles": 33,
+         "recorded": ["log", "I2C"], "signals": [{"kind": "serial", "id": "uart", "label": "UART"}]}
+    monkeypatch.setitem(globals(), "SESSIONS", [s, *SESSIONS])
+    got = run(server.list_sessions())["sessions"]
+    assert [(x["recorded"], x["avg_current_a"], x["charge_c"], x["wakes"], x.get("cycles")) for x in got[:2]] == [
+        (["log", "I2C"], None, None, None, 33), (None, 0.0022, 192, 141, None)]
+    assert [x["id"] for x in run(server.list_sessions(kind="soak"))["sessions"]] == [2]
+
+    async def get(path, **kw):
+        return {"x": [], "mean": [], "min": [], "max": [], "source": "none", "start_s": 0, "end_s": 1}
+    monkeypatch.setattr(server.api, "get", get)
+    r = run(server.current_over_time(3))
+    assert r["rows"] == [] and "recorded no current" in r["note"]
+
+
+def test_a_meter_plugged_in_during_a_recording_without_current(calls):
+    s = {"id": 3, "signals": [{"kind": "serial", "id": "uart", "label": "UART"}], "charge_c": None}
+    note = lambda m, sig=s["signals"]: server._recording_brief({**s, "signals": sig}, m).get("note")  # noqa: E731
+    assert note(None) is None and note({"label": "PPK2", "connected": False}) is None
+    assert note({"label": "PPK2", "connected": True}) == "PPK2 connected: stop and start again to record its current"
+    assert note({"label": "PPK2", "connected": True}, [{"kind": "current", "id": "ppk2", "label": "PPK2"}]) is None
 
 
 def test_an_api_that_cant_say_hides_nothing(calls, monkeypatch):

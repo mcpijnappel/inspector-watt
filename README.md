@@ -59,7 +59,7 @@ Screenshots: the built-in simulator.
 **Hardware**
 
 - A **Nordic Power Profiler Kit II** (PPK2), used as the power supply ("source mode") for the sensor. Without one
-  (`PPK2_PORT=`) you only get the logs and buses, live.
+  (`PPK2_PORT=`) you get the logs and buses, live and recorded, with phases and cycle times.
 - A **USB-to-UART adapter** on the sensor's debug serial port (the udev rule expects a CH343; see
   [Install](#install) for another one).
 - The sensor board (the "device under test"). On this bench: a Seeed XIAO ESP32-C6 powered through its battery
@@ -574,9 +574,18 @@ manifest, and `GET /api/instruments` lists them all. What is provided fills the 
 instrument the bench doesn't have isn't an error: its `state` is `none`. `failing` is only for one that's set up and not
 working.
 
-**A bench without a PPK2** (`PPK2_PORT=` in `.env`): the serial logs and the analyzer's messages are there live, on the
-same timeline. There is no current, nothing switches the board's power (so no idle power-off and no power-cycle for an
-upload: press reset), and recording isn't possible yet.
+**A bench without a PPK2** (`PPK2_PORT=` in `.env`): the serial logs and the analyzer's messages are there, live and in
+recordings, on the same timeline. There is no current, and nothing switches the board's power (so no idle power-off and no
+power-cycle for an upload: press reset).
+
+**What a recording stores** is fixed at its start, in `sessions.signals`: `[{kind, id, label}]`, kind `current`, `serial`
+(a log), `bus` (later `voltage`). A recording without current is a session like any other with the parts it has: no raw
+files, summaries or wakes, no `kind` (detail or soak is about how much of the current is kept), and `charge_c` is NULL,
+never 0. Its phases, cycles, durations, resets and wake reasons come from the log; a cycle is complete when the log is (no
+`gap` event for a suspended PC or a restart of capture in it), the typical cycle goes by duration, and there is no sleep
+phase (it's the one with the lowest current). The analyzer's *Around each wake* decodes all of it. A meter that drops out
+leaves a gap; one that's plugged in later isn't recorded until you stop and start again. A bench whose PPK2 is set up but
+not connected has to ask for it: *Record without current*, or `"without_current": true`.
 
 **The timeline** (`capture/src/capture/timeline.py`) is a count of 10 µs steps that runs as long as capture does and
 never goes back. The PC's clock always runs it; while the PPK2 samples, its samples are the exact steps. When the
@@ -658,12 +667,14 @@ each project's log speed in its Hardware tab.
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
 | `/api/profiles`, `POST`, `DELETE /api/revisions/{id}/rules`, `/api/presets` | phase rules (the Library's presets, a project's and a revision's own), record presets |
 | `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
-| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller its last session's numbers (battery life: the revision's battery unless given), and which parts answered |
+| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller the numbers of its last session with current (`newer`: a later one without; battery life: the revision's battery unless given), and which parts answered |
 | `GET /api/instruments` | every instrument, capture's and the modules': `id`, `label`, `module`, `on_bench`, `state` (ok, idle, failing, none), `detail`, `error`, `port`, `provides` |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
 | `GET /api/streams` | what each serial source is for with the bench board (set on its project: `streams`, a UART's `baud`) |
 | `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |
 | `POST /api/modules/{name}/events`, `.../lines` | from modules only (refused through the web port): events, and lines of a serial source they provide |
+| `GET /api/record/signals` | what a recording started now would store: `meter` (ready, offline, none), `signals`, `recorded` in words |
+| `GET /api/live/cycles` | the phases and cycles in the live buffer, from the main log and the bench project's rules |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
 | `/api/device/...` | the capture API below |
 
@@ -673,7 +684,8 @@ curl -XPOST localhost:8000/api/sessions -H 'content-type: application/json' \
   -d '{"name": "sleep test", "kind": "soak", "voltage_mv": 3700, "wake_threshold_ua": 500}'
 curl -XPOST localhost:8000/api/sessions/stop -H 'content-type: application/json' -d '{}'
 ```
-Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells": 1, "capacity_mah": 1000,
+Without a current meter only `name`, `notes` and `max_duration_s` apply (with one that isn't connected: plus
+`"without_current": true`). Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells": 1, "capacity_mah": 1000,
 "speedup": 50, "cutoff_mv": 3000, "on_cutoff": "protect"}`, or `{"mode": "time", "start_mv": 4200,
 "sweep_min": 120}`; `"hunt"` goes down to `floor_mv` (default 2500).
 
@@ -710,7 +722,7 @@ Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells
 
 ### Data
 
-- Database: sessions (`measured_s` = seconds with current), summaries (10 ms, 1 s, 1 min, 1 h), log lines (`log_lines`, tagged with their source),
+- Database: sessions (`signals` = what was recorded, `measured_s` = seconds with current, `charge_c` NULL without it), summaries (10 ms, 1 s, 1 min, 1 h), log lines (`log_lines`, tagged with their source),
   events, profiles, devices, settings.
   From this machine: `psql postgresql://tracker:tracker@localhost:5432/tracker`.
 - Full-rate files: `data/sessions/<id>/<kind>/*.parquet`. Ad-hoc analysis with DuckDB:

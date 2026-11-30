@@ -61,7 +61,8 @@ SETTINGS = [
      "choice_labels": {"wakes": "Around each wake", "all": "All of it", "off": "Off"}, "label": "Decode in recordings",
      "hint": "While a recording runs, the bus is decoded by itself and stored with it. All of it also catches bus "
              "traffic while the current stays under the wake threshold; stretches with no edge on the bus pins are "
-             "skipped, but a very busy bus can fall behind."},
+             "skipped, but a very busy bus can fall behind. A recording without current has no wakes: around each wake "
+             "decodes all of it."},
     {"key": "pre_ms", "type": "number", "min": 0, "max": 1000, "default": 50, "label": "Before each wake", "unit": "ms",
      "hint": "How much before a wake is kept and decoded (in recordings)."},
     {"key": "post_ms", "type": "number", "min": 0, "max": 5000, "default": 100, "label": "After each wake", "unit": "ms",

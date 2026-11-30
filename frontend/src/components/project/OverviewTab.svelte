@@ -1,6 +1,6 @@
 <script lang="ts">
   // The project's Overview, one short screen: the bench (the live current, Record, Open Live), what each controller's
-  // last session measured (sleep, average, charge per wake, battery life on the revision's battery) and the firmware on
+  // last session with current measured (sleep, average, charge per wake, battery life on the revision's battery) and the firmware on
   // it, the latest sessions, and the notes. Edit (on the notes) opens the project's own settings, with Delete.
   import BenchNow from './BenchNow.svelte';
   import DeleteProject from './DeleteProject.svelte';
@@ -49,7 +49,7 @@
 <section class="panel" aria-label="Controllers">
   <div class="panel-head">
     <h2>{project.scratch ? 'Boards used in Scratch' : `Controllers in ${rev.name}`}</h2>
-    <span class="cap">from each one's last session</span>
+    <span class="cap">from each one's last session{(ov?.controllers ?? []).some((c) => c.newer) ? ' with current' : ''}</span>
     <span class="spacer"></span>
     <a class="more" href={hardware}>Hardware →</a>
   </div>
@@ -66,7 +66,7 @@
             <td class="num mono" data-l="Average">{fmtAmps(s?.avg_a)}</td>
             <td class="num mono" data-l="Per wake">{fmtCharge(s?.wake_c)}</td>
             <td class="num mono" data-l="Battery">{s?.battery_days != null ? fmtLife(s.battery_days * 24) : '–'}</td>
-            <td class="last">{#if s}<a href={sessionHref({ id: s.id, project_id: project.id })}>#{s.id} {s.name}</a>{#if !s.profile}{' '}<span class="cap">no phase rules</span>{/if}{:else}<span class="cap">no sessions yet</span>{/if}</td>
+            <td class="last">{#if s}<a href={sessionHref({ id: s.id, project_id: project.id })}>#{s.id} {s.name}</a>{#if !s.profile}{' '}<span class="cap">no phase rules</span>{/if}{:else if !c.newer}<span class="cap">no sessions yet</span>{/if}{#if c.newer}<div class="cap">{s ? 'newer, without current:' : 'without current:'} <a href={sessionHref({ id: c.newer.id, project_id: project.id })}>#{c.newer.id} {c.newer.name}</a></div>{/if}</td>
           </tr>
         {:else}
           <tr><td colspan="7" class="s-empty">{ov ? (project.scratch ? 'No boards used in Scratch yet.' : `No controllers in ${rev.name} yet.`) : 'Loading…'} {#if ov && !project.scratch}<a href={hardware}>Add one</a>{/if}</td></tr>

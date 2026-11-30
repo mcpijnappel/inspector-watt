@@ -4,6 +4,7 @@
   import { fmtClock, fmtDuration } from '../lib/format';
   import { bench, VOLTS_KEY } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
+  import { recordsNoCurrent } from '../lib/signals';
   import RecordMenu from './RecordMenu.svelte';
   import SaveMenu from './SaveMenu.svelte';
 
@@ -56,8 +57,8 @@
   let prevIdle: boolean | null = null;
   $effect(() => {
     if (!p) return;
-    // a bench without a current meter: there's only the log, and it keeps coming
-    const idle = m != null && (!m.connected || !m.streaming || p.on === false);
+    // without a current meter, or in a recording without current, there's only the log, and it keeps coming
+    const idle = m != null && !recordsNoCurrent(st) && (!m.connected || !m.streaming || p.on === false);
     if (idle === prevIdle) return;
     prevIdle = idle;
     if (idle && !live.paused) {

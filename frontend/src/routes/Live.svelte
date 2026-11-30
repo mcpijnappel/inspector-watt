@@ -10,12 +10,16 @@
   import { library } from '../lib/chips.svelte';
   import { batteryHours, batteryText } from '../lib/battery';
   import { bus } from '../lib/bus.svelte';
+  import TimelineStrip from '../components/TimelineStrip.svelte';
   import ControlStrip from '../components/ControlStrip.svelte';
   import { api, type ResetGroup } from '../lib/api';
-  import { fmtAmps, fmtClock, fmtDuration, fmtLife } from '../lib/format';
+  import { fmtAmps, fmtClock, fmtDuration, fmtLife, fmtSpanMs, plural } from '../lib/format';
+  import { liveCycles } from '../lib/livecycles.svelte';
+  import { otherColor } from '../lib/palette';
+  import { hasCurrent, lateMeter, recordsNoCurrent } from '../lib/signals';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
   import { usb } from '../lib/usb.svelte';
-  import type { ChartCursor } from '../lib/types';
+  import type { ChartBand, ChartCursor, StripRow } from '../lib/types';
 
   const WINDOWS: [number, string][] = [[10, '10 s'], [30, '30 s'], [60, '1 min'], [120, '2 min'], [300, '5 min']];
 
@@ -33,8 +37,10 @@
 
   const st = $derived(live.status);
   const m = $derived(st?.meter);
-  /** This bench measures no current: the log (and the buses) get the room. */
-  const noMeter = $derived(live.noMeter);
+  /** No current to draw: the timeline strip (phases, log lines, buses), and the log gets the room. */
+  const strip = $derived(live.strip);
+  /** A PPK2 that was plugged in while a recording without current runs. */
+  const late = $derived(lateMeter(st));
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const presetWindow = $derived(WINDOWS.some(([s]) => s === live.windowS));
 
@@ -61,7 +67,7 @@
     for (const v of live.mx) if (v != null && (peak == null || v > peak)) peak = v;
     return { now: meanFrom(live.avg, indexAt(x, last - 0.5) + 1), win: meanFrom(live.avg, 0), peak };
   });
-  const sessionAvg = $derived(session && session.measured_s > 0 ? session.charge_c / session.measured_s : null);
+  const sessionAvg = $derived(session?.charge_c != null && session.measured_s > 0 ? session.charge_c / session.measured_s : null);
   const lifeAvg = $derived(sessionAvg ?? stats?.win ?? null);
 
   /** The bus row under the mouse (Bus panel), shaded on the chart. */
@@ -94,11 +100,41 @@
     return out;
   });
 
+  // the timeline strip: phases and cycles from the log (the api reads it with the project's rules)
+  $effect(() => (strip ? liveCycles.use() : undefined));
+  const lc = $derived(strip ? liveCycles.now : null);
+  const stripView = $derived.by(() => {
+    void live.version;
+    const n = live.x.length;
+    return n ? { a: live.x[0], b: Math.max(live.x[n - 1], live.x[0] + 0.1) } : { a: -live.windowS, b: 0 };
+  });
+  const stripRows = $derived.by<StripRow[]>(() => {
+    const v = stripView;
+    const spans: ChartBand[] = [];
+    for (const c of lc?.cycles ?? []) {
+      c.phases.forEach(([rule, a, end], i) => {
+        // the phase that goes on runs to the newest moment, also between two looks
+        const b = !c.closed && i === c.phases.length - 1 ? Math.max(end, v.b) : end;
+        if (b > v.a && a < v.b) spans.push({ a, b, color: lc!.rules[rule]?.color ?? otherColor(), label: lc!.rules[rule]?.name });
+      });
+    }
+    const ticksOf = (lines: LiveLine[]) => lines.filter((l) => l.x != null && l.x >= v.a && l.x <= v.b).map((l) => l.x as number);
+    return [...(lc?.rules.length ? [{ label: 'phases', spans }] : []), { label: 'log', ticks: markers },
+      ...otherLogs.filter((s) => s.use === 'extra').map((s) => ({ label: s.label, ticks: ticksOf(live.logs[s.id] ?? []) }))];
+  });
+  const cyclesInView = $derived(lc?.profile ? lc.cycles.filter((c) => c.end_t > stripView.a && c.t < stripView.b).length : null);
+  const linesIn = (a: number, b: number) => live.lines.filter((l) => l.x != null && l.x >= a && l.x < b).length;
+  const lastClosed = $derived(lc?.cycles.filter((c) => c.closed).at(-1));
+  function oneLogCycle() {
+    if (lastClosed) live.fitCycle(lastClosed.t, lastClosed.end_t - lastClosed.t);
+  }
+  const hasBusEvents = $derived(bus.analyzer && bus.events.length > 0);
+
   const cursor = $derived.by<ChartCursor>(() => {
     void live.version;
     if (!selected || selected.x == null) return null;
     const i = indexAt(live.x, selected.x);
-    return { x: selected.x, title: `${fmtClock(selected.wall)} · ${fmtAmps(i >= 0 ? live.avg[i] : null)}`, text: selected.text };
+    return { x: selected.x, title: strip ? fmtClock(selected.wall) : `${fmtClock(selected.wall)} · ${fmtAmps(i >= 0 ? live.avg[i] : null)}`, text: selected.text };
   });
 
   const clock = (s: number) => {
@@ -160,10 +196,10 @@
 <div class="page">
   {#if live.statusError}
     <div class="banner bad">Can't reach the API: {live.statusError}. Retrying…</div>
-  {:else if noMeter}
-    <div class="banner">No current meter on this bench: Live shows the log{busPanel ? ' and the bus messages' : ''}. Recording without one isn't possible yet.</div>
+  {:else if late}
+    <div class="banner warnb">{late.label} connected: stop and start again to record its current.</div>
   {:else if m && !m.connected}
-    <div class="banner bad">{m.label} not connected{m.error ? ` (${m.error})` : ''}. Plug it in: it reconnects by itself.</div>
+    <div class="banner bad">{m.label} not connected{m.error ? ` (${m.error})` : ''}. Plug it in: it reconnects by itself.{recordsNoCurrent(st) ? ' This recording is without current.' : ''}</div>
   {:else if m && !m.streaming}
     <div class="banner">Measuring is off. <button class="btn small primary" type="button" onclick={startMeasuring}>Start measuring</button></div>
   {/if}
@@ -171,16 +207,26 @@
 
   <ControlStrip bind:saveOpen />
 
-  {#if !noMeter}<section class="kpis" aria-label="Summary">
+  {#if strip}
+  <section class="kpis" aria-label="Summary">
+    <div class="kpi"><div class="label">Last cycle</div><div class="value">{lc?.last_cycle_s != null ? fmtSpanMs(lc.last_cycle_s) : '–'}</div><div class="sub">{lc?.profile && lc.rules.length ? (lc.last_cycle_s != null ? 'from its first log line to the next one’s' : 'no finished cycle in the last 5 min') : lc ? 'no phase rules yet' : ''}</div></div>
+    <div class="kpi"><div class="label">Cycles in view</div><div class="value">{cyclesInView ?? '–'}</div><div class="sub">{live.paused ? 'on screen' : 'in the visible window'}</div></div>
+    <div class="kpi">
+      <div class="label">Session</div>
+      <div class="value">{session ? fmtDuration(session.duration_s) : 'not recording'}</div>
+      <div class="sub">{session ? (hasCurrent(session) ? session.kind : 'without current') : 'Record, or Save… afterwards'}</div>
+      {@render resetLine()}
+    </div>
+    <div class="kpi"><div class="label">Log</div><div class="value">{lc ? `${lc.lines_per_min} lines/min` : '–'}</div><div class="sub">{mainSrc ? mainSrc.label : 'no main log'}</div></div>
+  </section>
+  {:else}<section class="kpis" aria-label="Summary">
     <div class="kpi"><div class="label">Now</div><div class="value">{fmtAmps(stats?.now)}</div><div class="sub">{live.paused ? 'at the end of the view' : 'average of the last 0.5 s'}</div></div>
     <div class="kpi"><div class="label">{live.paused ? 'On screen' : 'Visible window'}</div><div class="value">{fmtAmps(stats?.win)}</div><div class="sub">average · peak {fmtAmps(stats?.peak)}</div></div>
     <div class="kpi">
       <div class="label">Session</div>
       <div class="value">{session ? fmtDuration(session.duration_s) : 'not recording'}</div>
-      <div class="sub">{session ? `${session.kind} · average ${fmtAmps(sessionAvg)}` : 'Record, or Save… afterwards'}</div>
-      {#if session && resets?.count}
-        <a class="sub bad" href={sessionHref({ id: session.id, project_id: bench.projectId })} title="Unexpected resets of the board in this recording: open the session to see them">⚠ {resets.count} {resets.count === 1 ? 'reset' : 'resets'} · {resets.groups.slice(0, 2).map((g) => `${g.count}× ${g.label}`).join(', ')}{resets.groups.length > 2 ? ', …' : ''}</a>
-      {/if}
+      <div class="sub">{session ? (hasCurrent(session) ? `${session.kind} · average ${fmtAmps(sessionAvg)}` : 'without current') : 'Record, or Save… afterwards'}</div>
+      {@render resetLine()}
     </div>
     {#if session?.battery}
       {@const b = session.battery}
@@ -202,9 +248,51 @@
     </div>
   </section>{/if}
 
-  <div class="body" class:nometer={noMeter}>
-    {#if !noMeter || busPanel}<div class="maincol">
-    {#if !noMeter}<section class="panel chartpanel" aria-label="Current">
+  {#if strip}
+  <section class="panel chartpanel" aria-label="Timeline">
+    <div class="panel-head">
+      <h2>Timeline</h2>
+      <div class="seg" role="group" aria-label="Time window">
+        {#each WINDOWS as [s, label] (s)}
+          <button type="button" aria-pressed={!live.paused && live.windowS === s} onclick={() => live.setWindow(s)}>{label}</button>
+        {/each}
+        <button type="button" aria-pressed={!live.paused && !presetWindow} disabled={!lastClosed} title="Show as much as the last cycle takes" onclick={oneLogCycle}>1 cycle</button>
+      </div>
+      <span class="spacer"></span>
+      {#if live.zoomDepth > 0}
+        <button class="btn small ghost" type="button" onclick={() => live.zoomOut()}>Zoom out</button>
+      {/if}
+    </div>
+    {@render pausedBar()}
+    {#if live.selection}
+      {@const sel = live.selection}
+      <div class="sel-bar" aria-live="polite">
+        <span class="mono"><strong>Selection {fmtSpanMs(sel.b - sel.a)}</strong></span>
+        <span class="mono">{plural(linesIn(sel.a, sel.b), 'log line')}</span>
+        {#if lc?.rules.length}<span class="mono">{plural(lc.cycles.filter((c) => c.t >= sel.a && c.t < sel.b).length, 'cycle start')}</span>{/if}
+        <span class="spacer"></span>
+        {@render selButtons()}
+      </div>
+    {/if}
+    {#if live.message}<div class="info">{live.message}</div>{/if}
+    <div class="chartwrap">
+      <TimelineStrip rows={stripRows} view={stripView} version={live.version} selection={live.selection} onselect={(r) => live.select(r)} {cursor}
+        highlights={[...flashHighlights, ...busHighlight]} endLabel={live.paused ? 'end' : 'now'} label="Phases and log lines over time" onscale={(sc) => (scale = sc)} />
+      {#if lanes.length}<ChipLanes {lanes} {scale} lit={busLit} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in this window" />{/if}
+    </div>
+    <div class="legend">
+      {#each lc?.rules ?? [] as r, i (i)}<span><i class="sw ph" style:background={r.color}></i>{r.name}</span>{/each}
+      <span><i class="sw tick acc"></i>log line</span>
+      {#if flashHighlights.length}<span><i class="sw flash"></i>firmware flash</span>{/if}
+      {#if hasBusEvents}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
+      <span class="faint">Drag to select a range · click a log line to put the cursor there</span>
+    </div>
+  </section>
+  {/if}
+
+  <div class="body" class:nometer={strip}>
+    {#if !strip || busPanel}<div class="maincol">
+    {#if !strip}<section class="panel chartpanel" aria-label="Current">
       <div class="panel-head">
         <h2>Current</h2>
         <div class="seg" role="group" aria-label="Time window">
@@ -223,12 +311,7 @@
         {/if}
       </div>
 
-      {#if live.paused}
-        <div class="sub-bar">
-          <span><strong>Paused</strong> · {viewText}{live.loading ? ' · loading…' : ''}</span>
-          <span class="faint">Drag across the chart to select · the live buffer keeps the last 5 minutes</span>
-        </div>
-      {/if}
+      {@render pausedBar()}
       {#if live.selection}
         <div class="sel-bar" aria-live="polite">
           <span class="mono"><strong>Selection {fmtSpanLocal(live.selection.b - live.selection.a)}</strong></span>
@@ -242,9 +325,7 @@
             <span class="faint">calculating…</span>
           {/if}
           <span class="spacer"></span>
-          <button class="btn small" type="button" onclick={() => live.selection && live.zoomTo(live.selection)}>Zoom in</button>
-          <button class="btn small ghost" type="button" onclick={() => (saveOpen = true)}>Save…</button>
-          <button class="btn small ghost icon" type="button" aria-label="Clear selection" onclick={() => live.clearSelection()}>×</button>
+          {@render selButtons()}
         </div>
       {/if}
       {#if live.message}<div class="info">{live.message}</div>{/if}
@@ -279,6 +360,27 @@
   </div>
 </div>
 
+{#snippet pausedBar()}
+  {#if live.paused}
+    <div class="sub-bar">
+      <span><strong>Paused</strong> · {viewText}{live.loading ? ' · loading…' : ''}</span>
+      <span class="faint">Drag across the {strip ? 'timeline' : 'chart'} to select · the live buffer keeps the last 5 minutes</span>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet selButtons()}
+  <button class="btn small" type="button" onclick={() => live.selection && live.zoomTo(live.selection)}>Zoom in</button>
+  <button class="btn small ghost" type="button" onclick={() => (saveOpen = true)}>Save…</button>
+  <button class="btn small ghost icon" type="button" aria-label="Clear selection" onclick={() => live.clearSelection()}>×</button>
+{/snippet}
+
+{#snippet resetLine()}
+  {#if session && resets?.count}
+        <a class="sub bad" href={sessionHref({ id: session.id, project_id: bench.projectId })} title="Unexpected resets of the board in this recording: open the session to see them">⚠ {resets.count} {resets.count === 1 ? 'reset' : 'resets'} · {resets.groups.slice(0, 2).map((g) => `${g.count}× ${g.label}`).join(', ')}{resets.groups.length > 2 ? ', …' : ''}</a>
+  {/if}
+{/snippet}
+
 {#snippet logTabs()}
   <div class="seg" role="group" aria-label="Log source">
     <button type="button" aria-pressed={shownTab === 'main'} title="The main log: phases, resets, wake reasons, the chart's markers" onclick={() => usb.setTab('main')}>{mainSrc && mainSrc.id !== 'usb' ? mainSrc.label : 'Log'}</button>
@@ -299,6 +401,7 @@
   a.sub.bad:hover { text-decoration: underline; }
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
   .banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--line); background: var(--panel); }
+  .banner.warnb { border-color: var(--warn); background: var(--warn-bg); color: var(--warn); }
   .banner.bad { border-color: var(--rec); color: var(--rec); background: var(--rec-bg); }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .body { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
@@ -321,6 +424,8 @@
   .sw.line { width: 16px; height: 2px; background: var(--current); }
   .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
+  .sw.ph { width: 10px; height: 10px; border-radius: var(--r-tag); }
+  .sw.tick.acc { background: var(--accent); }
   .sw.flash { width: 12px; height: 10px; background: var(--firmware-bg); border-left: 2px solid var(--firmware); }
   /* As tall as the chart (and the Bus panel under it), never taller: its lines scroll */
   .logwrap { flex: 1 1 380px; min-width: 0; display: flex; min-height: 600px; contain: size; }

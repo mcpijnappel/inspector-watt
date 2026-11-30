@@ -60,6 +60,7 @@ class RateMeter:
 class Meter:
     """No current meter on this bench."""
 
+    id: str | None = None  # the instrument's
     label: str | None = None  # the instrument's name; None: there is no meter
     connected = False
     streaming = False

@@ -93,6 +93,11 @@ class LineLog:
                     return line.seq
             return (self._lines[0].seq - 1) if self._lines else self._next_seq - 1
 
+    def any_in(self, start: int, end: int) -> bool:
+        """A line that came in during timeline indices [start, end)?"""
+        with self._lock:
+            return any(ln.sample_idx is not None and start <= ln.sample_idx < end for ln in self._lines)
+
     def after(self, seq: int, limit: int = 1000) -> list[LogLine]:
         with self._lock:
             if not self._lines:

@@ -1,11 +1,12 @@
 <script lang="ts">
   // The Overview's bench row: this project's board on the bench with its power, the current now (average of the last
-  // half second) and over the last minute, and Record / Open Live. Another project's board there: says so.
+  // half second) and over the last minute (no meter on this bench: how long the last cycle took), and Record / Open Live. Another project's board there: says so.
   // The minute comes from the live buffer once a second, whatever Live itself shows (its window, paused or not).
   import RecordMenu from '../RecordMenu.svelte';
   import { api, type Project } from '../../lib/api';
   import { bench } from '../../lib/bench.svelte';
-  import { fmtAmps, fmtDuration } from '../../lib/format';
+  import { fmtAmps, fmtDuration, fmtSpanMs } from '../../lib/format';
+  import { liveCycles } from '../../lib/livecycles.svelte';
   import { live, meanFrom, PERIOD } from '../../lib/live.svelte';
   import { tabHref } from '../../lib/router.svelte';
 
@@ -21,6 +22,7 @@
   const measuring = $derived(here && !!m?.connected && !!m.streaming && !!bench.powered);
   const session = $derived(live.status?.session?.active ? live.status.session.session : undefined);
   let recordOpen = $state(false);
+  $effect(() => (here && live.noMeter ? liveCycles.use() : undefined));
 
   let mean = $state.raw<(number | null)[]>([]);
   let loading = false;
@@ -73,7 +75,8 @@
   </div>
   {#if here}
     {#if live.noMeter}
-      <span class="cap">No current meter on this bench.</span>
+    <div class="col"><span class="cap">Last cycle</span><span class="num">{liveCycles.now?.last_cycle_s != null ? fmtSpanMs(liveCycles.now.last_cycle_s) : '–'}</span></div>
+    <div class="col"><span class="cap">Log</span><span class="num">{liveCycles.now ? `${liveCycles.now.lines_per_min} lines/min` : '–'}</span></div>
     {:else}
     <div class="col"><span class="cap">Now</span><span class="num">{fmtAmps(now)}</span></div>
     <div class="col"><span class="cap">Last minute</span><span class="num">{minute != null ? `${fmtAmps(minute)} avg` : '–'}</span></div>
@@ -84,7 +87,7 @@
     <span class="spacer"></span>
     {#if session}<span class="cap rec"><span class="dot rec"></span>recording {fmtDuration(session.duration_s)}</span>{/if}
     <div class="anchor">
-      <button class="btn record" type="button" disabled={!!session || (!live.noMeter && !m?.connected)} title={session ? 'A session is recording' : ''} onclick={() => (recordOpen = !recordOpen)}><span class="dot white"></span>Record</button>
+      <button class="btn record" type="button" disabled={!!session} title={session ? 'A session is recording' : ''} onclick={() => (recordOpen = !recordOpen)}><span class="dot white"></span>Record</button>
       {#if recordOpen}<RecordMenu onclose={() => (recordOpen = false)} />{/if}
     </div>
     <a class="btn" href={tabHref(project.id, 'live')}>Open Live</a>
