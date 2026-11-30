@@ -120,7 +120,7 @@ def flash_family(c: dict, by_name: dict[str, dict]) -> tuple[str | None, str | N
 class Onboard(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     gpio: list[str] = Field(default_factory=list, max_length=16)
-    chip: str = Field("", max_length=40)  # its type in the chip library (Settings → Library → Chips and sensors)
+    chip: str = Field("", max_length=40)  # its type in the chip library (Library → Chips and sensors)
     bus: Literal[BUSES] | Literal[""] = ""  # type: ignore[valid-type]
     address: int | None = Field(None, ge=0x03, le=0x77)  # 7-bit I2C address
     notes: str = Field("", max_length=300)

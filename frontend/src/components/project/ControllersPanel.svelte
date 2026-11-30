@@ -4,7 +4,7 @@
   // token and the firmware on it, its sessions, Edit and Delete. "Add controller" and Edit open the form in place.
   import ControllerEditor from './ControllerEditor.svelte';
   import TokenRow from '../TokenRow.svelte';
-  import { api, type CtlSummary, type Level, type Profile, type Project, type ProjectController, type Revision } from '../../lib/api';
+  import { api, type CtlSummary, type Level, type Project, type ProjectController, type Revision } from '../../lib/api';
   import { bench } from '../../lib/bench.svelte';
   import { flashText, range, usbText, volts } from '../../lib/controllers';
   import { fwText } from '../../lib/firmware';
@@ -17,7 +17,6 @@
   let { project, rev, onchange }: { project: Project; rev: Revision; onchange: (p: Project) => void } = $props();
 
   let types = $state<CtlSummary[]>([]);
-  let profiles = $state<Profile[]>([]);
   /** The row opened (its details), and the form open: a controller's id or a new one. */
   let open = $state<number | null>(null);
   let editing = $state<number | 'new' | null>(null);
@@ -27,7 +26,6 @@
   let error = $state('');
   $effect(() => {
     api.controllers().then((t) => (types = t)).catch((e) => (error = (e as Error).message));
-    api.profiles().then((p) => (profiles = p)).catch(() => {});
   });
   // the tokens: again when the controllers change (a new board has one)
   $effect(() => {
@@ -38,7 +36,6 @@
   const recording = $derived(!!live.status?.session?.active);
   const powered = $derived(!!live.status?.ppk2.dut_power);
   const retired = $derived(rev.status === 'retired');
-  const profileName = (id: number | null) => (id == null ? 'last used' : profiles.find((p) => p.id === id)?.name ?? `#${id}`);
   function powerText(c: ProjectController): string {
     const inp = c.inputs.find((p) => p.name === c.power_input);
     return [c.power_input, inp ? range(inp) : c.limit_mv ? `up to ${volts(c.limit_mv)}` : ''].filter(Boolean).join(' · ') || '–';
@@ -90,7 +87,7 @@
   </div>
   {#if error}<div class="s-banner in">{error}</div>{/if}
   {#if editing === 'new'}
-    <div class="formbox"><ControllerEditor {project} {rev} {types} {profiles} oncancel={() => (editing = null)} onsaved={saved} /></div>
+    <div class="formbox"><ControllerEditor {project} {rev} {types} oncancel={() => (editing = null)} onsaved={saved} /></div>
   {/if}
   {#if rev.controllers.length}
     <div class="s-tablewrap">
@@ -118,14 +115,14 @@
             {#if open === c.id}
               <tr class="more"><td colspan="5">
                 {#if editing === c.id}
-                  <ControllerEditor {project} {rev} ctl={c} {types} {profiles} oncancel={() => (editing = null)} onsaved={saved} />
+                  <ControllerEditor {project} {rev} ctl={c} {types} oncancel={() => (editing = null)} onsaved={saved} />
                 {:else}
                   <dl class="kv">
                     <dt>What it is</dt><dd>{c.type.kind === 'generic' ? 'no library entry: you set its voltage and max' : `${c.type.name} · ${KIND_WORDS[c.type.kind]}${c.type.mcu && c.type.mcu !== c.type.name ? ` · ${c.type.mcu}` : ''}`}</dd>
                     <dt>Power</dt><dd>{[c.power_input, volts(c.voltage_mv)].filter(Boolean).join(' · ')}{#if c.limit_mv}{' '}<span class="faint">(max {volts(c.limit_mv)})</span>{/if}</dd>
                     <dt>Wake threshold</dt><dd>{ma(c.settings.wake_threshold_ua)} {@render from(c.from.wake_threshold_ua)}</dd>
                     <dt>Log speed</dt><dd>{c.settings.log_baud} {@render from(c.from.log_baud)}</dd>
-                    <dt>Phase rules</dt><dd>{profileName(c.settings.profile_id)} {@render from(c.from.profile_id)}</dd>
+                    <dt>Phase rules</dt><dd><a href={projectHref(project.id, 'phases', rev.id)}>{rev.profile_id != null ? `${rev.name}'s own` : `${project.name}'s`}</a> {@render from(c.from.profile_id)}</dd>
                     {#if c.type.kind !== 'generic'}<dt>Flash</dt><dd>{flashText(c.type.flash_family, c.type.default_power)}</dd>{/if}
                     {#if c.type.flash_family && !retired}<dt>Upload token</dt><dd><TokenRow controllerId={c.id} name={c.name} compact /></dd>{/if}
                     <dt>Firmware</dt><dd>{#if c.firmware}<span class="fw">{fwText(c.firmware, true)}</span> <span class="faint">flashed {fmtStarted(c.firmware.at)}</span>{:else}<span class="faint">unknown: not flashed by the tracker</span>{/if}</dd>

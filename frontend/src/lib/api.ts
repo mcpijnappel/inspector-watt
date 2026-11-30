@@ -184,7 +184,7 @@ export type BatteryForm = {
 };
 
 /** Settings a revision or a controller may set over its project's. */
-export type Overrides = { profile_id?: number | null; wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null;
+export type Overrides = { wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null;
   /** A revision only: one of the project's batteries (its id); none: the project's default. */
   battery?: string | null };
 /** One of a project's batteries. */
@@ -244,16 +244,19 @@ export type SensorView = Sensor & { id: string; place: string; status?: 'same' |
 export type PowerIn = { name: string; min_mv: number | null; max_mv: number };
 export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'; notes: string; overrides: Overrides; power: PowerIn | null };
 export type Revision = RevisionForm & {
-  id: number; project_id: number; created_at: string; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
+  id: number; project_id: number; created_at: string;
+  /** Its own phase rules; null: it follows the project's. */
+  profile_id: number | null; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
   clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
   /** null: the project has no batteries yet. */
   battery: BatteryUsed | null;
 };
-export type ProjectForm = { name: string; notes: string; profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
-/** A project: one sensor node across its hardware revisions (current first). scratch: the built-in Scratch project. */
-export type Project = ProjectForm & { id: number; scratch: boolean; batteries: ProjectBattery[]; profile_name: string | null; revisions: Revision[]; sessions: number; updated_at: string };
+export type ProjectForm = { name: string; notes: string; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
+/** A project: one sensor node across its hardware revisions (current first). scratch: the built-in Scratch project.
+ *  profile_id: its own phase rules (phases: their names). */
+export type Project = ProjectForm & { id: number; scratch: boolean; profile_id: number; phases: string[]; batteries: ProjectBattery[]; revisions: Revision[]; sessions: number; updated_at: string };
 export type ProjectSummary = ProjectForm & {
-  id: number; scratch: boolean; batteries: ProjectBattery[]; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
+  id: number; scratch: boolean; profile_id: number; batteries: ProjectBattery[]; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
   controllers: { id: number; revision_id: number; name: string; type_id: number | null; type_name: string }[]; all_controllers: number;
   sessions: number; last_session_at: string | null;
 };
@@ -420,8 +423,11 @@ export type CycleType = {
   /** Only cycles that begin in a wake with one of these wake reasons. */
   woken_by?: string[];
 };
-/** wake_pattern: regex for the log line that says what woke the board (first group = the reason); null = default. */
-export type Profile = { id: number; name: string; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null; updated_at?: string };
+/** Phase rules and cycle types: a preset in the Library (project_id null), a project's own rules, or a revision's own
+ *  (named after them). wake_pattern: regex for the log line that says what woke the board (first group = the reason);
+ *  null = default. */
+export type Profile = { id: number; name: string; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null; updated_at?: string;
+  project_id: number | null; revision_id: number | null; project_name: string | null; revision_name: string | null };
 /** A cycle type's cycles in a session: [start, end) indices into all phases of all cycles, in order. */
 export type TypeResult = {
   name: string;
@@ -454,7 +460,7 @@ export type TypeSummary = {
   phases: PhaseAvg[];
 };
 export type PhasesResult = {
-  profile: { id: number; name: string; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null } | null;
+  profile: { id: number; name: string; project_id: number | null; revision_id: number | null; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null } | null;
   cycles: CycleRow[];
   types: TypeResult[];
   /** All wakes first, then the profile's types in order. */
@@ -700,10 +706,13 @@ export const api = {
   },
   testRules: (id: number, rules: Rule[], wake_pattern?: string | null) =>
     req<{ cycles: number; found: number[]; woken_by: Record<string, number> }>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null }),
-  testTypes: (id: number, types: CycleType[]) => req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types }),
+  /** Cycle types on a session, with phase rules that needn't be saved yet. */
+  testTypes: (id: number, types: CycleType[], rules: Rule[], wake_pattern?: string | null) =>
+    req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types, rules, wake_pattern: wake_pattern || null }),
   projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
   project: (id: number) => req<Project>('GET', `/api/projects/${id}`),
-  createProject: (p: ProjectForm & { revision: string }) => req<Project>('POST', '/api/projects', p),
+  /** preset_id: the preset its phase rules start as a copy of (null: none). */
+  createProject: (p: ProjectForm & { revision: string; preset_id: number | null }) => req<Project>('POST', '/api/projects', p),
   updateProject: (id: number, p: ProjectForm) => req<Project>('PUT', `/api/projects/${id}`, p),
   projectStreams: (id: number, rev?: number | null) => req<StreamsView>('GET', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`),
   setProjectStreams: (id: number, body: StreamsIn, rev?: number | null) =>
@@ -735,7 +744,9 @@ export const api = {
   createProfile: (name: string, rules: Rule[], types: CycleType[] = [], wake_pattern = '') => req<Profile>('POST', '/api/profiles', { name, rules, types, wake_pattern }),
   updateProfile: (id: number, patch: { name?: string; rules?: Rule[]; types?: CycleType[]; wake_pattern?: string }) => req<Profile>('PUT', `/api/profiles/${id}`, patch),
   deleteProfile: (id: number) => req<{ deleted: number }>('DELETE', `/api/profiles/${id}`),
-  setSessionProfile: (id: number, profile_id: number) => req<SessionSummary>('PATCH', `/api/sessions/${id}`, { profile_id }),
+  /** Give a revision its own phase rules (a copy of the project's), or let it follow the project again. */
+  ownRules: (rid: number) => req<Project>('POST', `/api/revisions/${rid}/rules`),
+  projectRules: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}/rules`),
 
   measurement: () => req<Measurement>('GET', '/api/measurement'),
   setMeasurement: (m: { idle_power_off_s?: number; spike_filter?: boolean; flash_when_asleep?: 'wait' | 'always' | 'cycle'; flash_wake_wait_s?: number;

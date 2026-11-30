@@ -47,9 +47,8 @@
   /** The bench chip names the bench project only when another project is open. */
   const otherBench = $derived(bench.now != null && router.inProject && bench.projectId !== router.projectId);
   const notHere = $derived(bench.loaded && pid != null && bench.projectId !== pid);
-  const section = $derived(router.route.name === 'settings' ? router.route.section : undefined);
-  const inLibrary = $derived(section === 'devices' || section === 'controllers' || section === 'library');
-  const inSettings = $derived(router.route.name === 'settings' && !inLibrary);
+  const inLibrary = $derived(router.route.name === 'library');
+  const inSettings = $derived(router.route.name === 'settings');
   const themeLabel = $derived(theme.mode === 'system' ? 'Theme: system' : theme.mode === 'dark' ? 'Theme: dark' : 'Theme: light');
 
   async function stop() {
@@ -115,7 +114,7 @@
     {/if}
   </div>
   <div class="icons">
-    <a class="ib" class:active={inLibrary} href="#/settings/devices" aria-label="Library" title="Library: controllers, chips and sensors"
+    <a class="ib" class:active={inLibrary} href="#/library" aria-label="Library" title="Library: controllers, chips and sensors, phase profiles, batteries"
       aria-current={inLibrary ? 'page' : undefined}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"></path></svg>
     </a>
@@ -130,7 +129,7 @@
     </button>
     {#if moreOpen}
       <div class="popover moremenu" role="menu" aria-label="More" use:outside={() => (moreOpen = false)}>
-        <a class="mi" role="menuitem" href="#/settings/devices" onclick={() => (moreOpen = false)}>
+        <a class="mi" role="menuitem" href="#/library" onclick={() => (moreOpen = false)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"></path></svg>Library
         </a>
         <a class="mi" role="menuitem" href="#/settings" onclick={() => (moreOpen = false)}>{@render gear()}Settings</a>

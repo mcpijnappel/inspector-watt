@@ -1,7 +1,7 @@
 // Minimal hash router. Everything lives in a project:
 //   #/p/3/overview | live | sessions | hardware?rev=5 | phases
 //   #/p/3/sessions/14, #/p/3/compare?a=14:12&b=14:13
-// and outside one: #/projects (All projects), #/settings/<section>. Anything else (#/, old addresses such as #/live or
+// and outside one: #/projects (All projects), #/library/<tab>, #/settings/<section>. Anything else (#/, old addresses such as #/live or
 // #/sessions/14) is the landing page, which picks a project (lib/landing.ts); old addresses are not redirected.
 
 export const TABS = [
@@ -19,6 +19,7 @@ export type Route =
   | { name: 'session'; id: number; session: number; query: URLSearchParams }
   | { name: 'compare'; id: number; query: URLSearchParams }
   | { name: 'projects'; query: URLSearchParams }
+  | { name: 'library'; tab?: string; query: URLSearchParams }
   | { name: 'settings'; section?: string; query: URLSearchParams }
   | { name: 'landing'; query: URLSearchParams };
 
@@ -36,6 +37,7 @@ function parse(hash: string): Route {
     if (parts[2] == null || isTab(parts[2])) return { name: 'project', id: pid, tab: (parts[2] as Tab) ?? 'overview', query };
   }
   if (parts[0] === 'projects' && parts.length === 1) return { name: 'projects', query };
+  if (parts[0] === 'library') return { name: 'library', tab: parts[1], query };
   if (parts[0] === 'settings') return { name: 'settings', section: parts[1], query };
   return { name: 'landing', query };
 }
@@ -49,7 +51,7 @@ const LAST = 'iw.lastProject';
 
 class Router {
   route = $state<Route>(parse(location.hash));
-  /** The project open now; outside a project (Settings, All projects) the one opened last. */
+  /** The project open now; outside a project (Library, Settings, All projects) the one opened last. */
   projectId = $state<number | null>(null);
 
   constructor() {

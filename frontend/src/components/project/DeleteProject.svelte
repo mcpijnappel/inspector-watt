@@ -42,13 +42,13 @@
       <button class="btn small ghost icon" type="button" aria-label="Close" onclick={onclose}>×</button>
     </div>
     <div class="body">
-      <p id="del-what">{project.revisions.length === 1 ? 'Its revision, with its' : `Its ${project.revisions.length} revisions, with their`} controllers and parts, go{project.revisions.length === 1 ? 'es' : ''}. This can't be undone.</p>
+      <p id="del-what">{project.revisions.length === 1 ? 'Its revision, with its' : `Its ${project.revisions.length} revisions, with their`} controllers and parts, go{project.revisions.length === 1 ? 'es' : ''}, and so do its phase rules. This can't be undone.</p>
       {#if n}
         <fieldset>
           <legend>Its {plural(n)}</legend>
           <label class="opt" class:on={what === 'scratch'}>
             <input type="radio" name="sessions" value="scratch" bind:group={what} />
-            <span><b>Move {one ? 'it' : 'them'} to Scratch</b><span class="sub">{one ? 'It stays' : 'They stay'}, without a controller; move {one ? 'it' : 'one'} to another project later.</span></span>
+            <span><b>Move {one ? 'it' : 'them'} to Scratch</b><span class="sub">{one ? 'It stays' : 'They stay'}, without a controller, and {one ? 'is' : 'are'} read with Scratch's phase rules; move {one ? 'it' : 'one'} to another project later.</span></span>
           </label>
           <label class="opt danger" class:on={what === 'delete'}>
             <input type="radio" name="sessions" value="delete" bind:group={what} />

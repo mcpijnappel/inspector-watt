@@ -1,10 +1,11 @@
 <script lang="ts">
   // Measurement & safety: idle power-off, spike filter, measuring on connect and raw precision (applied in capture
-  // right away and kept), the tracker's voltage limit (behind a confirmation; agents can't change it), and the
-  // settings that only change in .env.
+  // right away and kept), the tracker's voltage limit (behind a confirmation; agents can't change it), the
+  // record presets, and the settings that only change in .env.
   import { api, type Measurement } from '../../lib/api';
   import { devPath, fmtDuration } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
+  import PresetsCard from './PresetsCard.svelte';
   import SectionHead from './SectionHead.svelte';
 
   let m = $state<Measurement | null>(null);
@@ -76,7 +77,7 @@
 </script>
 
 <div class="s-section">
-  <SectionHead title="Measurement & safety" intro="How the tracker measures, and what keeps a forgotten board from running on." />
+  <SectionHead title="Measurement & safety" intro="For the bench itself, whatever project is on it: how it measures, and what keeps a forgotten board from running on." />
   {#if error}<div class="s-banner">{error}</div>{/if}
 
   {#if m}
@@ -133,6 +134,10 @@
       </div>
     </section>
   {/if}
+
+  <p class="muted small">Battery sizes are in <a href="#/library/batteries">Library › Batteries</a>; each project picks its own in Hardware.</p>
+
+  <PresetsCard />
 
   {#if m}
     <details class="panel s-fold">

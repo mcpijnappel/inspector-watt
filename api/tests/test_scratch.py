@@ -93,7 +93,7 @@ def test_scratch_always_there_and_stays(api):
     assert s["scratch"] is True and s["current"] == "Scratch" and not garden["scratch"]
     assert c.delete(f"/api/projects/{s['id']}").status_code == 409
     full = c.get(f"/api/projects/{s['id']}").json()
-    body = {k: full[k] for k in ("name", "notes", "profile_id", "wake_threshold_ua", "log_baud", "streams")}
+    body = {k: full[k] for k in ("name", "notes", "wake_threshold_ua", "log_baud", "streams")}
     assert c.put(f"/api/projects/{s['id']}", json={**body, "name": "Mine"}).status_code == 422
     assert c.put(f"/api/projects/{s['id']}", json={**body, "log_baud": 9600}).json()["log_baud"] == 9600  # its settings may change
     assert c.post(f"/api/projects/{s['id']}/revisions", json={"name": "Rev B"}).status_code == 409

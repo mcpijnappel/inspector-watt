@@ -178,7 +178,7 @@
       <section class="panel s-card">
         <div class="s-row single">
           <div class="txt"><strong class="state">Agents may edit the library</strong>
-            <span class="hint">Add or change controllers (MCUs, modules and dev boards, e.g. from the maker's pinout page), a project revision's parts list{#if bus.analyzer}, and the tables of chips and sensors{/if}. What they save is marked "not checked" until you check it in Settings → Library. They can't check, restore or delete entries.</span></div>
+            <span class="hint">Add or change controllers (MCUs, modules and dev boards, e.g. from the maker's pinout page), a project revision's parts list{#if bus.analyzer}, and the tables of chips and sensors{/if}. What they save is marked "not checked" until you check it in the Library. They can't check, restore or delete entries.</span></div>
           <input type="checkbox" checked={st.library} disabled={busy} aria-label="Agents may edit the library"
             onchange={(e) => setLibrary((e.target as HTMLInputElement).checked)} />
         </div>

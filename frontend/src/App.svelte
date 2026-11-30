@@ -5,6 +5,7 @@
   import ScratchBench from './components/ScratchBench.svelte';
   import TopBar from './components/TopBar.svelte';
   import Landing from './routes/Landing.svelte';
+  import Library from './routes/Library.svelte';
   import Project from './routes/Project.svelte';
   import Projects from './routes/Projects.svelte';
   import Settings from './routes/Settings.svelte';
@@ -32,6 +33,8 @@
 <FlashBanner />
 {#if 'id' in r}
   {#key r.id}<Project id={r.id} />{/key}
+{:else if r.name === 'library'}
+  <Library tab={r.tab} />
 {:else if r.name === 'settings'}
   <Settings section={r.section} />
 {:else if r.name === 'projects'}

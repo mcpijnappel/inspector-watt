@@ -100,7 +100,7 @@
   <section class="cards">
     <a class="panel card" href={tabHref(project.id, 'sessions')}><b>Sessions</b><span class="sub">{project.sessions} recording{project.sessions === 1 ? '' : 's'} of {project.name}</span></a>
     <a class="panel card" href={tabHref(project.id, 'hardware')}><b>Hardware</b><span class="sub">{cur ? `${project.scratch ? '' : `${cur.name} · `}${cur.controllers.length} ${project.scratch ? 'board' : 'controller'}${cur.controllers.length === 1 ? '' : 's'} · ${cur.sensors.length ? `${cur.sensors.length} part${cur.sensors.length === 1 ? '' : 's'}` : 'no sensors yet'}` : 'no revisions'}</span></a>
-    <a class="panel card" href={tabHref(project.id, 'phases')}><b>Phases</b><span class="sub">{project.profile_name ?? 'no phase rules picked yet'}</span></a>
+    <a class="panel card" href={tabHref(project.id, 'phases')}><b>Phases</b><span class="sub">{project.phases.length ? project.phases.join(' → ') : 'no phase rules yet'}</span></a>
   </section>
   <p class="small muted">Everything except Live works for any project, on the bench or not.</p>
 </div>
