@@ -1,21 +1,34 @@
 // Typed access to the api service (/api/...) and, through it, the capture service (/api/device/...).
 
-export type Ppk2Status = {
+/** A signal an instrument provides; power also says whether it can be switched and its voltage set. */
+export type Provided = { kind: 'serial' | 'bus' | 'pins' | 'current' | 'voltage' | 'power'; id: string; label: string; can_switch?: boolean; can_set?: boolean };
+
+/** One instrument (GET /api/instruments): the PPK2, the UART adapter, the board's USB, a module's. */
+export type InstrumentInfo = {
+  id: string;
+  label: string;
+  /** The module it is (null: capture's own). */
+  module: string | null;
+  on_bench: boolean;
+  /** failing: set up for this bench, and not working. none: not on this bench. */
+  state: 'ok' | 'idle' | 'failing' | 'none';
+  /** Its state in a few words: "100 kS/s", "offline". */
+  detail: string;
+  error: string | null;
+  port: string | null;
+  provides: Provided[];
+};
+
+/** The current meter (a bench without one: null). */
+export type MeterStatus = {
+  id: string;
+  /** The instrument's name: "PPK2". */
+  label: string;
   port: string;
   connected: boolean;
   streaming: boolean;
   error: string | null;
-  mode: 'source' | 'ampere' | null;
-  voltage_mv: number | null;
-  voltage_set_by_us: boolean;
-  dut_power: boolean | null;
-  /** Last board power change: who did it (user, session start/stop, idle auto-off) and when (unix s). */
-  dut_changed: { on: boolean; by: 'user' | 'session' | 'idle' | 'limit' | 'flash' | 'agent'; at: number } | null;
   spike_filter: boolean;
-  /** Effective limit: the device's maximum, capped by the tracker's limit (hard_max_mv, a setting). */
-  max_voltage_mv: number;
-  hard_max_mv: number;
-  device: { id: number; name: string; max_mv: number } | null;
   stream: {
     samples: number;
     lost: number;
@@ -30,6 +43,27 @@ export type Ppk2Status = {
     decode_load: number | null;
     clock_drift_ppm: number | null;
   };
+};
+
+/** The board's power. by "other": something else powers it (USB, a battery, …) and nothing here can switch it. */
+export type PowerStatus = {
+  by: 'ppk2' | 'other';
+  can_switch: boolean;
+  can_set: boolean;
+  /** What powers it answers. */
+  connected: boolean;
+  /** null: unknown until it's switched from here. */
+  on: boolean | null;
+  /** Last power change: who did it (user, session start/stop, idle auto-off, …) and when (unix s). */
+  changed: { on: boolean; by: 'user' | 'session' | 'idle' | 'limit' | 'flash' | 'agent'; at: number } | null;
+  voltage_mv: number | null;
+  /** set: by the tracker; reported: what the instrument says it has. */
+  voltage_from: 'set' | 'reported' | null;
+  /** Effective limit: the board's maximum, capped by the tracker's limit (hard_max_mv, a setting). */
+  max_mv: number;
+  hard_max_mv: number;
+  board: { id: number; name: string; max_mv: number } | null;
+  mode: 'source' | 'ampere' | null;
 };
 
 /** What a serial source is for: the main log (phases, resets, markers), an extra log, a bus, or live only. */
@@ -126,7 +160,7 @@ export type FlashJob = {
   /** skipped: already on the board, not written (null: not flashed yet). */
   images: { offset: number | null; bytes: number; skipped: boolean | null }[];
   bytes: number;
-  /** PPK2 stream indices of the flash (live chart shading). */
+  /** Stream indices of the flash (live chart shading). */
   start_idx: number | null;
   end_idx: number | null;
   /** waiting_wake: when it power-cycles the board instead (unix time). */
@@ -139,7 +173,12 @@ export type FlashJob = {
 };
 
 export type Status = {
-  ppk2: Ppk2Status;
+  /** The instruments capture itself knows; GET /api/instruments adds the modules'. */
+  instruments: InstrumentInfo[];
+  meter: MeterStatus | null;
+  power: PowerStatus;
+  /** What runs the timeline: the current meter's samples, or the PC's clock. */
+  timeline: { clock: 'meter' | 'pc'; since_idx: number; reason: string | null; suspends: number };
   /** The serial sources by id: `uart` (the UART adapter, if this bench has one), `usb` (the board's own), modules'. */
   sources: Record<string, SourceStatus> & { uart?: SerialPortStatus; usb?: UsbStatus };
   /** The id of the source that is the main log, or null. */
@@ -663,9 +702,10 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
 export const api = {
   /** viewer: this poll comes from an open browser, which keeps the board from switching off when idle. */
   status: (viewer = false) => req<Status>('GET', `/api/device/status${viewer ? '?viewer=true' : ''}`),
-  setSource: (voltage_mv: number) => req<Ppk2Status>('POST', '/api/device/ppk2/source', { voltage_mv }),
-  setDut: (on: boolean) => req<Ppk2Status>('POST', '/api/device/ppk2/dut', { on }),
-  setStream: (on: boolean) => req<Ppk2Status>('POST', '/api/device/ppk2/stream', { on }),
+  instruments: () => req<InstrumentInfo[]>('GET', '/api/instruments'),
+  /** The board's power: its voltage, on or off, or both (the voltage is set first). */
+  power: (change: { voltage_mv?: number; on?: boolean }) => req<PowerStatus>('POST', '/api/device/power', change),
+  setStream: (on: boolean) => req<MeterStatus>('POST', '/api/device/meter/stream', { on }),
   chemistries: () => req<Chemistry[]>('GET', '/api/device/battery/chemistries'),
   setBaud: (source: string, baud: number) => req<SerialPortStatus>('PUT', `/api/device/sources/${source}/config`, { baud }),
   window: (start: number, end: number, points: number) =>
@@ -798,7 +838,7 @@ export const api = {
   health: () => req<Health>('GET', '/api/health'),
   resources: (periodS: number) => req<Resources>('GET', `/api/health/resources?period=${periodS}`),
   analyzerStatus: () => req<{ stream: { running: boolean; rate: number; buffer_s: number; buffered_s: number; error: string | null; restarts: number } | null; devices: { driver: string; conn: string | null; description: string }[] }>('GET', '/api/modules/analyzer/status'),
-  ppk2Metadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/ppk2/metadata'),
+  meterMetadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/meter/metadata'),
 
   usb: () => req<UsbStatus>('GET', '/api/device/usb'),
   usbOpen: (on: boolean) => req<UsbStatus>('POST', '/api/device/usb/open', { on }),

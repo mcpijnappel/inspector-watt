@@ -36,6 +36,8 @@
     }
     if (f.status === 'done' && f.board) uploads.refresh();
   });
+  /** The board can be power-cycled from here (else an upload can only wait for it to wake). */
+  const canCycle = $derived(live.status?.power.can_switch ?? true);
   const cycleIn = $derived(f?.wait_until ? Math.max(0, Math.round(f.wait_until - now)) : 0);
   const what = $derived(f ? [f.meta.project ?? 'firmware', f.meta.version].filter(Boolean).join(' ') : '');
   const left = $derived(f ? Math.min(ANSWER_S, Math.max(0, Math.round(ANSWER_S - (now - f.created)))) : 0);
@@ -108,7 +110,7 @@
         <span class="s">Flashes when recording <strong>{f.waiting_for}</strong> stops · from {f.meta.host ?? '?'} · a newer upload replaces it</span>
       {:else if f.status === 'waiting_wake'}
         <span class="t">Waiting for the board to wake up: {what}{#if f.meta.git} · <span class="mono">{f.meta.git}</span>{/if}</span>
-        <span class="s">It's asleep; flashes on its next wake{f.wait_until ? `, or power-cycles it in ${mmss(cycleIn)}` : ' (no power-cycle)'} · from {f.meta.host ?? '?'}</span>
+        <span class="s">It's asleep; flashes on its next wake{!canCycle ? `: press reset to wake it${f.wait_until ? ` (gives up in ${mmss(cycleIn)})` : ''}` : f.wait_until ? `, or power-cycles it in ${mmss(cycleIn)}` : ' (no power-cycle)'} · from {f.meta.host ?? '?'}</span>
       {:else if active(f)}
         <span class="t">Flashing {what}{forBoard}{#if f.meta.git} · <span class="mono">{f.meta.git}</span>{/if}{f.status === 'flashing' ? ` · ${Math.round(f.progress)} %` : f.status === 'waking' ? ' · waking the board' : ''}</span>
         <span class="s">From {f.meta.host ?? '?'} · {f.family === 'rp2' ? `${f.chip.toUpperCase()} UF2` : `${f.images.length} image${f.images.length === 1 ? '' : 's'}`}, {mb}{f.power_cycled ? ' · it was asleep: power-cycled it first' : ''}{f.choice === 'stop' ? ' · recording stopped' : f.session_id ? ' · marked in the recording' : ''}</span>
@@ -141,7 +143,7 @@
       <span class="faint small full">Or answer in the terminal on {f.meta.host ?? 'that machine'}. Cancels by itself in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</span>
     {:else if waiting(f)}
       <div class="acts">
-        {#if f.status === 'waiting_wake'}<button class="btn small" type="button" disabled={busy} onclick={() => act(() => api.flashNow(f.id))}>Power-cycle now</button>{/if}
+        {#if f.status === 'waiting_wake' && canCycle}<button class="btn small" type="button" disabled={busy} onclick={() => act(() => api.flashNow(f.id))}>Power-cycle now</button>{/if}
         <button class="btn small ghost" type="button" disabled={busy} onclick={() => act(() => api.flashCancel(f.id))}>Cancel upload</button>
         <button class="btn small ghost" type="button" onclick={() => (showLog = !showLog)}>{showLog ? 'Hide log' : 'Show log'}</button>
       </div>

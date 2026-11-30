@@ -1013,7 +1013,7 @@ async def push_bench(b: dict | None) -> dict:
     tracker's own), and what its serial streams are for (the log UART at its speed)."""
     body = {"id": b["controller"]["id"], "name": b["label"], "max_mv": b["controller"]["limit_mv"]} if b else {}
     try:
-        r = await capture.put("/ppk2/device", json=body)
+        r = await capture.put("/bench", json=body)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"capture service unreachable: {e}") from e
     if r.status_code != 200:
@@ -1036,20 +1036,52 @@ CURRENT = object()  # resolved_streams(): the one on the bench
 async def resolved_streams(bench=CURRENT) -> dict:
     """The bench's stream uses (project → revision → controller) at its log speed; nothing on the bench: defaults."""
     b = await active_bench() if bench is CURRENT else bench
+    default = await default_streams()
     if b is None:
-        return stream_uses.resolve_streams(None, None)
-    return stream_uses.resolve_streams(b["settings"]["streams"], b["settings"]["log_baud"])
+        return stream_uses.resolve_streams(None, None, default)
+    return stream_uses.resolve_streams(b["settings"]["streams"], b["settings"]["log_baud"], default)
+
+
+# The bench's default uses (default_streams): as last worked out, and as capture was last told.
+defaults: dict = {"known": stream_uses.DEFAULT, "pushed": None, "task": None}
+
+
+async def default_streams(own: list[dict] | None = None) -> dict:
+    """(own: capture's instruments, if just read.) The stream uses on this bench until the project sets its own, by what's there (streams.py). They change when an
+    instrument comes or goes (the analyzer's UART pin gets wired): capture is told then."""
+    own = own or await capture_get("/instruments")
+    if own is None:  # not answering now: as it was
+        return defaults["known"]
+    serial = [p["id"] for i in own if i["on_bench"] for p in i["provides"] if p["kind"] == "serial"]
+    mods = await module_api.provides()
+    serial += [f"{p['module']}:{p['id']}" for p in mods if p["kind"] == "serial" and module_api.there(p["module"])]
+    metered = any(p["kind"] == "current" for i in own if i["on_bench"] for p in i["provides"])
+    defaults["known"] = got = stream_uses.default_streams(serial, metered)
+    if defaults["pushed"] not in (None, got) and (defaults["task"] is None or defaults["task"].done()):
+        defaults["task"] = asyncio.create_task(push_new_defaults())
+    return got
+
+
+async def push_new_defaults() -> None:
+    """Not while recording: what a recording stores doesn't change under it (the next look tries again)."""
+    try:
+        if not await recording():
+            await push_streams()
+    except Exception as e:  # capture unreachable, …: the next look tries again
+        log.warning("could not tell capture the bench's new stream uses: %s", e)
 
 
 async def push_streams(bench=CURRENT) -> list[dict]:
     """Tell capture what every serial source is for (PUT /streams), as resolve_streams() says (bench: about to be
     on the bench)."""
+    uses, default = await resolved_streams(bench), defaults["known"]
     try:
-        r = await capture.put("/streams", json=await resolved_streams(bench))
+        r = await capture.put("/streams", json=uses)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"capture service unreachable: {e}") from e
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text)
+    defaults["pushed"] = default
     return r.json()
 
 
@@ -1119,6 +1151,20 @@ async def get_streams():
 async def recording() -> bool:
     st = await capture_get("/status")
     return bool(((st or {}).get("session") or {}).get("active"))
+
+
+@app.get("/api/instruments")
+async def list_instruments():
+    """The instruments, one list for the bench chip and its menu, Live, Settings and agents: capture's (the PPK2, the
+    UART adapter, the board's USB) and the modules. Each: id, label, module (null: capture's own), on_bench, state (ok |
+    idle | failing | none: not on this bench), detail (in a few words), error, port, and the signals it provides
+    [{kind: serial | bus | pins | current | voltage | power, id, label; power also: can_switch, can_set}]."""
+    own = await capture_get("/instruments")
+    if own is None:
+        raise HTTPException(502, "capture service unreachable")
+    mods = await module_api.instruments()
+    await default_streams(own)  # an instrument that came or went can change what's the main log
+    return own + mods
 
 
 @app.get("/api/bench")
@@ -1587,7 +1633,7 @@ async def stop_session(request: Request):
 
 @app.api_route("/api/device/{path:path}", methods=["GET", "POST", "PUT"])
 async def device(path: str, request: Request):
-    """Everything the capture service offers: status, ppk2/*, sources/*, usb/*, buffer/*, sessions/current.
+    """Everything the capture service offers: status, instruments, power, meter/*, sources/*, usb/*, buffer/*, sessions/current.
     Flashing only through /api/flash, which checks the token."""
     if path.startswith("flash") and request.method != "GET":
         raise HTTPException(403, "flash through /api/flash")
@@ -1730,11 +1776,13 @@ async def switch_bench_for(job: dict) -> dict:
         if b["revision"]["status"] == "retired":
             raise HTTPException(409, f"{b['revision']['name']} is retired: its boards can't go on the bench")
         st = await capture_get("/status")
-        if ((st or {}).get("ppk2") or {}).get("dut_power"):
+        if ((st or {}).get("power") or {}).get("on"):
             try:
-                await capture.post("/ppk2/dut", json={"on": False, "by": "flash"})
+                r = await capture.post("/power", json={"on": False, "by": "flash"})
             except httpx.HTTPError as e:
                 raise HTTPException(502, f"capture service unreachable: {e}") from e
+            if r.status_code != 200:  # still powered: the next board may not take its voltage
+                raise HTTPException(r.status_code, r.text)
         await push_bench(b)
     try:
         r = await capture.post(f"/flash/{job['id']}/answer", json={"choice": "switch"})
@@ -1896,5 +1944,5 @@ chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_
 controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
 projects.setup(app, projects.Deps(lambda *a: q_one(*a), lambda *a: q_all(*a), Jsonb, lambda: mcp_settings(),
                                   lambda: bench_id(), lambda cid: bench_changed(cid), lambda: recording(),
-                                  lambda r, cap: project_overview(r, cap), lambda: stream_sources(),
+                                  lambda r, cap: project_overview(r, cap), lambda: stream_sources(), lambda: default_streams(),
                                   lambda sid: remove_session(sid)))

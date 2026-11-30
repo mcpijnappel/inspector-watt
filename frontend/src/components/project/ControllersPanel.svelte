@@ -34,7 +34,7 @@
   });
 
   const recording = $derived(!!live.status?.session?.active);
-  const powered = $derived(!!live.status?.ppk2.dut_power);
+  const powered = $derived(!!live.status?.power.on);
   const retired = $derived(rev.status === 'retired');
   function powerText(c: ProjectController): string {
     const inp = c.inputs.find((p) => p.name === c.power_input);

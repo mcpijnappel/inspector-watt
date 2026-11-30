@@ -23,7 +23,7 @@ WRITE_SUFFIXES = ("/phases/test", "/types/test")
 
 # The hardware tools' calls (only via Api.hardware, after the user allowed the agent session).
 HARDWARE = {
-    ("POST", "/api/device/ppk2/source"), ("POST", "/api/device/ppk2/dut"), ("POST", "/api/device/ppk2/stream"),
+    ("POST", "/api/device/power"), ("POST", "/api/device/meter/stream"),
     ("POST", "/api/sessions"), ("POST", "/api/sessions/stop"), ("POST", "/api/device/sessions/save-buffer"),
     ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"), ("POST", "/api/device/sources/usb/send"),
 }

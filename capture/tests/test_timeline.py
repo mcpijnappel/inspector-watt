@@ -12,7 +12,8 @@ from capture.clockpoints import TOLERANCE_S, ClockPoints
 from capture.config import Config
 from capture.recorder import SessionConfig
 from capture.ringbuffer import RingBuffer
-from capture.service import CaptureService, DeviceError
+from capture.instruments import DeviceError
+from capture.service import CaptureService
 from capture.sessions import SessionError, SessionManager
 from capture.timeline import Timeline
 
@@ -33,7 +34,7 @@ class Store:
     def saved_settings(self):
         return None
 
-    def active_device(self):
+    def active_board(self):
         return None
 
     def running_session(self):
@@ -75,7 +76,7 @@ class Bench:
     def __init__(self, tmp_path, store=None, ppk2_port="sim://", auto_stream=True, plugged=True):
         self.svc = CaptureService(Config(ppk2_port=ppk2_port, uart_port="sim://", usb_port="", ring_seconds=20,
                                          auto_stream=auto_stream, data_dir=str(tmp_path)))
-        if self.svc.ppk2.sim is not None:
+        if self.svc.ppk2 is not None and self.svc.ppk2.sim is not None:
             self.svc.ppk2.sim.present = plugged
         self.store = store or Store()
         self.mgr = SessionManager(self.svc, self.store, tmp_path, 0)
@@ -112,7 +113,7 @@ class Bench:
 @pytest.fixture
 def bench(tmp_path):
     with Bench(tmp_path) as b:
-        until(lambda: b.ppk2.flowing)
+        until(lambda: b.svc.meter.flowing)
         yield b
 
 
@@ -129,14 +130,14 @@ def test_measuring_off_and_on_during_a_recording(bench):
     time.sleep(1.5)  # measured for a while before the recording: that's how long it used to stand still
     b.mgr.start_session("t", SessionConfig(kind="detail"))
     time.sleep(1.5)
-    b.ppk2.stop_stream()
+    b.svc.meter.stop_stream()
     time.sleep(0.3)
     d0 = b.duration()
     time.sleep(1.2)
     assert b.duration() - d0 > 0.6  # it keeps growing while measuring is off (the recorder ticks every 0.5 s)
     assert b.mgr.status()["session"]["lag_s"] >= 0
-    b.ppk2.start_stream()
-    until(lambda: b.ppk2.flowing)
+    b.svc.meter.start_stream()
+    until(lambda: b.svc.meter.flowing)
     d1 = b.duration()
     time.sleep(1.5)
     assert b.duration() - d1 > 0.9 and b.mgr.status()["session"]["lag_s"] >= 0
@@ -170,8 +171,8 @@ def test_ppk2_gone_and_back_during_a_recording(bench):
     time.sleep(2.6)
     assert b.duration() - d0 > 1.9
     b.ppk2.sim.present = True
-    until(lambda: b.ppk2.connected and b.ppk2.flowing)
-    until(lambda: b.ppk2.dut_power)  # the session's voltage and power are back
+    until(lambda: b.ppk2.connected and b.svc.meter.flowing)
+    until(lambda: b.svc.power.on)  # the session's voltage and power are back
     time.sleep(0.7)
     b.mgr.stop_session()
     (gap,) = b.store.events("gap")
@@ -217,7 +218,7 @@ def test_short_hiccup_is_not_a_handover(bench):
     time.sleep(0.6)
     b.mgr.stop_session()
     assert not b.store.events("gap") and not b.store.events("clock")
-    assert b.ppk2.stats.lost == 0 and b.store.progress[2] == pytest.approx(b.store.progress[0] * P)
+    assert b.svc.meter.stats.lost == 0 and b.store.progress[2] == pytest.approx(b.store.progress[0] * P)
 
 
 def test_a_stall_hands_over_after_2_s(bench):
@@ -226,7 +227,7 @@ def test_a_stall_hands_over_after_2_s(bench):
     time.sleep(0.6)
     b.ppk2._ser.stalled = True
     until(lambda: b.svc.timeline.status()["clock"] == "pc")
-    until(lambda: b.ppk2.connected and b.ppk2.flowing)
+    until(lambda: b.ppk2.connected and b.svc.meter.flowing)
     time.sleep(0.6)
     b.mgr.stop_session()
     (gap,) = b.store.events("gap")
@@ -297,13 +298,13 @@ def test_suspend_while_the_ppk2_measures(bench, monkeypatch):
     assert n * P > 31.5 and 1.0 < measured < 3.5
     wall = (b.store.finished[0][2] - b.store.created[0]).total_seconds()
     assert abs(n * P - wall) < 0.1  # what comes after it sits where the clock says
-    assert b.svc.timeline.status()["suspends"] == 1 and b.ppk2.stats.reconnects == 0
+    assert b.svc.timeline.status()["suspends"] == 1 and b.svc.meter.stats.reconnects == 0
 
 
 def test_suspend_while_the_pc_is_the_clock(bench, monkeypatch):
     b = bench
     b.mgr.start_session("t", SessionConfig(kind="soak"))
-    b.ppk2.stop_stream()
+    b.svc.meter.stop_stream()
     time.sleep(0.6)
     sleep_for(monkeypatch, 12.0)
     time.sleep(0.8)
@@ -352,7 +353,7 @@ def test_without_a_ppk2_the_timeline_runs(tmp_path):
         with pytest.raises(SessionError, match="nothing was measured"):
             b.mgr.save_range("t", b.svc.ring.end - 30_000, b.svc.ring.end)
         with pytest.raises(DeviceError):
-            b.ppk2.stop_stream()
+            b.svc.meter.stop_stream()
 
 
 def running_row(started_ago_s, n_samples, points_ago=None, ppm=0.0):
@@ -389,7 +390,7 @@ def test_a_ppk2_that_comes_back_after_the_restart_is_recorded_again(tmp_path):
         until(lambda: b.mgr.active, 3)
         time.sleep(0.8)
         b.ppk2.sim.present = True
-        until(lambda: b.ppk2.dut_power)
+        until(lambda: b.svc.power.on)
         time.sleep(0.7)
         b.mgr.stop_session()
     assert [e["data"]["clock"] for e in store.events("clock")] == ["pc", "meter"]

@@ -2,7 +2,7 @@
 
 Each module's main container answers GET /module with what it is: its settings (the web UI draws the form from
 them), the event types it makes and how to draw them, its MCP tools, its health, and the signals it provides:
-`provides: [{kind: serial | bus | pins, id, label}]` (the analyzer: buses i2c and spi, and while a pin is wired to its
+`provides: [{kind, id, label}]` (kind as in PROVIDE_KINDS; the analyzer: buses i2c and spi, and while a pin is wired to its
 UART the serial source uart0 and the bus uart). What counts as a bus message,
 and which modules decode buses, comes from these, not from a list here; the last ones a module gave are kept, so its
 recordings still show while its container is off. Everything else goes through here, so the same gates apply as for
@@ -40,7 +40,10 @@ TITLES = {"analyzer": "Logic analyzer"}  # shown before the module is installed 
 DESCRIBE_TTL_S = 5.0
 MISSING_TTL_S = 30.0  # not installed: look again less often (a missing container can take a while to fail)
 SETTING_TYPES = ("choice", "number", "bool", "text")
-PROVIDE_KINDS = ("serial", "bus", "pins")
+# What an instrument can announce (capture's instruments.py has the same list): the streams and buses, pins, the current
+# and voltage it measures, and the power it gives (which also says can_switch and can_set).
+PROVIDE_KINDS = ("serial", "bus", "pins", "current", "voltage", "power")
+GONE_AFTER_S = 120.0  # a module that doesn't answer still counts as on this bench this long (its container restarts)
 
 
 class LinesIn(BaseModel):
@@ -85,20 +88,23 @@ def check_settings(described: list[dict], values: dict) -> dict:
 
 
 def check_provides(items) -> list[dict]:
-    """A module's `provides`, the entries this api knows (kind serial | bus | pins, an id)."""
+    """A module's `provides`, the entries this api knows (a known kind, an id)."""
     out = []
     for p in items if isinstance(items, list) else []:
         if isinstance(p, dict) and p.get("kind") in PROVIDE_KINDS and isinstance(p.get("id"), str) and p["id"]:
-            out.append({"kind": p["kind"], "id": p["id"], "label": str(p.get("label") or p["id"])})
+            out.append({"kind": p["kind"], "id": p["id"], "label": str(p.get("label") or p["id"]),
+                        **({k: bool(p.get(k)) for k in ("can_switch", "can_set")} if p["kind"] == "power" else {})})
     return out
 
 
 class Modules:
     """What the rest of the api asks about modules."""
 
-    def __init__(self, provides, about=None):
+    def __init__(self, provides, about=None, instruments=None, there=None):
         self.provides = provides  # async (kind=None) -> [{kind, id, label, module}]
         self.about = about  # async (name) -> {title, installed, health, settings, values}
+        self.instruments = instruments  # async () -> [each module as one of the bench's instruments]
+        self.there = there  # (name) -> it's on this bench (it answers, or did a moment ago)
 
 
 def wiring_of(about: dict, sid: str) -> list[str]:
@@ -109,11 +115,44 @@ def wiring_of(about: dict, sid: str) -> list[str]:
             if x.get("group") == "wiring" and x["key"].startswith(f"{sid}_") and vals.get(x["key"]) not in (None, "off")]
 
 
+def instrument(name: str, d: dict | None, err: str | None, provides: list[dict], about: dict) -> dict:
+    """A module as one of the bench's instruments (GET /api/instruments; capture's instruments.py has the fields).
+    Not installed: its container isn't part of this stack, so it isn't on this bench. Anything else that keeps it from
+    answering is a failure."""
+    out = {"id": name, "label": about["title"], "module": name, "on_bench": True, "state": "ok", "detail": "fine",
+           "error": None, "port": None, "provides": provides}
+    if d is None:
+        if err == "not installed":
+            return {**out, "on_bench": False, "state": "none", "detail": "not on this bench"}
+        return {**out, "state": "failing", "detail": "not answering", "error": err}
+    if about["values"].get("enabled") is False:
+        return {**out, "state": "idle", "detail": "switched off"}
+    health = d.get("health") or {}
+    if not health.get("ok"):
+        return {**out, "state": "failing", "detail": "offline", "error": health.get("detail")}
+    if any(p["kind"] in ("serial", "bus") for p in provides):
+        out["detail"] = reads(provides, about) or "nothing wired"
+    return out
+
+
+def reads(provides: list[dict], about: dict) -> str:
+    """What a module that decodes the board's pins reads, from its wiring: "UART on D2 · I2C"."""
+    parts = []
+    for p in sorted(provides, key=lambda p: p["kind"] != "serial"):
+        pins = wiring_of(about, p["id"])
+        if p["kind"] == "serial" and pins:
+            parts.append(f"UART on {', '.join(pins)}")
+        elif p["kind"] == "bus" and len(pins) > 1:  # a clock and data, at least
+            parts.append(p["label"])
+    return " · ".join(parts)
+
+
 def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, streams=None) -> Modules:
     """Add the module routes to the api (get_setting / save_setting: the settings table; streams: async () -> what
     every serial source is for, resolve_streams())."""
     client = httpx.AsyncClient(timeout=10)
     cache: dict[str, tuple[float, dict | None, str | None]] = {}
+    answered: dict[str, float] = {name: time.monotonic() for name in KNOWN}  # when it last did (api start: may be coming up)
     seen: dict[str, list[dict]] = {}  # the last provides of each module (also kept in settings)
 
     async def describe(name: str, fresh: bool = False) -> tuple[dict | None, str | None]:
@@ -131,6 +170,7 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
             d, err = None, f"not answering: {type(e).__name__} {e}".strip()
         cache[name] = (time.monotonic(), d, err)
         if d is not None:
+            answered[name] = time.monotonic()
             await remember(name, check_provides(d.get("provides")))
         return d, err
 
@@ -276,4 +316,17 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
                 "health": (d or {}).get("health"), "settings": (d or {}).get("settings", []),
                 "values": await values(name, d)}
 
-    return Modules(provides, about)
+    def there(name: str) -> bool:
+        hit = cache.get(name)
+        return bool(hit and (hit[1] is not None or hit[2] != "not installed")) or \
+            time.monotonic() - answered[name] < GONE_AFTER_S
+
+    async def instruments() -> list[dict]:
+        out = []
+        for name in KNOWN:
+            d, err = await describe(name)
+            out.append(instrument(name, d, err, [{k: v for k, v in p.items() if k != "module"} for p in await provides()
+                                                 if p["module"] == name], await about(name)))
+        return out
+
+    return Modules(provides, about, instruments, there)

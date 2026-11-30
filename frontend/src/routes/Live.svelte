@@ -32,7 +32,9 @@
   });
 
   const st = $derived(live.status);
-  const p = $derived(st?.ppk2);
+  const m = $derived(st?.meter);
+  /** This bench measures no current: the log (and the buses) get the room. */
+  const noMeter = $derived(live.noMeter);
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const presetWindow = $derived(WINDOWS.some(([s]) => s === live.windowS));
 
@@ -152,21 +154,24 @@
   const manyTabs = $derived(!!st?.sources.usb || otherLogs.length > 0);
   // The logic analyzer module: the Bus panel shows when it's installed and switched on.
   $effect(() => bus.watch());
+  const busPanel = $derived(bus.analyzer != null && bus.analyzer.values?.enabled !== false);
 </script>
 
 <div class="page">
   {#if live.statusError}
     <div class="banner bad">Can't reach the API: {live.statusError}. Retrying…</div>
-  {:else if p && !p.connected}
-    <div class="banner bad">PPK2 not connected{p.error ? ` (${p.error})` : ''}. Plug it in: it reconnects by itself.</div>
-  {:else if p && !p.streaming}
+  {:else if noMeter}
+    <div class="banner">No current meter on this bench: Live shows the log{busPanel ? ' and the bus messages' : ''}. Recording without one isn't possible yet.</div>
+  {:else if m && !m.connected}
+    <div class="banner bad">{m.label} not connected{m.error ? ` (${m.error})` : ''}. Plug it in: it reconnects by itself.</div>
+  {:else if m && !m.streaming}
     <div class="banner">Measuring is off. <button class="btn small primary" type="button" onclick={startMeasuring}>Start measuring</button></div>
   {/if}
   {#if actionError}<div class="banner bad">{actionError}</div>{/if}
 
   <ControlStrip bind:saveOpen />
 
-  <section class="kpis" aria-label="Summary">
+  {#if !noMeter}<section class="kpis" aria-label="Summary">
     <div class="kpi"><div class="label">Now</div><div class="value">{fmtAmps(stats?.now)}</div><div class="sub">{live.paused ? 'at the end of the view' : 'average of the last 0.5 s'}</div></div>
     <div class="kpi"><div class="label">{live.paused ? 'On screen' : 'Visible window'}</div><div class="value">{fmtAmps(stats?.win)}</div><div class="sub">average · peak {fmtAmps(stats?.peak)}</div></div>
     <div class="kpi">
@@ -192,14 +197,14 @@
     </div>
     <div class="kpi">
       <div class="label">Data</div>
-      <div class="value">{p ? `${p.stream.lost} lost` : '–'}</div>
-      <div class="sub">{p?.stream.rate_sps ? `${(p.stream.rate_sps / 1000).toFixed(1)} kS/s` : 'no stream'}{p?.stream.clock_drift_ppm != null ? ` · clock ${p.stream.clock_drift_ppm.toFixed(1)} ppm` : ''}</div>
+      <div class="value">{m ? `${m.stream.lost} lost` : '–'}</div>
+      <div class="sub">{m?.stream.rate_sps ? `${(m.stream.rate_sps / 1000).toFixed(1)} kS/s` : 'no stream'}{m?.stream.clock_drift_ppm != null ? ` · clock ${m.stream.clock_drift_ppm.toFixed(1)} ppm` : ''}</div>
     </div>
-  </section>
+  </section>{/if}
 
-  <div class="body">
-    <div class="maincol">
-    <section class="panel chartpanel" aria-label="Current">
+  <div class="body" class:nometer={noMeter}>
+    {#if !noMeter || busPanel}<div class="maincol">
+    {#if !noMeter}<section class="panel chartpanel" aria-label="Current">
       <div class="panel-head">
         <h2>Current</h2>
         <div class="seg" role="group" aria-label="Time window">
@@ -258,9 +263,9 @@
         {#if bus.analyzer && bus.events.length}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
         <span class="faint">Drag to select a range · click a log line to put the cursor there</span>
       </div>
-    </section>
-    {#if bus.analyzer && bus.analyzer.values?.enabled !== false}<BusPanel />{/if}
-    </div>
+    </section>{/if}
+    {#if busPanel}<BusPanel />{/if}
+    </div>{/if}
 
     <div class="logwrap">
       {#if shownTab === 'usb'}
@@ -276,7 +281,7 @@
 
 {#snippet logTabs()}
   <div class="seg" role="group" aria-label="Log source">
-    <button type="button" aria-pressed={shownTab === 'main'} title="The main log: phases, resets, wake reasons, the chart's markers" onclick={() => usb.setTab('main')}>{mainSrc?.label ?? 'Log'}</button>
+    <button type="button" aria-pressed={shownTab === 'main'} title="The main log: phases, resets, wake reasons, the chart's markers" onclick={() => usb.setTab('main')}>{mainSrc && mainSrc.id !== 'usb' ? mainSrc.label : 'Log'}</button>
     {#each otherLogs as s (s.id)}
       <button type="button" aria-pressed={shownTab === s.id} class:off={s.use !== 'extra'} title={`${s.label}: ${USE_WORDS[s.use]}`} onclick={() => usb.setTab(s.id)}>{s.label}</button>
     {/each}
@@ -298,6 +303,7 @@
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .body { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
   .maincol { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .nometer .maincol, .nometer .logwrap { flex: 1 1 480px; }
   .chartpanel { min-width: 0; display: flex; flex-direction: column; }
   .sub-bar, .sel-bar, .info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
   .sub-bar { background: var(--raised); }

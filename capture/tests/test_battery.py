@@ -50,10 +50,10 @@ def test_check():
         BatteryConfig(floor_mv=3100, cutoff_mv=3000).check(4200)
 
 
-class FakePPK2:
+class FakePower:
     def __init__(self, mv):
         self.voltage_mv = mv
-        self.dut_power = True
+        self.on = True
         self.set = []
         self.cfg = SimpleNamespace(max_voltage_mv=4200)
 
@@ -76,23 +76,23 @@ class FakeRec:
 def _manager(tmp_path, bat: BatteryConfig):
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=1))
     mgr = SessionManager(svc, None, tmp_path, 0)
-    svc.ppk2 = FakePPK2(4200)
+    svc.power = FakePower(4200)
     rec = FakeRec(SessionConfig(voltage_mv=4200, battery=bat.to_dict()))
     mgr.active = Active(1, "bat", "soak", None, rec.cfg, rec)
     stops = []
     mgr.stop_session = lambda dut_off=False: stops.append(dut_off)
-    return mgr, svc.ppk2, rec, stops
+    return mgr, svc.power, rec, stops
 
 
 def test_session_steps_voltage_and_stops(tmp_path, monkeypatch):
     monkeypatch.setattr("capture.sessions.BATTERY_SET_EVERY_S", 0)
-    mgr, ppk2, rec, stops = _manager(tmp_path, BatteryConfig(capacity_mah=10))  # 36 C
+    mgr, power, rec, stops = _manager(tmp_path, BatteryConfig(capacity_mah=10))  # 36 C
     rec.charge_c, rec.processed_samples = 18.0, 100_000  # 50 %
     mgr._battery_tick()
-    assert ppk2.set == [3840] and rec.notes[-1][0] == "battery"
+    assert power.set == [3840] and rec.notes[-1][0] == "battery"
     rec.charge_c = 18.1  # a few mV lower: voltage follows, but no new event (< 10 mV)
     mgr._battery_tick()
-    assert len(ppk2.set) == 2 and ppk2.set[-1] < 3840 and len(rec.notes) == 1
+    assert len(power.set) == 2 and power.set[-1] < 3840 and len(rec.notes) == 1
     assert mgr.battery_status()["soc"] == pytest.approx(100 - 18.1 / 36 * 100)
     rec.charge_c = 36.0  # empty: protect = board off + stop
     mgr._battery_tick()
@@ -102,8 +102,8 @@ def test_session_steps_voltage_and_stops(tmp_path, monkeypatch):
 def test_restart_keeps_battery_voltage_within_tolerance(tmp_path):
     from capture.ppk2 import PowerMode
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=2))
-    svc.ppk2.mode = PowerMode.SOURCE
-    svc.ppk2.voltage_mv = 3860  # what the PPK2 still outputs after the restart
+    svc.power.mode = PowerMode.SOURCE
+    svc.power.voltage_mv = 3860  # what the PPK2 still outputs after the restart
     mgr = SessionManager(svc, None, tmp_path, 0)
     rec = SimpleNamespace(cfg=SessionConfig(voltage_mv=4200, battery=BatteryConfig(capacity_mah=10).to_dict()),
                           charge_c=18.0, processed_samples=0)  # target 3840 mV

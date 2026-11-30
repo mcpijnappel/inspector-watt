@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from capture import flash as flash_mod
 from capture.api import create_app
 from capture.config import Config
+from capture.power import Power
 from capture.flash import Flasher, FlashError, FlashJob, FlashRequest, Image
 from capture.flash_rp2 import PicotoolOutput, Rp2Backend, find_bootsel, picotool_args, uf2_info
 from capture.sim import SimUsbDevice
@@ -117,7 +118,7 @@ def client():
     cfg = Config(ppk2_port="sim://", uart_port="sim://", usb_port="sim://", ring_seconds=10, max_voltage_mv=4200,
                  auto_stream=False)
     with TestClient(create_app(cfg)) as c:
-        wait_for(lambda: c.get("/status").json()["ppk2"]["connected"])
+        wait_for(lambda: c.get("/status").json()["meter"]["connected"])
         yield c
 
 
@@ -140,8 +141,8 @@ def test_running_board_restarts_into_its_boot_loader(client):
     log = "\n".join(j["log"])
     assert "1200-baud touch" in log and "Loading into Flash: 100%" in log and "is running" in log
     assert sim.flashed == 1 and not sim.bootsel and sim.present
-    st = client.get("/status").json()["ppk2"]
-    assert not st["dut_power"]  # the PPK2 wasn't touched
+    st = client.get("/status").json()["power"]
+    assert not st["on"]  # the PPK2 wasn't touched
 
 
 def test_board_already_in_bootsel(client):
@@ -171,8 +172,8 @@ def test_rp2_on_ppk2_power_still_power_cycles(client):
     """Soldered to the PPK2 (power ppk2): like an ESP, a missing board is power-cycled first."""
     svc = client.app.state.svc
     svc.usb.sim_factory.present = False
-    client.post("/ppk2/source", json={"voltage_mv": 3300})
-    client.post("/ppk2/dut", json={"on": True})
+    client.post("/power", json={"voltage_mv": 3300})
+    client.post("/power", json={"on": True})
     j = run(client, power="ppk2", when_asleep="cycle")
     assert j["status"] == "done" and j["power_cycled"] and j["power"] == "ppk2"
 
@@ -191,7 +192,7 @@ def test_usb_powered_board_leaves_the_recording_alone():
     dev = SimUsbDevice()
     usb = types.SimpleNamespace(port="sim://", present=lambda: dev.present, hold=lambda: None, release=lambda: None,
                                 sim_factory=dev)
-    f = Flasher(types.SimpleNamespace(ring=types.SimpleNamespace(end=100), ppk2=None), usb, sessions)
+    f = Flasher(types.SimpleNamespace(ring=types.SimpleNamespace(end=100), power=Power(4200)), usb, sessions)
     job = f.submit(FlashRequest([Image(None, uf2(b"q" * 300))], family="rp2"))
     wait_for(lambda: job.done)
     assert job.status == "done" and job.question is None and job.session_id is None

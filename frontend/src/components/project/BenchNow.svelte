@@ -17,8 +17,8 @@
   const H = 40;
 
   const here = $derived(bench.projectId === project.id);
-  const p = $derived(live.status?.ppk2);
-  const measuring = $derived(here && !!p?.connected && !!p.streaming && !!p.dut_power);
+  const m = $derived(live.status?.meter);
+  const measuring = $derived(here && !!m?.connected && !!m.streaming && !!bench.powered);
   const session = $derived(live.status?.session?.active ? live.status.session.session : undefined);
   let recordOpen = $state(false);
 
@@ -63,7 +63,7 @@
 
 <section class="panel bench" aria-label="On the bench">
   <div class="who">
-    <span class="dot" class:ok={here && bench.powered}></span>
+    <span class="dot" class:ok={here && (bench.powered || (live.status != null && !bench.canSwitch))}></span>
     <div class="col">
       <span class="cap">On the bench</span>
       {#if here}<strong>{bench.now!.controller.name} · {bench.powerText}</strong>
@@ -72,15 +72,19 @@
     </div>
   </div>
   {#if here}
+    {#if live.noMeter}
+      <span class="cap">No current meter on this bench.</span>
+    {:else}
     <div class="col"><span class="cap">Now</span><span class="num">{fmtAmps(now)}</span></div>
     <div class="col"><span class="cap">Last minute</span><span class="num">{minute != null ? `${fmtAmps(minute)} avg` : '–'}</span></div>
+    {/if}
     {#if measuring && path}
       <svg viewBox="0 0 {W} {H}" width={W} height={H} role="img" aria-label="Current over the last minute"><path d={path}></path></svg>
     {/if}
     <span class="spacer"></span>
     {#if session}<span class="cap rec"><span class="dot rec"></span>recording {fmtDuration(session.duration_s)}</span>{/if}
     <div class="anchor">
-      <button class="btn record" type="button" disabled={!!session || !p?.connected} title={session ? 'A session is recording' : ''} onclick={() => (recordOpen = !recordOpen)}><span class="dot white"></span>Record</button>
+      <button class="btn record" type="button" disabled={!!session || (!live.noMeter && !m?.connected)} title={session ? 'A session is recording' : ''} onclick={() => (recordOpen = !recordOpen)}><span class="dot white"></span>Record</button>
       {#if recordOpen}<RecordMenu onclose={() => (recordOpen = false)} />{/if}
     </div>
     <a class="btn" href={tabHref(project.id, 'live')}>Open Live</a>

@@ -39,8 +39,8 @@ def test_spool_survives_until_database_is_back(tmp_path):
 def _manager_with_ppk2_state(tmp_path, mode_source=True, mv=3700):
     from capture.ppk2 import PowerMode
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=2))
-    svc.ppk2.mode = PowerMode.SOURCE if mode_source else PowerMode.AMPERE
-    svc.ppk2.voltage_mv = mv
+    svc.power.mode = PowerMode.SOURCE if mode_source else PowerMode.AMPERE
+    svc.power.voltage_mv = mv
     return svc, SessionManager(svc, FakeStore(), tmp_path, 0)
 
 

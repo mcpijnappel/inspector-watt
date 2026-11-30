@@ -3,7 +3,7 @@ import numpy as np
 from capture.clocksync import ClockSync
 from capture.ringbuffer import RingBuffer, bin_stats, to_json_list
 from capture.lines import LineLog, LineSplitter
-from capture.service import RateMeter
+from capture.meter import RateMeter
 
 
 def test_ring_wraps_and_reads_by_absolute_index():

@@ -97,6 +97,7 @@
       if (u.held) return { text: 'flashing', tone: 'warn' };
       if (!u.present) return { text: 'asleep or unplugged', tone: '' };
       if (u.wanted) return { text: u.connected ? `console open · ${flow}` : 'console opening…', tone: u.connected ? 'ok' : '' };
+      if (u.use !== 'off') return { text: u.connected ? flow : 'opening…', tone: u.connected && flowing ? 'ok' : '' };
       return { text: 'console closed', tone: '' };
     }
     if (st.connected === false) return { text: 'not plugged in', tone: '' };

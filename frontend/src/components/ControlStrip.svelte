@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The live page's controls in one place: Board power + voltage, live/pause, record, save.
+  // The live page's controls in one place: Board power + voltage (or what powers it, when nothing here does), live/pause, record, save.
   import { api } from '../lib/api';
   import { fmtClock, fmtDuration } from '../lib/format';
   import { bench, VOLTS_KEY } from '../lib/bench.svelte';
@@ -11,10 +11,11 @@
 
 
   const st = $derived(live.status);
-  const p = $derived(st?.ppk2);
+  const p = $derived(st?.power);
+  const m = $derived(st?.meter);
   const session = $derived(st?.session?.active ? st.session.session : undefined);
-  const on = $derived(p?.dut_power);
-  const maxV = $derived((p?.max_voltage_mv ?? 4200) / 1000);
+  const on = $derived(p?.on);
+  const maxV = $derived((p?.max_mv ?? 4200) / 1000);
 
   let volts = $state(initialVolts());
   let voltsTouched = false;
@@ -27,8 +28,8 @@
   let offNotice = $state(false);
 
   function initialVolts(): string {
-    const s = live.status?.ppk2;
-    if (s?.dut_power && s.voltage_set_by_us && s.voltage_mv) return (s.voltage_mv / 1000).toFixed(2);
+    const s = live.status?.power;
+    if (s?.on && s.voltage_from === 'set' && s.voltage_mv) return (s.voltage_mv / 1000).toFixed(2);
     return rememberedVolts();
   }
 
@@ -41,8 +42,8 @@
   // While off: show the voltage "Turn on" will use, your remembered one, not whatever a battery
   // emulation left on the PPK2 (that could be 2.8 V). Typing in the field stops both until it's applied.
   $effect(() => {
-    const powered = p?.dut_power;
-    const mv = p?.voltage_set_by_us ? p.voltage_mv : null;
+    const powered = p?.on;
+    const mv = p?.voltage_from === 'set' ? p.voltage_mv : null;
     if (voltsTouched) return;
     if (powered && mv) volts = (mv / 1000).toFixed(2);
     else if (!powered) volts = rememberedVolts(); // off or unknown: what Turn on will use
@@ -55,7 +56,8 @@
   let prevIdle: boolean | null = null;
   $effect(() => {
     if (!p) return;
-    const idle = !p.connected || !p.streaming || p.dut_power === false;
+    // a bench without a current meter: there's only the log, and it keeps coming
+    const idle = m != null && (!m.connected || !m.streaming || p.on === false);
     if (idle === prevIdle) return;
     prevIdle = idle;
     if (idle && !live.paused) {
@@ -119,7 +121,7 @@
 
   async function applyVolts() {
     if (wantMv == null || !voltsValid) return;
-    if (await run(() => api.setSource(wantMv))) rememberVolts();
+    if (await run(() => api.power({ voltage_mv: wantMv }))) rememberVolts();
   }
 
   function askPowerOff() {
@@ -131,7 +133,7 @@
     confirmOff = false;
     const ok = await run(async () => {
       if (stopRecording) await api.stopSession(true);
-      else await api.setDut(false);
+      else await api.power({ on: false });
     });
     if (ok) {
       live.pause();
@@ -150,7 +152,7 @@
 
   // Why it's off, when the app (not you) switched it off.
   const offReason = $derived.by(() => {
-    const c = p?.dut_changed;
+    const c = p?.changed;
     if (on !== false || !c || c.on) return '';
     if (c.by === 'idle') return `Switched off at ${fmtClock(c.at).slice(0, 5)}: nobody was watching and nothing recorded.`;
     if (c.by === 'session') return `Switched off at ${fmtClock(c.at).slice(0, 5)} when the session stopped.`;
@@ -162,7 +164,9 @@
 
 <section class="strip panel" aria-label="Controls">
   <div class="group">
-    {#if on}
+    {#if p && !p.can_switch}
+      <span class="muted">Powered over USB</span>
+    {:else if on}
       <button class="btn power on" type="button" disabled={busy || !p?.connected} onclick={askPowerOff} title="Switch the board off">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"></path></svg>
         On · {((p?.voltage_mv ?? 0) / 1000).toFixed(2)} V
@@ -176,14 +180,14 @@
         <button class="btn ghost" type="button" disabled={busy || !p?.connected} onclick={askPowerOff} title="State unknown after a restart: make sure the board is off">Off</button>
       {/if}
     {/if}
-    <form class="volts" onsubmit={(e) => { e.preventDefault(); if (on) applyVolts(); else powerOn(); }}>
+    {#if p?.can_set ?? true}<form class="volts" onsubmit={(e) => { e.preventDefault(); if (on) applyVolts(); else powerOn(); }}>
       <span class="input-unit" class:bad={!voltsValid}>
         <input type="text" inputmode="decimal" bind:value={volts} oninput={() => (voltsTouched = true)} aria-label="Board voltage in volts" size="4"
           disabled={!!session?.battery} title={session?.battery ? 'Battery emulation sets the voltage while this session records' : undefined} />
         <span class="muted">V</span>
       </span>
       {#if voltsChanged}<button class="btn small" type="submit" disabled={busy}>Set</button>{/if}
-    </form>
+    </form>{/if}
   </div>
 
   <span class="sep" aria-hidden="true"></span>

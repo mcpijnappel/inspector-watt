@@ -25,7 +25,8 @@ import numpy as np
 from . import battery
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .recorder import BIN, SessionConfig, SessionRecorder, merge_batches, new_batch
-from .service import CaptureService, DeviceError
+from .instruments import DeviceError
+from .service import CaptureService
 from .sources import SourceError
 from .store import Store, StoreUnavailable
 from .timeline import MEASURING_OFF, METER, NO_METER
@@ -51,6 +52,7 @@ AFTER_STOP_S = 60.0
 CLOCK_POINT_EVERY_S = 60.0  # the recording notes the clock time of an index this often
 CLOCK_SET_S = 10e-3  # the PC's clock moved this much at once: it was set
 PPK2_WAIT_S = 10.0  # a recording to resume after a restart waits this long for a PPK2 that's still connecting
+NO_METER_YET = "no current meter on this bench: recording without one isn't possible yet"
 SCAN = 1_000_000  # samples looked at at a time
 
 
@@ -98,10 +100,10 @@ class SessionManager:
         self._stop_evt = threading.Event()
         self._thread = threading.Thread(target=self._run, name="sessions", daemon=True)
         self._last_retention = 0.0
-        self._device_loaded = False
+        self._board_loaded = False
         self._last_spool_check = 0.0
         self.spool_dir = data_dir / "spool"
-        svc.ppk2.on_resume = self._on_ppk2_resume
+        svc.meter.on_resume = self._on_meter_resume
         svc.timeline.on_handover = self._on_handover
         svc.timeline.on_gap = self._on_gap
         self._created = time.monotonic()
@@ -139,13 +141,13 @@ class SessionManager:
 
     # clock helpers ---------------------------------------------------------------------------------------
     def _wait_for_stream(self, timeout_s: float = 5.0) -> None:
-        ppk2 = self.svc.ppk2
-        if not ppk2.streaming:
-            ppk2.start_stream()
+        meter = self.svc.meter
+        if not meter.streaming:
+            meter.start_stream()
         end = time.monotonic() + timeout_s
-        while not (ppk2.streaming and ppk2.flowing):
+        while not (meter.streaming and meter.flowing):
             if time.monotonic() > end:
-                raise SessionError("PPK2 stream did not start")
+                raise SessionError(f"{meter.label} stream did not start")
             time.sleep(0.05)
 
     def _wall_of(self, stream_idx: int) -> datetime:
@@ -198,19 +200,21 @@ class SessionManager:
                 raise SessionError(f"session {self.active.id} is already running")
             if cfg.kind not in ("detail", "soak"):
                 raise SessionError("kind must be 'detail' or 'soak'")
+            if not self.svc.meter.present:
+                raise SessionError(NO_METER_YET)
             if not self.store.ping():
                 raise SessionError("database not reachable")
             bat = battery.BatteryConfig.from_dict(cfg.battery)
             if bat:
                 try:
-                    bat.check(self.svc.ppk2.max_mv)
+                    bat.check(self.svc.power.max_mv)
                 except ValueError as e:
                     raise SessionError(str(e)) from e
                 cfg.battery = bat.to_dict()
                 cfg.voltage_mv = battery.state(bat, 0.0, 0.0).voltage_mv  # start voltage; follows the battery after
                 cfg.dut_power = True
-            if cfg.voltage_mv and cfg.voltage_mv > self.svc.ppk2.max_mv:
-                raise SessionError(f"{cfg.voltage_mv} mV is above the limit ({self.svc.ppk2.max_mv} mV)")
+            if cfg.voltage_mv and cfg.voltage_mv > self.svc.power.max_mv:
+                raise SessionError(f"{cfg.voltage_mv} mV is above the limit ({self.svc.power.max_mv} mV)")
             if cfg.uart_baud and "uart" in self.svc.sources:
                 try:
                     self.svc.sources["uart"].set_baud(cfg.uart_baud)
@@ -238,6 +242,8 @@ class SessionManager:
         with self._lock:
             if self.active:
                 raise SessionError("a session is recording; its data is stored already")
+            if not self.svc.meter.present:
+                raise SessionError(NO_METER_YET)
             if not self.store.ping():
                 raise SessionError("database not reachable")
             ring = self.svc.ring
@@ -298,7 +304,7 @@ class SessionManager:
             self.active = None
             if dut_off:
                 try:
-                    self.svc.ppk2.set_dut_power(False, by="session")
+                    self.svc.power.switch(False, by="session")
                 except DeviceError:
                     pass
             log.info("session %d stopped", a.id)
@@ -372,35 +378,34 @@ class SessionManager:
 
     def _power_up(self, rec: SessionRecorder, kind: str) -> None:
         cfg = rec.cfg
-        ppk2 = self.svc.ppk2
+        power = self.svc.power
         mv = self._wanted_mv(rec)
-        if (ppk2.mode is not None and ppk2.mode.name == "SOURCE" and ppk2.voltage_mv == mv
-                and ppk2.voltage_set_by_us and (ppk2.dut_power or not cfg.dut_power)):
+        if (power.source_on and power.voltage_mv == mv and power.voltage_from == "set"
+                and (power.on or not cfg.dut_power)):
             # Already in the wanted state: re-sending the commands would only blip the output.
             rec.note("dut_kept", self.svc.ring.end, voltage_mv=mv, reason="already set")
             return
         try:
-            self.svc.ppk2.set_source_voltage(mv)
+            power.set_voltage(mv)
             if cfg.dut_power:
-                self.svc.ppk2.set_dut_power(True, by="session")
+                power.switch(True, by="session")
             rec.note(kind, self.svc.ring.end, voltage_mv=mv, dut_power=cfg.dut_power)
         except DeviceError as e:
             rec.note(kind + "_failed", self.svc.ring.end, error=str(e))
             log.error("session %d: %s failed: %s", rec.session_id, kind, e)
 
-    def _on_ppk2_resume(self, gap_start: int, gap_samples: int, reason: str = "ppk2_reconnect") -> None:
+    def _on_meter_resume(self, gap_start: int, gap_samples: int, reason: str = "ppk2_reconnect") -> None:
         """Called by the PPK2 reader thread when it (re)connected and measures. That thread must never wait (the PPK2
         would lose samples), so the work runs in its own short-lived thread."""
-        threading.Thread(target=self._handle_ppk2_resume, args=(gap_start, gap_samples, reason), daemon=True).start()
+        threading.Thread(target=self._handle_meter_resume, args=(gap_start, gap_samples, reason), daemon=True).start()
 
     def _dut_still_powered(self, rec: SessionRecorder) -> float | None:
         """Mean current (A) if the PPK2 still supplies the session voltage and the board draws current, else None.
         Then nothing needs to be restored, and re-sending the commands would only reboot the board."""
-        ppk2 = self.svc.ppk2
+        power = self.svc.power
         mv = self._wanted_mv(rec)
         tolerance = BATTERY_KEEP_MV if rec.cfg.battery else 0
-        if (ppk2.mode is None or ppk2.mode.name != "SOURCE" or ppk2.voltage_mv is None or mv is None
-                or abs(ppk2.voltage_mv - mv) > tolerance):
+        if not power.source_on or power.voltage_mv is None or mv is None or abs(power.voltage_mv - mv) > tolerance:
             return None
         ring = self.svc.ring
         start = ring.end
@@ -420,14 +425,14 @@ class SessionManager:
             return
         mean = self._dut_still_powered(rec)
         if mean is not None:
-            mv = self.svc.ppk2.voltage_mv  # what the PPK2 really outputs (a battery session adjusts it next tick)
-            self.svc.ppk2.adopt_source_state(mv, dut_power=True)
+            mv = self.svc.power.voltage_mv  # what the PPK2 really outputs (a battery session adjusts it next tick)
+            self.svc.power.adopt(mv, on=True)
             rec.note("dut_kept", self.svc.ring.end, voltage_mv=mv, mean_a=mean)
             log.info("session %d: Board still powered (%.1f uA), not restoring", rec.session_id, mean * 1e6)
         else:
             self._power_up(rec, "dut_restore")
 
-    def _handle_ppk2_resume(self, gap_start: int, gap_samples: int, reason: str) -> None:
+    def _handle_meter_resume(self, gap_start: int, gap_samples: int, reason: str) -> None:
         with self._lock:
             a = self.active
             if not a:
@@ -441,14 +446,14 @@ class SessionManager:
     def _resume_after_restart(self, row: dict) -> None:
         cfg = SessionConfig.from_dict(row["config"])
         svc, timeline = self.svc, self.svc.timeline
-        with_ppk2 = svc.ppk2.connected
+        with_ppk2 = svc.meter.connected
         if with_ppk2:
             try:
                 self._wait_for_stream()
             except (SessionError, DeviceError) as e:
                 with_ppk2 = False
                 log.warning("session %d resumes without the PPK2: %s", row["id"], e)
-        svc.ppk2.want_stream()
+        svc.meter.want_stream()
         started_at = row["started_at"]
         points = row.get("clock_points") or []
         # Where the session is now: on from its newest clock point (else from its start), by the PC's clock. Never
@@ -480,8 +485,8 @@ class SessionManager:
     def _run(self) -> None:
         recovered = False
         while not self._stop_evt.is_set():
-            if not self._device_loaded:
-                self._load_device()
+            if not self._board_loaded:
+                self._load_board()
             if not recovered:
                 recovered = self._try_recover()
             if time.monotonic() - self._last_spool_check > SPOOL_EVERY_S:
@@ -510,8 +515,8 @@ class SessionManager:
                             pass
             self._stop_evt.wait(TICK_S)
 
-    def _load_device(self) -> None:
-        """At startup: the device on the bench (voltage limit), and saved settings (idle power-off, spike
+    def _load_board(self) -> None:
+        """At startup: the board on the bench (voltage limit), and saved settings (idle power-off, spike
         filter); the api sets them and keeps them in the database."""
         try:
             saved = self.store.saved_settings()
@@ -521,18 +526,18 @@ class SessionManager:
             self.svc.apply_settings(saved, startup=True)
             self.apply_settings(saved)
             log.info("saved settings: %s", saved)
-        self._device_loaded = True
-        if self.svc.device_pushed:  # the api said it already
+        self._board_loaded = True
+        if self.svc.board_pushed:  # the api said it already
             return
         try:
-            d = self.store.active_device()
+            d = self.store.active_board()
         except Exception as e:  # must not hold back the saved settings above; the one kept from before stays
-            log.warning("bench board not read from the database (keeping %s): %s", self.svc.ppk2.device, e)
+            log.warning("bench board not read from the database (keeping %s): %s", self.svc.power.board, e)
             return
         # The database wins over the kept one: an edit saved while capture was down never reached it.
-        self.svc.set_device(dict(d) if d else None, pushed=False)
+        self.svc.set_board(dict(d) if d else None, pushed=False)
         if d:
-            log.info("device '%s' (limit %d mV)", d["name"], d["max_mv"])
+            log.info("board '%s' (limit %d mV)", d["name"], d["max_mv"])
 
     def _try_recover(self) -> bool:
         """At startup: continue a session that was running when the service stopped, with the PPK2 or without it."""
@@ -543,8 +548,8 @@ class SessionManager:
             return False
         if row is None:
             return True
-        ppk2 = self.svc.ppk2
-        if not ppk2.connected and ppk2.error is None and time.monotonic() - self._created < PPK2_WAIT_S:
+        meter = self.svc.meter
+        if meter.present and not meter.connected and meter.error is None and time.monotonic() - self._created < PPK2_WAIT_S:
             return False  # still connecting
         try:
             with self._lock:
@@ -633,12 +638,12 @@ class SessionManager:
             except SessionError:
                 pass
             return
-        ppk2 = self.svc.ppk2
-        if (st.voltage_mv == ppk2.voltage_mv or not ppk2.dut_power
+        power = self.svc.power
+        if (st.voltage_mv == power.voltage_mv or not power.on
                 or time.monotonic() - a.bat_set_at < BATTERY_SET_EVERY_S):
             return
         try:
-            ppk2.adjust_voltage(st.voltage_mv)
+            power.adjust_voltage(st.voltage_mv)
         except DeviceError as e:
             log.warning("session %d: battery voltage change failed: %s", a.id, e)
             return

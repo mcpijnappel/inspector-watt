@@ -22,6 +22,7 @@ from typing import Callable
 import serial
 
 from . import hostclock
+from .instruments import FAILING, OK, entry
 from .lines import LineLog, LineSplitter, decode_line
 from .timeline import Timeline
 
@@ -179,6 +180,19 @@ class SerialPortSource(Source):
     def state(self) -> dict:
         return {"port": self.port, "connected": self.connected, "error": self.error, "baud": self.baud,
                 "bytes_read": self.bytes_read}
+
+    def instrument(self) -> dict:
+        """The UART adapter, as one of the bench's instruments."""
+        state, detail = (OK, str(self.baud)) if self.connected else (FAILING, "offline")
+        return entry(self.id, "UART adapter", self.port, UART_PROVIDES, state, detail, None if self.connected else self.error)
+
+
+UART_PROVIDES = [{"kind": "serial", "id": "uart", "label": "UART"}]
+
+
+def no_uart() -> dict:
+    """Its entry in the list of instruments on a bench without an adapter."""
+    return entry("uart", "UART adapter", "", UART_PROVIDES)
 
 
 class ExternalSource(Source):

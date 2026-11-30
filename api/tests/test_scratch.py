@@ -39,12 +39,12 @@ class Capture:
         self.calls.append((req.method, req.url.path, req.content))
         p = req.url.path
         if p == "/status":
-            return httpx.Response(200, json={"session": {"active": self.recording}, "ppk2": {}})
+            return httpx.Response(200, json={"session": {"active": self.recording}, "power": {}})
         if p == "/sessions" and req.method == "POST":
             return httpx.Response(200, json={"session": {"id": self.session_id}})
         if p == "/sessions/save-buffer":
             return httpx.Response(200, json={"saved": self.session_id, "duration_s": 5})
-        if p in ("/ppk2/device", "/streams"):
+        if p in ("/bench", "/streams"):
             return httpx.Response(200, json={})
         return httpx.Response(200, json=[])
 
@@ -119,7 +119,7 @@ def test_recording_needs_a_board_on_the_bench(api):
     assert (g["name"], g["type"]["kind"], g["limit_mv"], g["voltage_mv"]) == ("Generic board", "generic", 3600, 3300)
     b = c.put("/api/bench", json={"controller_id": g["id"]}).json()
     assert b["label"] == "Scratch · Generic board" and b["project"]["scratch"] is True
-    assert any(p == "/ppk2/device" and b'"max_mv":3600' in body for _m, p, body in cap.calls)
+    assert any(p == "/bench" and b'"max_mv":3600' in body for _m, p, body in cap.calls)
     cap.session_id = new_session(url, "rec")
     assert c.post("/api/sessions", json={"name": "rec"}).status_code == 200
     cap.session_id = new_session(url, "piece")

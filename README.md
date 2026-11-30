@@ -58,7 +58,8 @@ Screenshots: the built-in simulator.
 
 **Hardware**
 
-- A **Nordic Power Profiler Kit II** (PPK2), used as the power supply ("source mode") for the sensor.
+- A **Nordic Power Profiler Kit II** (PPK2), used as the power supply ("source mode") for the sensor. Without one
+  (`PPK2_PORT=`) you only get the logs and buses, live.
 - A **USB-to-UART adapter** on the sensor's debug serial port (the udev rule expects a CH343; see
   [Install](#install) for another one).
 - The sensor board (the "device under test"). On this bench: a Seeed XIAO ESP32-C6 powered through its battery
@@ -107,7 +108,8 @@ Screenshots: the built-in simulator.
    sudo cp host-setup/70-inspector-watt.rules /etc/udev/rules.d/
    sudo udevadm control --reload && sudo udevadm trigger
    ```
-   Replug both devices and check `ls -l /dev/ppk2 /dev/dut-uart`.
+   Replug both devices and check `ls -l /dev/ppk2 /dev/dut-uart`. One you don't have: say so in `.env` with an empty
+   port (`PPK2_PORT=`, `UART_PORT=`, `USB_PORT=`), so it isn't shown as offline.
    - **Headless machine** (no one logged in at a desktop, e.g. a mini PC on the bench): the rule's
      `TAG+="uaccess"` only gives access to a desktop login. Replace it on each line with
      `OWNER="<your user name>"`.
@@ -545,7 +547,7 @@ docker build --target test -t pst-capture-test capture && docker run --rm pst-ca
 docker build --target test -t pst-api-test api && docker run --rm pst-api-test
 docker build --target test -t pst-mcp-test mcp-server && docker run --rm pst-mcp-test
 docker run --rm -v "$PWD/tools":/t:ro,z -w /t python:3.13-slim python -m unittest discover -s /t
-(cd frontend && docker run --rm -v "$PWD":/app:z -w /app node:22-alpine npm run check)
+(cd frontend && docker run --rm -v "$PWD":/app:z -w /app node:22-alpine sh -c "npm run check && npm test")
 ```
 
 ## Reference
@@ -561,8 +563,20 @@ capture (PPK2, serial sources, recorder) ──► TimescaleDB (sessions, 10 ms/
 ```
 
 **Hardware → signals → uses.** The hardware on the bench (the PPK2, the UART adapter, the board's own USB, a
-module such as the logic analyzer) gives signals: current, pins, serial streams and buses. Power comes from the PPK2.
-Every signal is placed on one timeline (serial lines ≈ 1–2 ms accuracy).
+module such as the logic analyzer) gives signals: current, power, pins, serial streams and buses. Every signal is placed
+on one timeline (serial lines ≈ 1–2 ms accuracy).
+
+**Instruments and jobs.** Every instrument says what it provides, in one shape: `provides: [{kind, id, label}]`, kind
+`serial`, `bus`, `pins`, `current`, `voltage` or `power` (which also says `can_switch` and `can_set`). Capture announces
+the PPK2, the UART adapter and the board's USB (`capture/src/capture/instruments.py`), a module announces its own in its
+manifest, and `GET /api/instruments` lists them all. What is provided fills the jobs on the bench: the **current meter**
+(one or none), the **power** (one, or something else powers the board), the logs and buses, and the timeline. An
+instrument the bench doesn't have isn't an error: its `state` is `none`. `failing` is only for one that's set up and not
+working.
+
+**A bench without a PPK2** (`PPK2_PORT=` in `.env`): the serial logs and the analyzer's messages are there live, on the
+same timeline. There is no current, nothing switches the board's power (so no idle power-off and no power-cycle for an
+upload: press reset), and recording isn't possible yet.
 
 **The timeline** (`capture/src/capture/timeline.py`) is a count of 10 µs steps that runs as long as capture does and
 never goes back. The PC's clock always runs it; while the PPK2 samples, its samples are the exact steps. When the
@@ -590,17 +604,20 @@ like `analyzer:uart0`) and a **use**:
 | `bus` | messages like I2C / SPI ones (the analyzer's UART: one per newline or quiet gap, a GPS's NMEA sentences) |
 | `off` | live only (the USB console) |
 
-The api decides the uses in one place (`api/src/api/streams.py`): the defaults (`uart` main, `usb` off), the
-`streams` setting (`PUT /api/streams`: a use and, for a UART, optionally a `baud`), and the board on the bench for
+The api decides the uses in one place (`api/src/api/streams.py`): the bench's defaults, the `streams` setting (`PUT /api/streams`: a use and, for a UART, optionally a `baud`), and the board on the bench for
 the speeds (the UART adapter's, and a module's source used as a log: the board's TX on an analyzer pin is the same
 line). It pushes them to capture (`PUT /streams`), which knows nothing about boards; a module asks for its own
 (`GET /api/modules/{name}/streams`). A session remembers which source was its main log (`config.main_log`). A
-module says what it provides in its manifest (`provides: [{kind: serial | bus | pins, id, label}]`): which event
-kinds are bus messages, and which module sources may send lines, comes from there.
+module's `provides` say which event kinds are bus messages, and which module sources may send lines.
+
+The default main log is one that's there: the UART adapter; without one the analyzer's UART pin, when it's wired; else the
+board's USB, but only on a bench without a current meter (an open USB keeps the board out of deep sleep, so it isn't opened
+by itself while the current is measured). Otherwise there's none until you pick one. Capture is told when that changes
+(an instrument was set up, a pin was wired), but not while a recording runs.
 
 **Without a UART adapter** (saves a USB port): leave `UART_PORT` empty, wire the board's TX (and GND) to a logic
-analyzer channel, pick it as *UART (board's TX)* in Settings → Modules → Logic analyzer → Wiring, and make it the
-main log in the project's stream uses: `PUT /api/projects/{id}` with `"streams": {"analyzer:uart0": {"use": "main"}}`
+analyzer channel, and pick it as *UART (board's TX)* in Settings → Modules → Logic analyzer → Wiring. It's the main log
+then, unless the project's stream uses say otherwise: `PUT /api/projects/{id}` with `"streams": {"analyzer:uart0": {"use": "main"}}`
 (a revision or controller can override it). It runs at the project's log speed. Its lines are the live log and the session's log like the adapter's were: phases,
 resets and markers read them. A sensor on a UART (a GPS) is `{"use": "bus", "baud": 9600}` instead. Picking the
 use in the web UI comes with projects.
@@ -614,7 +631,7 @@ each project's log speed in its Hardware tab.
 
 | Setting | Default | What |
 |---|---|---|
-| `PPK2_PORT`, `UART_PORT`, `USB_PORT` | `/host-dev/ppk2`, `/host-dev/dut-uart`, `/host-dev/dut-usb` | device paths (`sim://` = simulator); `UART_PORT=` (empty): no UART adapter |
+| `PPK2_PORT`, `UART_PORT`, `USB_PORT` | `/host-dev/ppk2`, `/host-dev/dut-uart`, `/host-dev/dut-usb` | device paths (`sim://` = simulator); empty (e.g. `PPK2_PORT=`): not on this bench |
 | `RING_SECONDS` | 300 | live buffer, about 0.5 MB RAM per second |
 | `DATA_DIR` | `./data` | full-rate files |
 | `WEB_PORT`, `WEB_BIND` | 8080, 127.0.0.1 | web UI; `0.0.0.0` = the whole network |
@@ -642,6 +659,7 @@ each project's log speed in its Hardware tab.
 | `/api/profiles`, `POST`, `DELETE /api/revisions/{id}/rules`, `/api/presets` | phase rules (the Library's presets, a project's and a revision's own), record presets |
 | `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
 | `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller its last session's numbers (battery life: the revision's battery unless given), and which parts answered |
+| `GET /api/instruments` | every instrument, capture's and the modules': `id`, `label`, `module`, `on_bench`, `state` (ok, idle, failing, none), `detail`, `error`, `port`, `provides` |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
 | `GET /api/streams` | what each serial source is for with the bench board (set on its project: `streams`, a UART's `baud`) |
 | `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |
@@ -663,13 +681,13 @@ Battery emulation in the start request: `"battery": {"chemistry": "lipo", "cells
 
 | Method | Path | What |
 |---|---|---|
-| GET | `/status` | devices, stream stats (rate, lost samples, CPU load, clock drift), buffer, `timeline` (which clock runs it, since which index) |
-| GET | `/ppk2/metadata` | calibration table read from the PPK2 |
-| POST | `/ppk2/source` `{"voltage_mv": 3700}` | set voltage + source mode |
-| POST | `/ppk2/dut` `{"on": true}` | sensor power (voltage must be set first) |
-| PUT | `/ppk2/device` `{"id", "name", "max_mv"}` | the device on the bench and its voltage limit (set by the api) |
-| POST | `/ppk2/stream` `{"on": true}` | start/stop measuring (a recording goes on, with a gap) |
-| POST | `/ppk2/spike-filter` `{"on": true}` | filter for range-switch spikes |
+| GET | `/status` | `instruments`, `meter` (null: no current meter; stream stats: rate, lost samples, CPU load, clock drift), `power` (`by`, `can_switch`, `can_set`, `on`, `voltage_mv`, `voltage_from`, the limit), `sources`, buffer, `timeline` (which clock runs it, since which index) |
+| GET | `/instruments` | the instruments capture knows: the PPK2, the UART adapter, the board's USB (on this bench or not) |
+| POST | `/power` `{"voltage_mv": 3700, "on": true}` | the board's power: set the voltage, switch it, or both (the voltage first; it must be set before the first on) |
+| PUT | `/bench` `{"id", "name", "max_mv"}` | the board on the bench and its voltage limit (set by the api) |
+| POST | `/meter/stream` `{"on": true}` | start/stop measuring (a recording goes on, with a gap) |
+| POST | `/meter/spike-filter` `{"on": true}` | filter for range-switch spikes |
+| GET | `/meter/metadata` | calibration table read from the PPK2 |
 | GET, PUT | `/settings` | idle power-off, spike filter |
 | GET | `/buffer/window?start=&end=&points=`, `/buffer/stats` | live buffer: raw, or min/max/mean bins |
 | GET | `/sources` | the serial sources: id, label, use, lines, and their port's state |

@@ -19,7 +19,8 @@ from .config import Config
 from .ppk2 import SAMPLE_PERIOD_S
 from .recorder import SessionConfig
 from .ringbuffer import bin_stats, to_json_list
-from .service import CaptureService, DeviceError
+from .instruments import DeviceError
+from .service import CaptureService
 from .sources import USES, SourceError
 from . import battery
 from .flash import Flasher, FlashError, FlashRequest, Image
@@ -34,13 +35,16 @@ MAX_BINS_PER_FRAME = 5000
 MAX_WINDOW_POINTS = 100_000
 
 
-class VoltageIn(BaseModel):
-    voltage_mv: int = Field(ge=800, le=5000)
+class PowerIn(BaseModel):
+    """The board's power: set its voltage, switch it, or both (the voltage first)."""
+    voltage_mv: int | None = Field(None, ge=800, le=5000)
+    on: bool | None = None
+    # who switched: the web UI, an agent (MCP), or an upload that switches the bench
+    by: str = Field("user", pattern="^(user|agent|flash)$")
 
 
 class OnOffIn(BaseModel):
     on: bool
-    by: str = Field("user", pattern="^(user|agent)$")  # who switched (board power): the web UI or an agent (MCP)
 
 
 class SettingsIn(BaseModel):
@@ -175,7 +179,7 @@ class BatteryIn(BaseModel):
     floor_mv: int = Field(2500, ge=800, le=5000)
 
 
-class DeviceIn(BaseModel):
+class BenchIn(BaseModel):
     id: int | None = None
     name: str | None = None
     max_mv: int | None = Field(None, ge=800, le=5000)
@@ -247,8 +251,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def status(viewer: bool = False):
         if viewer:  # polled by an open browser: someone is watching
             svc.idle.viewer_seen()
-        return {"ppk2": svc.ppk2.status(), "sources": svc.streams_status(), "main_log": svc.main_log,
-                "flash": flash_brief(), "buffer": buffer_info(), "timeline": svc.timeline.status(), "idle_power_off": svc.idle.status(),
+        return {"instruments": svc.instruments(), "meter": svc.meter.status(), "power": svc.power.status(), "sources": svc.streams_status(), "main_log": svc.main_log,
+                "flash": flash_brief(), "buffer": buffer_info(), "timeline": svc.timeline.status(),
+                "idle_power_off": svc.idle.status(),
                 "session": sessions.status() if sessions else None, "time": time.time()}
 
     @app.get("/sessions/current")
@@ -277,41 +282,46 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except SessionError as e:
             raise refuse(e) from e
 
-    @app.get("/ppk2/metadata")
-    def metadata():
-        cal = svc.ppk2.calibration
-        if cal is None:
-            raise HTTPException(409, "PPK2 not connected yet")
-        return {"raw": cal.raw, "parsed": cal.to_dict()}
+    @app.get("/instruments")
+    def list_instruments():
+        """What's on the bench (and what could be): each instrument, how it's doing, and the signals it provides.
+        Modules' come from the api (GET /api/instruments)."""
+        return svc.instruments()
 
-    @app.post("/ppk2/source")
-    def set_source(body: VoltageIn):
-        device_call(svc.ppk2.set_source_voltage, body.voltage_mv)
-        return svc.ppk2.status()
+    @app.post("/power")
+    def set_power(body: PowerIn):
+        if body.voltage_mv is None and body.on is None:
+            raise HTTPException(422, "give voltage_mv, on, or both")
+        if body.voltage_mv is not None and body.on is False:
+            raise HTTPException(422, "switching off takes no voltage")
+        if body.voltage_mv is not None:
+            device_call(svc.power.set_voltage, body.voltage_mv)
+        if body.on is not None:
+            device_call(svc.power.switch, body.on, body.by)
+            if sessions:
+                # Mark it in a running recording: the boot after a power-on is then the tracker's own, not "power lost".
+                sessions.note_event("power_on" if body.on else "power_off", svc.ring.end, by=body.by)
+        return svc.power.status()
 
-    @app.post("/ppk2/dut")
-    def set_dut(body: OnOffIn):
-        device_call(svc.ppk2.set_dut_power, body.on, body.by)
-        if sessions:
-            # Mark it in a running recording: the boot after a power-on is then the tracker's own, not "power lost".
-            sessions.note_event("power_on" if body.on else "power_off", svc.ring.end, by=body.by)
-        return svc.ppk2.status()
+    @app.put("/bench")
+    def set_bench(body: BenchIn):
+        """The board on the bench: its voltage limit (max_mv null = no board: the tracker's limit only)."""
+        device_call(svc.set_board, body.model_dump() if body.max_mv else None)
+        return svc.power.status()
 
-    @app.put("/ppk2/device")
-    def set_device(body: DeviceIn):
-        """The device on the bench: its voltage limit (max_mv null = no device: the tracker's limit only)."""
-        device_call(svc.set_device, body.model_dump() if body.max_mv else None)
-        return svc.ppk2.status()
+    @app.get("/meter/metadata")
+    def meter_metadata():
+        return device_call(svc.meter.metadata)
 
-    @app.post("/ppk2/stream")
+    @app.post("/meter/stream")
     def set_stream(body: OnOffIn):
-        device_call(svc.ppk2.start_stream if body.on else svc.ppk2.stop_stream)
-        return svc.ppk2.status()
+        device_call(svc.meter.start_stream if body.on else svc.meter.stop_stream)
+        return svc.meter.status()
 
-    @app.post("/ppk2/spike-filter")
+    @app.post("/meter/spike-filter")
     def set_spike_filter(body: OnOffIn):
-        svc.ppk2.set_spike_filter(body.on)
-        return svc.ppk2.status()
+        svc.meter.set_spike_filter(body.on)
+        return svc.meter.status()
 
     def all_settings() -> dict:
         return {**svc.settings(), **(sessions.settings() if sessions else {})}
@@ -424,12 +434,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             svc.usb.sim_factory.present = body.on
             return svc.usb.status()
 
-    if svc.ppk2.sim is not None:
+    if svc.ppk2 is not None and svc.ppk2.sim is not None:
         @app.post("/sim/ppk2")
         def sim_ppk2(body: OnOffIn):
             """Simulator only: the PPK2 plugged in or unplugged, for trying what a recording does without it."""
             svc.ppk2.sim.present = body.on
-            return svc.ppk2.status()
+            return svc.ppk2.instrument()
 
     @app.post("/flash")
     def flash_start(body: FlashIn):
@@ -514,7 +524,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.websocket("/live")
     async def live(ws: WebSocket, bin_us: int = 1000):
-        """Pushes new data ~25x/s: {"type":"ppk", start, bin_samples, min, max, mean, logic} binned to `bin_us`,
+        """Pushes new data ~25x/s: {"type":"current", start, bin_samples, min, max, mean, logic} binned to `bin_us`,
         {"type":"lines", source, lines:[...]} per serial source, and {"type":"status", ...} once per second."""
         await ws.accept()
         bin_samples = max(1, round(bin_us * 1e-6 / SAMPLE_PERIOD_S))
@@ -533,7 +543,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 if nbins > 0:
                     start, cur, logic = ring.read(cursor, cursor + nbins * bin_samples)
                     mn, mx, mean, lor = bin_stats(cur, logic, bin_samples)
-                    await ws.send_json({"type": "ppk", "generation": gen, "start": start, "bin_samples": bin_samples,
+                    await ws.send_json({"type": "current", "generation": gen, "start": start, "bin_samples": bin_samples,
                                         "sample_period_s": SAMPLE_PERIOD_S, "min": to_json_list(mn),
                                         "max": to_json_list(mx), "mean": to_json_list(mean), "logic": lor.tolist()})
                     cursor = start + len(mn) * bin_samples
@@ -545,8 +555,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 now = time.monotonic()
                 if now >= next_status:
                     next_status = now + 1.0
-                    await ws.send_json({"type": "status", "ppk2": svc.ppk2.status(), "sources": svc.streams_status(),
-                                        "main_log": svc.main_log, "flash": flash_brief()})
+                    await ws.send_json({"type": "status", "instruments": svc.instruments(),
+                                        "meter": svc.meter.status(), "power": svc.power.status(),
+                                        "sources": svc.streams_status(), "main_log": svc.main_log, "flash": flash_brief()})
         except (WebSocketDisconnect, RuntimeError):
             return
 

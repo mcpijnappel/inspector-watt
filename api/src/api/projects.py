@@ -216,9 +216,9 @@ def resolve(project: dict, revision: dict | None = None, controller: dict | None
     return out, src
 
 
-def streams_view(project: dict, revision: dict, controllers: list[dict]) -> list[dict]:
+def streams_view(project: dict, revision: dict, controllers: list[dict], default: dict | None = None) -> list[dict]:
     """The Logs and buses tab, per level (the project, the revision, each of its controllers): what's set there
-    (`set`, `log_baud_set`), and what applies there once resolve_streams() adds the defaults and the log speed
+    (`set`, `log_baud_set`), and what applies there once resolve_streams() adds the bench's defaults and the log speed
     (`streams` {id: {use, baud?}}), with where each use, speed and the log speed come from (a level; "default": the
     tracker's own, no level sets it; "log": the speed is the log speed)."""
     out = []
@@ -226,7 +226,7 @@ def streams_view(project: dict, revision: dict, controllers: list[dict]) -> list
             *[("controller", c, (project, revision, c)) for c in controllers]]
     for level, obj, args in rows:
         s, src = resolve(*args)
-        applied = stream_uses.resolve_streams(s["streams"], s["log_baud"])
+        applied = stream_uses.resolve_streams(s["streams"], s["log_baud"], default)
         own = project if level == "project" else (obj.get("overrides") or {})
         out.append({
             "level": level, "id": obj["id"], "name": obj["name"],
@@ -520,7 +520,7 @@ class Deps:
     """What the routes need from main.py."""
 
     def __init__(self, q_one, q_all, Jsonb, mcp_settings, bench_id, bench_changed, recording, overview, sources=None,
-                 delete_session=None):
+                 default_streams=None, delete_session=None):
         self.q_one, self.q_all, self.Jsonb = q_one, q_all, Jsonb
         self.mcp_settings = mcp_settings  # async () -> dict
         self.bench_id = bench_id  # async () -> controller id on the bench, or None
@@ -528,6 +528,7 @@ class Deps:
         self.recording = recording  # async () -> bool
         self.overview = overview  # async (revision view, capacity_mah | None) -> {controllers: [...], sensors: {...} | None}
         self.sources = sources  # async () -> the serial sources and buses this bench has (main.py: stream_sources)
+        self.default_streams = default_streams  # async () -> the stream uses on this bench until a project sets its own
         self.delete_session = delete_session  # async (session id) -> None: a session for good (main.py: remove_session)
 
 
@@ -1074,9 +1075,12 @@ def setup(app, d: Deps) -> None:
         return next(v for rv in p["revisions"] for v in rv["controllers"] if v["id"] == cid)
 
     # logs and buses: the stream uses and log speed per level
-    def applied(p: dict, r: dict, c: dict) -> dict:
+    async def default_streams() -> dict | None:
+        return await d.default_streams() if d.default_streams else None
+
+    def applied(p: dict, r: dict, c: dict, default: dict | None) -> dict:
         s, _ = resolve(p, r, c)
-        return stream_uses.resolve_streams(s["streams"], s["log_baud"])
+        return stream_uses.resolve_streams(s["streams"], s["log_baud"], default)
 
     async def streams_of(pid: int, revision_id: int | None) -> dict:
         p = await get_project(pid)
@@ -1087,7 +1091,7 @@ def setup(app, d: Deps) -> None:
             raise HTTPException(404, "no such revision in this project")
         ctls = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = %s ORDER BY id", (rev["id"],))
         bench = await d.bench_id()
-        levels = streams_view(p, rev, ctls)
+        levels = streams_view(p, rev, ctls, await default_streams())
         for lv in levels:
             lv["on_bench"] = lv["level"] == "controller" and lv["id"] == bench
         sources = list(await d.sources()) if d.sources else []
@@ -1146,7 +1150,8 @@ def setup(app, d: Deps) -> None:
         if br:
             after_r = new_r if r and br["id"] == r["id"] else br
             after_c = new_c if c and bc["id"] == c["id"] else bc
-            moves = applied(p, br, bc) != applied(new_p, after_r, after_c)
+            default = await default_streams()
+            moves = applied(p, br, bc, default) != applied(new_p, after_r, after_c, default)
             if moves and await d.recording():
                 raise HTTPException(409, "a session is recording on this project's board: stop it before changing "
                                          "what its logs are for")

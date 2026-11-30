@@ -1,6 +1,5 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { volts } from '../lib/controllers';
   import { fmtDuration } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { theme } from '../lib/theme.svelte';
@@ -24,7 +23,7 @@
   let moreOpen = $state(false);
   $effect(() => bench.ensure());
   $effect(() => projects.ensure());
-  $effect(() => bus.watch()); // the modules (the logic analyzer) are instruments too
+  $effect(() => bus.watch());
 
   let stopping = $state(false);
   let error = $state('');
@@ -32,11 +31,11 @@
   const st = $derived(live.status);
   /** The bench project's Live tab is open (it shows the USB console). */
   const onLive = $derived(router.route.name === 'project' && router.route.tab === 'live' && router.route.id === bench.projectId);
-  const list = $derived(instruments({ status: st, modules: bus.modules, consoleShown: onLive && usb.tab === 'usb' }));
+  const list = $derived(instruments({ list: live.instruments ?? [], status: st, consoleShown: onLive && usb.tab === 'usb' }));
   const health = $derived(overall(list));
   const alerts = $derived(list.filter((i) => i.alert));
-  /** A PPK2 powers the board (power in the chip); a bench without one shows just the board. */
-  const hasPpk2 = $derived(list.some((i) => i.id === 'ppk2'));
+  /** What feeds the board, in the chip: its voltage or off, or what powers it when that's nothing here. */
+  const showPower = $derived(bench.canSwitch || bench.now != null);
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   /** The project the tabs belong to: the open one, or outside a project the one opened last (if it still exists). */
   const pid = $derived(router.inProject ? router.projectId : projects.byId(router.projectId)?.id ?? null);
@@ -88,7 +87,7 @@
         <button class="chip bench" type="button" aria-expanded={deviceOpen} onclick={() => (deviceOpen = !deviceOpen)}
           title={`On the bench${bench.now ? `: ${bench.now.label} (${bench.now.revision.name}, ${bench.now.controller.type.name})` : ''}. ${health === 'bad' ? 'An instrument is offline or failing.' : health === 'ok' ? 'All instruments fine.' : ''}`}>
           <span class="dot" class:ok={health === 'ok'} class:bad={health === 'bad'}></span><span class="dname">{#if bench.now}{#if otherBench}<span class="proj">{`${bench.now.project.name} · `}</span>{/if}{bench.now.controller.name}{:else}No board{/if}</span>
-          {#if hasPpk2}<span class="pw">· {bench.powerText}</span><span class="pwshort">· {bench.powered ? volts(st.ppk2.voltage_mv) : bench.powerText}</span>{/if}
+          {#if showPower}<span class="pw">· {bench.powerText}</span><span class="pwshort">· {bench.powerShort}</span>{/if}
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
         {#if deviceOpen}<BenchMenu {list} {onLive} onclose={() => (deviceOpen = false)} />{/if}
@@ -199,13 +198,16 @@
     .pwshort { display: inline; }
     .brand { width: 32px; justify-content: center; }
     .sw { flex: 1 1 0; min-width: 96px; }
-    .devices { flex-wrap: nowrap; min-width: 0; }
+    /* the logo, the switcher and ⋯ keep their row: a long board name gets shorter */
+    .devices { flex-wrap: nowrap; min-width: 0; max-width: calc(100vw - 236px); }
+    .devices .anchor, .bench { min-width: 0; max-width: 100%; }
     /* a chip that needs you goes on a row of its own under the switcher and the bench chip */
     .alerts { order: 1; flex-basis: 100%; }
     .error.full { order: 2; }
     .ib { width: 44px; height: 44px; }
     .more { display: block; }
-    .dname { max-width: 110px; }
+    .dname { flex: 0 1 auto; min-width: 0; max-width: 110px; }
+    .pwshort { flex: none; }
     .bottom { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 4px 4px max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }
     .bottom a { display: flex; align-items: center; justify-content: center; min-height: 48px; font-size: var(--fs-small); font-weight: 500; color: var(--muted); text-decoration: none; border-top: 2px solid transparent; }
     .bottom a.active { color: var(--text); font-weight: 600; border-top-color: var(--accent); }

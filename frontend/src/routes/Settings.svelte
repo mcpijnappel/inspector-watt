@@ -20,7 +20,7 @@
     { label: 'System', sections: [
       { id: 'storage', label: 'Storage', hint: 'Disk space and data per session' },
       { id: 'agents', label: 'Agents (MCP)', hint: 'Connect AI agents, hardware control' },
-      { id: 'health', label: 'System health', hint: 'PPK2 stream, UART, services' },
+      { id: 'health', label: 'System health', hint: 'Services, instruments, live buffer' },
     ] },
   ];
   const current = $derived(GROUPS.some((g) => g.sections.some((s) => s.id === section)) ? section! : 'measurement');

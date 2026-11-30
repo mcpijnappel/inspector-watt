@@ -82,8 +82,11 @@ def test_bench_streams(monkeypatch):
             return type("R", (), {"status_code": 200, "json": lambda self: []})()
 
     async def capture_get(path, **params):
-        return []
+        if path != "/instruments":
+            return []
+        return [{"id": sid, "on_bench": True, "provides": [{"kind": "serial", "id": sid, "label": sid}]} for sid in ("uart", "usb")]
 
+    monkeypatch.setattr(main, "defaults", {"known": main.stream_uses.DEFAULT, "pushed": None, "task": None})
     for name, fn in [("recording", recording), ("active_bench", active_bench), ("bench_of", bench_of),
                      ("save_setting", save_setting), ("capture_get", capture_get)]:
         monkeypatch.setattr(main, name, fn)
@@ -93,7 +96,7 @@ def test_bench_streams(monkeypatch):
     assert r["resolved"] == {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}}
     assert r["bench"] == "Garden node · C6 #1" and r["from"] == {"usb": "controller"}
     assert c.put("/api/bench", json={"controller_id": 7}).status_code == 200
-    assert pushed[0] == ("/ppk2/device", {"id": 7, "name": "Garden node · C6 #1", "max_mv": 4200})
+    assert pushed[0] == ("/bench", {"id": 7, "name": "Garden node · C6 #1", "max_mv": 4200})
     assert pushed[1] == ("/streams", {"uart": {"use": "extra", "baud": 230400}, "usb": {"use": "main"}})
     # kept for capture's own restart (capture/store.py active_device reads settings.bench.device)
     assert saved["bench"] == {"controller_id": 7, "device": {"id": 7, "name": "Garden node · C6 #1", "max_mv": 4200}}

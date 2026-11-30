@@ -1,6 +1,7 @@
 // The board on the bench (a project's controller) and the bench menu's choices. Shared by the top bar, Live, Record,
 // the Bus panel and the Projects pages.
 import { api, type Bench, type BenchChoice } from './api';
+import { powerWords } from './instruments';
 import { live } from './live.svelte';
 
 /** The voltage last switched on at, on the Live page (kept in the browser). */
@@ -16,9 +17,13 @@ class BenchStore {
   revisionId = $derived(this.now?.revision.id ?? null);
   projectId = $derived(this.now?.project.id ?? null);
   /** The bench board's power: true/false, null while unknown. */
-  powered = $derived(live.status?.ppk2.dut_power ?? null);
-  /** "on 3.70 V", "off", "?" */
-  powerText = $derived(this.powered == null ? '?' : this.powered ? `on ${((live.status?.ppk2.voltage_mv ?? 0) / 1000).toFixed(2)} V` : 'off');
+  powered = $derived(live.status?.power.on ?? null);
+  /** What feeds it, in the chip: "on 3.70 V", "off", "?", or "on USB" when nothing here powers it. */
+  powerText = $derived(powerWords(live.status?.power));
+  /** The same on a phone's chip: "3.70 V", "USB". */
+  powerShort = $derived(powerWords(live.status?.power, true));
+  /** The board's power can be switched from here. */
+  canSwitch = $derived(live.status?.power.can_switch ?? false);
 
   async load() {
     const [now, choices] = await Promise.all([api.bench(), api.benchChoices()]);
@@ -50,10 +55,10 @@ class BenchStore {
   /** Power the board at `mv` (the Live page's Turn on, the bench menu's). The voltage is set first, so the board never
    *  powers up at a voltage this app didn't set; measuring starts if it was off. */
   async powerOn(mv: number) {
-    const p = live.status?.ppk2;
-    if (!p?.voltage_set_by_us || p.voltage_mv !== mv || p.mode !== 'source') await api.setSource(mv);
-    await api.setDut(true);
-    if (!p?.streaming) await api.setStream(true);
+    const p = live.status?.power;
+    const set = p?.voltage_from !== 'set' || p.voltage_mv !== mv || p.mode !== 'source';
+    await api.power({ ...(set ? { voltage_mv: mv } : {}), on: true });
+    if (live.status?.meter && !live.status.meter.streaming) await api.setStream(true);
   }
 
   async put(controllerId: number | null) {
@@ -64,7 +69,7 @@ class BenchStore {
   /** Put a controller on the bench (the bench menu, Live's "Put on the bench"). The board there is switched off first
    *  when `switchOff` (callers ask before: the next board may not take the same voltage). Nothing switches on. */
   async switchTo(controllerId: number, switchOff: boolean) {
-    if (switchOff) await api.setDut(false);
+    if (switchOff) await api.power({ on: false });
     await this.put(controllerId);
     await live.pollStatus();
   }
