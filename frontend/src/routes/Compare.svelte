@@ -1,5 +1,8 @@
 <script lang="ts">
-  // Compare two cycles (same or different sessions): overlay, alignment with fine-tuning, per-phase differences.
+  // Compare two cycles (same or different sessions of this project): overlay, alignment with fine-tuning, per-phase
+  // differences. The A and B pickers list the project's sessions grouped by revision (components/SessionPicker.svelte).
+  // Opened with one session (a=<sid>, from the Sessions tab): A = a typical cycle of it, B = the next one. Two sessions:
+  // a typical cycle of each. Nothing given: the newest session of the project that has cycles.
   //
   // Chart x = seconds since A's cycle start. B is drawn at (seconds since B's cycle start) + offset, so a
   // positive offset moves B later. Auto-align computes the offset; −/+ and the arrow keys fine-tune it.
@@ -7,6 +10,7 @@
   import CompareChart from '../components/CompareChart.svelte';
   import CompareLog from '../components/CompareLog.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import SessionPicker from '../components/SessionPicker.svelte';
   import { otherColor } from '../lib/palette';
   import type { BusEvent } from '../lib/bus.svelte';
   import type { Chips } from '../lib/busfold';
@@ -16,7 +20,8 @@
   import { ALL, asCycleRow, avgRows, flatPhases, statsFor, typeViews, typicalIndex, usable, type FlatPhase, type TypeView, type UnitRow } from '../lib/cycletypes';
   import { fmtAmps, fmtCharge, fmtSpan } from '../lib/format';
   import type { Range } from '../lib/live.svelte';
-  import { compareHref, router } from '../lib/router.svelte';
+  import { projects } from '../lib/projectlist.svelte';
+  import { compareHref, router, tabHref } from '../lib/router.svelte';
   import type { ChartBand, Series } from '../lib/types';
 
   type Side = { sid: number | null; cycle: number | null };
@@ -26,7 +31,13 @@
 
   // state ----------------------------------------------------------------------------------------------------
   const q = router.route.query;
-  let sessions = $state<SessionSummary[]>([]);
+  /** The project Compare is in (keyed on the address, so it doesn't change while open). */
+  const pid = 'id' in router.route ? router.route.id : null;
+  let all = $state<SessionSummary[]>([]);
+  /** The project's sessions: the ones the pickers offer. */
+  const sessions = $derived(all.filter((s) => s.project_id === pid));
+  /** The project has no session with cycles to compare. */
+  let nothing = $state(false);
   let phases = $state<Record<number, PhasesResult>>({});
   let side = $state<Record<Key, Side>>({ a: parseSide(q.get('a')), b: parseSide(q.get('b')) });
   /** The cycle type both sides step through ('' = all wakes); side.cycle is an index in that type's list. */
@@ -99,45 +110,56 @@
     const vs = typeViews(r ?? null);
     return vs.find((v) => v.key === typeKey) ?? vs[0];
   }
-  function typical(r: PhasesResult, not = -1): number | null {
+  function typical(r: PhasesResult): number | null {
     const v = viewFor(r);
-    return typicalIndex(v, statsFor(r, v?.key ?? ALL), not);
+    return typicalIndex(v, statsFor(r, v?.key ?? ALL));
   }
-  /** Default B in A's session: the next usable cycle after A (with the shown stretch, if one is shown). */
-  function nextAfter(r: PhasesResult, after: number): number | undefined {
+  /** B in A's session: the next cycle after A, so the two differ. Usable cycles first (with the shown stretch, if
+   *  one is shown), the one before A when A is the last; any other cycle when none is usable; A itself if it's alone. */
+  function nextWake(r: PhasesResult, after: number | null): number | null {
     const units = (viewFor(r)?.instances ?? []).map(asCycleRow);
+    if (!units.length) return null;
+    const a = after ?? -1;
     const has = (c: UnitRow) => !effShow.startsWith('type:') || !!stretch(c, r, effShow.slice(5));
-    return units.find((c, i) => c.complete && i > after && has(c))?.i;
+    const ok = (c: UnitRow) => c.complete && has(c);
+    const later = units.filter((c, i) => i > a);
+    const earlier = units.filter((c, i) => i < a).reverse();
+    const hit = later.find(ok) ?? earlier.find(ok) ?? later[0] ?? earlier[0];
+    return hit ? units.indexOf(hit) : a >= 0 ? a : 0;
+  }
+  /** B's cycle: the next one after A's in the same session, else a typical one. */
+  function cycleForB(rb: PhasesResult): number | null {
+    return side.b.sid === side.a.sid ? nextWake(rb, side.a.cycle) : typical(rb);
   }
 
   $effect(() => {
     untrack(async () => {
+      projects.ensure();
       try {
-        sessions = await api.sessions();
+        all = await api.sessions();
       } catch (e) {
         error = (e as Error).message;
         return;
       }
-      // No sessions given: the newest session with cycles, two typical cycles of it.
+      // Nothing given: the project's newest session with cycles.
       if (side.a.sid == null) {
         for (const s of sessions) {
           const r = await loadPhases(s.id);
           if (r?.cycles.length) {
             side.a = { sid: s.id, cycle: null };
-            if (side.b.sid == null) side.b = { sid: s.id, cycle: null };
             break;
           }
         }
+        if (side.a.sid == null) {
+          nothing = true;
+          return;
+        }
       }
-      if (side.b.sid == null) side.b = { ...side.a, cycle: null };
-      const [ra, rb] = await Promise.all([side.a.sid != null ? loadPhases(side.a.sid) : null, side.b.sid != null ? loadPhases(side.b.sid) : null]);
+      // One session given: B is in it too.
+      if (side.b.sid == null) side.b = { sid: side.a.sid, cycle: null };
+      const [ra, rb] = await Promise.all([loadPhases(side.a.sid), side.b.sid != null ? loadPhases(side.b.sid) : null]);
       if (ra && side.a.cycle == null) side.a.cycle = typical(ra);
-      if (rb && side.b.cycle == null) {
-        // Same session: the next usable cycle after A, so the two differ.
-        const same = side.b.sid === side.a.sid;
-        const next = same ? nextAfter(rb, side.a.cycle ?? -1) : undefined;
-        side.b.cycle = next ?? typical(rb, same ? (side.a.cycle ?? -1) : -1);
-      }
+      if (rb && side.b.cycle == null) side.b.cycle = cycleForB(rb);
     });
   });
 
@@ -167,17 +189,17 @@
     const rb = resB;
     if (!ra || !rb) return;
     side.a = { ...side.a, cycle: typical(ra) };
-    const same = side.b.sid === side.a.sid;
-    side.b = { ...side.b, cycle: (same ? nextAfter(rb, side.a.cycle ?? -1) : undefined) ?? typical(rb, same ? (side.a.cycle ?? -1) : -1) };
+    side.b = { ...side.b, cycle: cycleForB(rb) };
   }
-  const sessA = $derived(sessions.find((s) => s.id === side.a.sid));
-  const sessB = $derived(sessions.find((s) => s.id === side.b.sid));
+  const sessA = $derived(all.find((s) => s.id === side.a.sid));
+  const sessB = $derived(all.find((s) => s.id === side.b.sid));
 
   const sleepRule = (r: PhasesResult | undefined): number => r?.sleep_rule ?? -1;
-  /** Length of a cycle's awake part: up to its (last) sleep phase. */
+  /** Length of a cycle's awake part: up to its (last) sleep phase; the whole cycle when it begins asleep. */
   function awakeLen(c: CycleRow, r: PhasesResult): number {
     const sleep = [...c.phases].reverse().find((p) => p[0] === sleepRule(r));
-    return (sleep ? sleep[1] : c.end_t) - c.t;
+    const len = (sleep ? sleep[1] : c.end_t) - c.t;
+    return len > 0 ? len : c.end_t - c.t;
   }
   /** What's shown, as it applies to this type: periods and stretches have no awake part or inner stretch. */
   const effShow = $derived(kind !== 'wake' && (show === 'awake' || show.startsWith('type:')) ? 'whole' : show);
@@ -252,6 +274,12 @@
     return pairLanes([busA, busB], [chipsA, chipsB], [(i) => i * P - ta, (i) => i * P - tb + off]);
   });
 
+  /** The part of [a, b] (session seconds) the recording has, or null when none of it is recorded. */
+  function recorded(a: number, b: number): [number, number] | null {
+    const s = Math.max(0, a);
+    return b > s ? [s, b] : null;
+  }
+
   // Traces for the view, both sides. Debounced: nudging fires many changes.
   let traceToken = 0;
   $effect(() => {
@@ -266,18 +294,21 @@
     const t = setTimeout(async () => {
       loading = true;
       try {
+        // A cycle can begin before the recording (t < 0): only the part from 0 on has data.
+        const wa = recorded(ca.t + v.a, ca.t + v.b);
+        const wb = recorded(cb.t + v.a - off, cb.t + v.b - off);
         const [ta, tb, ba, bb] = await Promise.all([
-          api.trace(sa, Math.max(0, ca.t + v.a), ca.t + v.b, 1500),
-          api.trace(sb, Math.max(0, cb.t + v.a - off), cb.t + v.b - off, 1500),
-          api.sessionBus(sa, Math.max(0, ca.t + v.a), ca.t + v.b).catch(() => null),
-          api.sessionBus(sb, Math.max(0, cb.t + v.a - off), cb.t + v.b - off).catch(() => null),
+          wa ? api.trace(sa, wa[0], wa[1], 1500) : null,
+          wb ? api.trace(sb, wb[0], wb[1], 1500) : null,
+          wa ? api.sessionBus(sa, wa[0], wa[1]).catch(() => null) : null,
+          wb ? api.sessionBus(sb, wb[0], wb[1]).catch(() => null) : null,
         ]);
         if (token !== traceToken) return;
         busA = ba?.messages ?? [];
         busB = bb?.messages ?? [];
         if (busA.length || busB.length) library.ensure();
-        traceA = { x: ta.x.map((x) => x - ca.t), y: ta.mean };
-        traceB = { x: tb.x.map((x) => x - cb.t + off), y: tb.mean };
+        traceA = ta ? { x: ta.x.map((x) => x - ca.t), y: ta.mean } : { x: [], y: [] };
+        traceB = tb ? { x: tb.x.map((x) => x - cb.t + off), y: tb.mean } : { x: [], y: [] };
         version++;
         error = '';
       } catch (e) {
@@ -429,9 +460,11 @@
   });
 
   // picking --------------------------------------------------------------------------------------------------
+  /** A session for one side: a typical cycle of it; the next one after the other side's when both are the same session. */
   async function pickSession(k: Key, sid: number) {
     const r = await loadPhases(sid);
-    side[k] = { sid, cycle: r ? typical(r) : null };
+    const o = side[k === 'a' ? 'b' : 'a'];
+    side[k] = { sid, cycle: r ? (o.sid === sid ? nextWake(r, o.cycle) : typical(r)) : null };
   }
   function stepCycle(k: Key, dir: number) {
     const units = k === 'a' ? unitsA : unitsB;
@@ -540,6 +573,14 @@
 <svelte:window onkeydown={onkey} />
 
 <div class="page">
+  <nav class="crumb" aria-label="Breadcrumb"><a href={pid != null ? tabHref(pid, 'sessions') : '#/'}>Sessions</a> › Compare</nav>
+  {#if nothing}
+    <section class="panel empty">
+      <h1>Compare</h1>
+      <p class="muted">None of {projects.byId(pid)?.name ?? 'this project'}'s sessions has cycles to compare yet. Record one, or set up the phase rules in Phases. Then tick a session in Sessions and press Compare selected.</p>
+      <a class="btn" href={pid != null ? tabHref(pid, 'sessions') : '#/'}>Open Sessions</a>
+    </section>
+  {:else}
   <div class="head">
     <h1>Compare</h1>
     <select class="typesel" value={typeKey} onchange={(e) => setType((e.target as HTMLSelectElement).value)} aria-label="Cycle type" title="Which kind of cycles to compare (cycle types are set per phase profile)">
@@ -553,9 +594,7 @@
         {@const units = k === 'a' ? unitsA : unitsB}
         <div class="pick" aria-label="Cycle {k.toUpperCase()}" role="group">
           <span class="sw {k}"></span><strong>{k.toUpperCase()}</strong>
-          <select aria-label="Session {k.toUpperCase()}" value={side[k].sid} onchange={(e) => pickSession(k, Number((e.target as HTMLSelectElement).value))}>
-            {#each sessions as s (s.id)}<option value={s.id}>#{s.id} {s.name}</option>{/each}
-          </select>
+          <SessionPicker side={k.toUpperCase()} {sessions} project={projects.byId(pid)} value={side[k].sid} onpick={(sid) => pickSession(k, sid)} />
           {#if units.length}
             <button class="btn icon small ghost" type="button" aria-label="Previous cycle {k.toUpperCase()}" disabled={!side[k].cycle} onclick={() => stepCycle(k, -1)}>‹</button>
             <span class="mono cyc">{unitName} {(side[k].cycle ?? 0) + 1} / {units.length}</span>
@@ -695,6 +734,7 @@
       </tbody>
     </table>
   </section>
+  {/if}
 </div>
 
 <style>
@@ -702,8 +742,10 @@
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
   h1 { margin: 0; font-size: var(--fs-title); }
   .pickers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 2px 6px 2px 12px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); }
-  .pick select { max-width: 260px; min-height: 32px; border: 0; background: transparent; color: var(--text); }
+  .pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .crumb { font-size: var(--fs-body); color: var(--muted); margin-bottom: -8px; }
+  .crumb a { color: var(--muted); }
+  .empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; }
   .cyc { font-size: var(--fs-body); white-space: nowrap; }
   .typesel { min-height: 40px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 10px; font: inherit; font-weight: 600; max-width: 240px; }
   .inn { font-size: var(--fs-caption); }
@@ -754,6 +796,5 @@
   tr.total .delta { color: var(--text); }
   @media (max-width: 720px) {
     .page { padding: 12px; gap: 12px; }
-    .pick select { max-width: 160px; }
   }
 </style>
