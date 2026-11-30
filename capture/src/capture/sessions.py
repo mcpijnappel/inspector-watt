@@ -1,10 +1,12 @@
 """Session lifecycle: start/stop, writing recorder output to the database, recovery.
 
 Recovery rules:
-- PPK2 replugged during a session: the stream resumes on the same timeline (gap event), and with
-  auto_restore the session voltage + board power are set again (dut_restore event).
-- Capture service restarted during a session: the session continues where the wall clock says it is
-  (gap event for the downtime); same auto_restore behaviour.
+- The timeline (timeline.py) always runs, so a session goes on without the PPK2: its lines keep their place, the part
+  without current is a gap (event), and each handover of the count between the PPK2 and the PC is a "clock" event.
+- PPK2 replugged during a session: with auto_restore the session voltage + board power are set again (dut_restore
+  event). Not after measuring was only switched off and on: the board's power isn't touched by that.
+- Capture service restarted during a session: the session continues where the PC's clock says it is (gap event for
+  the downtime), with or without a PPK2; same auto_restore behaviour, when the PPK2 is there.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from .recorder import BIN, SessionConfig, SessionRecorder, merge_batches, new_ba
 from .service import CaptureService, DeviceError
 from .sources import SourceError
 from .store import Store, StoreUnavailable
+from .timeline import MEASURING_OFF, METER, NO_METER
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +48,10 @@ WAKE_FEED_KEEP = 1000  # recent wakes kept for modules (the logic analyzer decod
 # A module's events for a recording that just stopped are still stored for a while: the analyzer decodes the last
 # wake only after it ends (and after the hold time), which can be after the stop.
 AFTER_STOP_S = 60.0
+CLOCK_POINT_EVERY_S = 60.0  # the recording notes the clock time of an index this often
+CLOCK_SET_S = 10e-3  # the PC's clock moved this much at once: it was set
+PPK2_WAIT_S = 10.0  # a recording to resume after a restart waits this long for a PPK2 that's still connecting
+SCAN = 1_000_000  # samples looked at at a time
 
 
 class SessionError(RuntimeError):
@@ -61,6 +68,9 @@ class Active:
     rec: SessionRecorder
     bat_set_at: float = 0.0  # monotonic time of the last battery voltage change
     bat_logged_mv: int | None = None
+    restore_due: bool = False  # resumed after a restart without a PPK2: set the power when it's there
+    clock_at: float = float("-inf")  # monotonic time of the last clock point
+    wall_off: float | None = None  # Timeline.wall_offset then, to notice that the PC's clock was set
 
 
 @dataclass
@@ -92,6 +102,9 @@ class SessionManager:
         self._last_spool_check = 0.0
         self.spool_dir = data_dir / "spool"
         svc.ppk2.on_resume = self._on_ppk2_resume
+        svc.timeline.on_handover = self._on_handover
+        svc.timeline.on_gap = self._on_gap
+        self._created = time.monotonic()
         self._feed: deque[dict] = deque(maxlen=WAKE_FEED_KEEP)  # wakes of the running recording, for modules
         self._feed_seq = 0
         self._ended: Ended | None = None
@@ -119,6 +132,7 @@ class SessionManager:
         self._thread.join(timeout=5)
         with self._lock:
             if self.active:
+                self._note_clock(self.active)
                 self._pending = merge_batches(self._pending, self.active.rec.checkpoint())
                 if not self._flush():
                     self._spool(self.active.id, self._pending)
@@ -129,21 +143,53 @@ class SessionManager:
         if not ppk2.streaming:
             ppk2.start_stream()
         end = time.monotonic() + timeout_s
-        while self.svc.clock.offset is None or self.svc.ring.end == 0:
+        while not (ppk2.streaming and ppk2.flowing):
             if time.monotonic() > end:
                 raise SessionError("PPK2 stream did not start")
             time.sleep(0.05)
 
     def _wall_of(self, stream_idx: int) -> datetime:
-        return datetime.fromtimestamp(self.svc.clock.wall_at(stream_idx), timezone.utc)
+        return datetime.fromtimestamp(self._wall_t(stream_idx), timezone.utc)
 
-    def _wall_t(self, stream_idx: int) -> float | None:
-        """Unix time of a stream index on this machine's clock (what modules use), or None without a PPK2 clock."""
-        return self.svc.clock.wall_at(stream_idx)
+    def _wall_t(self, stream_idx: int) -> float:
+        """Unix time of a stream index on this machine's clock (what modules use)."""
+        return self.svc.timeline.wall_at(stream_idx)
 
-    def _stream_idx_of(self, wall: datetime) -> int:
-        clock = self.svc.clock
-        return round((clock.mono_of(wall.timestamp()) - clock.offset) / SAMPLE_PERIOD_S)
+    def _note_clock(self, a: Active) -> None:
+        """The clock time of the newest index, into the recording (see clockpoints.py)."""
+        idx = self.svc.timeline.ring.end
+        a.rec.note_clock(idx, self._wall_t(idx))
+        a.clock_at, a.wall_off = time.monotonic(), self.svc.timeline.wall_offset()
+
+    def _clock_tick(self, a: Active) -> None:
+        """Once a minute, and when the PC's clock was set."""
+        timeline = self.svc.timeline
+        off = timeline.wall_offset()
+        if a.wall_off is not None and abs(off - a.wall_off) > CLOCK_SET_S:
+            idx = timeline.ring.end
+            wall = self._wall_t(idx)
+            a.rec.note_clock_set(idx, wall - off + a.wall_off, wall)
+            log.info("session %d: the PC's clock was set (%+.3f s)", a.id, off - a.wall_off)
+            a.clock_at, a.wall_off = time.monotonic(), off
+        elif time.monotonic() - a.clock_at >= CLOCK_POINT_EVERY_S:
+            self._note_clock(a)
+
+    # the timeline: handovers and gaps ---------------------------------------------------------------------
+    def _on_handover(self, to: str, idx: int, since: int, reason: str) -> None:
+        """The count went from the PPK2 to the PC or back (Timeline.on_handover; called from the PPK2 reader thread
+        too, so only notes)."""
+        a = self.active
+        if not a:
+            return
+        a.rec.note("clock", max(idx, a.rec.first), clock=to, reason=reason)
+        start = max(since, a.rec.first)
+        if to == METER and idx > start:
+            a.rec.note("gap", start, idx, reason=reason)
+
+    def _on_gap(self, start: int, end: int, reason: str) -> None:
+        a = self.active
+        if a and end > a.rec.first:
+            a.rec.note("gap", max(start, a.rec.first), end, reason=reason)
 
     # commands --------------------------------------------------------------------------------------------
     def start_session(self, name: str, cfg: SessionConfig, notes: str = "") -> dict:
@@ -179,7 +225,9 @@ class SessionManager:
             started_at = self._wall_of(s0)
             sid = self.store.create_session(name, cfg.kind, started_at, cfg.to_dict(), notes)
             rec = self._recorder(sid, started_at, s0, s0, cfg)
-            self.active = Active(sid, name, cfg.kind, started_at, cfg, rec)
+            rec.note_clock(s0, started_at.timestamp())
+            self.active = Active(sid, name, cfg.kind, started_at, cfg, rec, clock_at=time.monotonic(),
+                                 wall_off=self.svc.timeline.wall_offset())
             log.info("session %d '%s' (%s) started", sid, name, cfg.kind)
             if cfg.voltage_mv:  # after creating the session, so the boot is recorded
                 self._power_up(rec, "power_on")
@@ -190,8 +238,6 @@ class SessionManager:
         with self._lock:
             if self.active:
                 raise SessionError("a session is recording; its data is stored already")
-            if self.svc.clock.offset is None:
-                raise SessionError("no live data")
             if not self.store.ping():
                 raise SessionError("database not reachable")
             ring = self.svc.ring
@@ -200,6 +246,8 @@ class SessionManager:
             end = start + (end - start) // BIN * BIN
             if end - start < BIN:
                 raise SessionError("range is too short or no longer in the live buffer")
+            if not self._has_data(start, end):
+                raise SessionError("no live data: nothing was measured in that range")
             cfg = SessionConfig(kind="detail", main_log=self.svc.main_log)
             started_at = self._wall_of(start)
             sid = self.store.create_session(name, "detail", started_at, {**cfg.to_dict(), "saved_from_buffer": True},
@@ -209,6 +257,8 @@ class SessionManager:
                                   {k: src.log.seq_before(start) for k, src in list(sources.items())}, self.data_dir,
                                   self.min_free_bytes, 0.0, self.mantissa_bits)
             rec.stop_at = end
+            rec.note_clock(start, started_at.timestamp())
+            rec.note_clock(end, self._wall_t(end))
             batch = new_batch()
             while rec.cursor < end:
                 before = rec.cursor
@@ -220,7 +270,7 @@ class SessionManager:
                 self.store.write_batch(sid, batch)
             except StoreUnavailable:
                 self._spool(sid, batch)
-            self.store.finish_session(sid, "stopped", rec.ts(rec.cursor))
+            self.store.finish_session(sid, "stopped", self._wall_of(rec.cursor))
             log.info("saved %.1f s of the live buffer as session %d", (rec.cursor - start) * SAMPLE_PERIOD_S, sid)
             return {"saved": sid, "duration_s": (rec.cursor - start) * SAMPLE_PERIOD_S}
 
@@ -229,6 +279,7 @@ class SessionManager:
             a = self.active
             if not a:
                 raise SessionError("no session running")
+            self._note_clock(a)
             final = a.rec.tick(final=True)
             self._note_wakes(a, final)
             self._pending = merge_batches(self._pending, final)
@@ -240,7 +291,7 @@ class SessionManager:
                 self._spool(a.id, self._pending)
                 self._pending = new_batch()
             try:
-                self.store.finish_session(a.id, "stopped", a.rec.ts(a.rec.cursor))
+                self.store.finish_session(a.id, "stopped", self._wall_of(a.rec.cursor))
             except StoreUnavailable as e:
                 self.last_error = str(e)
             self._ended = Ended(a.id, a.rec, a.rec.cursor, time.monotonic() + AFTER_STOP_S)
@@ -275,8 +326,6 @@ class SessionManager:
             if ev["kind"] != "wake" or ev["end_idx"] is None:
                 continue
             t0, t1 = self._wall_t(a.rec.s0 + ev["start_idx"]), self._wall_t(a.rec.s0 + ev["end_idx"])
-            if t0 is None or t1 is None:
-                continue
             self._feed_seq += 1
             self._feed.append({"seq": self._feed_seq, "session_id": a.id, "start_t": t0, "end_t": t1})
 
@@ -303,9 +352,16 @@ class SessionManager:
             }
 
     def _recorder(self, sid: int, started_at: datetime, s0: int, first_idx: int, cfg: SessionConfig,
-                  charge_c: float = 0.0) -> SessionRecorder:
-        return SessionRecorder(sid, started_at, s0, first_idx, cfg, self.svc.ring, self.svc.sources, None,
-                               self.data_dir, self.min_free_bytes, charge_c, self.mantissa_bits)
+                  charge_c: float = 0.0, **more) -> SessionRecorder:
+        rec = SessionRecorder(sid, started_at, s0, first_idx, cfg, self.svc.ring, self.svc.sources,
+                              more.pop("cursors", None), self.data_dir, self.min_free_bytes, charge_c,
+                              self.mantissa_bits, **more)
+        rec.missing = self.svc.timeline.missing
+        return rec
+
+    def _has_data(self, start: int, end: int) -> bool:
+        """Anything measured in stream indices [start, end)?"""
+        return any(not np.isnan(self.svc.ring.read(i, min(i + SCAN, end))[1]).all() for i in range(start, end, SCAN))
 
     def _wanted_mv(self, rec: SessionRecorder) -> int | None:
         """The voltage the session wants now: fixed, or where the emulated battery is."""
@@ -333,8 +389,8 @@ class SessionManager:
             log.error("session %d: %s failed: %s", rec.session_id, kind, e)
 
     def _on_ppk2_resume(self, gap_start: int, gap_samples: int, reason: str = "ppk2_reconnect") -> None:
-        """Called by the PPK2 reader thread after a replug or stall. That thread must never wait (the PPK2 would
-        lose samples), so the work runs in its own short-lived thread."""
+        """Called by the PPK2 reader thread when it (re)connected and measures. That thread must never wait (the PPK2
+        would lose samples), so the work runs in its own short-lived thread."""
         threading.Thread(target=self._handle_ppk2_resume, args=(gap_start, gap_samples, reason), daemon=True).start()
 
     def _dut_still_powered(self, rec: SessionRecorder) -> float | None:
@@ -352,7 +408,7 @@ class SessionManager:
         while ring.end - start < ALIVE_CHECK_SAMPLES and time.monotonic() < deadline:
             time.sleep(0.05)
         _, cur, _ = ring.read(start, start + ALIVE_CHECK_SAMPLES)
-        if len(cur) < ALIVE_CHECK_SAMPLES // 2:
+        if np.count_nonzero(~np.isnan(cur)) < ALIVE_CHECK_SAMPLES // 2:
             return None
         with np.errstate(all="ignore"):
             mean = float(np.nanmean(cur))
@@ -376,23 +432,49 @@ class SessionManager:
             a = self.active
             if not a:
                 return
-            a.rec.note("gap", gap_start, gap_start + gap_samples, reason=reason)
-            self._restore(a.rec)
+            if reason == NO_METER and not a.restore_due:  # its first connect: the session started or resumed with it
+                return
+            a.restore_due = False
+            if reason != MEASURING_OFF:
+                self._restore(a.rec)
 
     def _resume_after_restart(self, row: dict) -> None:
         cfg = SessionConfig.from_dict(row["config"])
-        self._wait_for_stream()
+        svc, timeline = self.svc, self.svc.timeline
+        with_ppk2 = svc.ppk2.connected
+        if with_ppk2:
+            try:
+                self._wait_for_stream()
+            except (SessionError, DeviceError) as e:
+                with_ppk2 = False
+                log.warning("session %d resumes without the PPK2: %s", row["id"], e)
+        svc.ppk2.want_stream()
         started_at = row["started_at"]
-        s0 = self._stream_idx_of(started_at)
-        end = self.svc.ring.end
-        first = s0 + -(-(end - s0) // BIN) * BIN  # first bin boundary at or after the newest sample
-        rec = self._recorder(row["id"], started_at, s0, first, cfg, row["charge_c"])
+        points = row.get("clock_points") or []
+        # Where the session is now: on from its newest clock point (else from its start), by the PC's clock. Never
+        # back, also when that clock was set back meanwhile.
+        idx0, t0 = points[-1] if points else (0, started_at.timestamp())
+        end = svc.ring.end
+        now_idx = max(idx0 + round((self._wall_t(end) - t0) / SAMPLE_PERIOD_S), row["n_samples"])
+        s0 = end - now_idx
+        first = s0 + -(-now_idx // BIN) * BIN  # first bin boundary at or after the newest sample
+        # Lines that came in since capture started belong to it too.
+        rec = self._recorder(row["id"], started_at, s0, first, cfg, row["charge_c"],
+                             cursors={sid: -1 for sid in list(svc.sources)}, measured_s=row.get("measured_s") or 0.0,
+                             clock_points=points)
         prev_end = s0 + row["n_samples"]
         if first > prev_end:
             rec.note("gap", prev_end, first, reason="capture_restart")
-        self.active = Active(row["id"], row["name"], row["kind"], started_at, cfg, rec)
-        log.warning("session %d resumed after restart (%.1f s gap)", row["id"], (first - prev_end) / SAMPLE_RATE_HZ)
-        self._restore(rec)
+        if not with_ppk2:
+            rec.note("clock", first, clock="pc", reason=NO_METER)
+        a = Active(row["id"], row["name"], row["kind"], started_at, cfg, rec, restore_due=not with_ppk2)
+        rec.note_clock(first, self._wall_t(first))
+        a.clock_at, a.wall_off = time.monotonic(), timeline.wall_offset()
+        self.active = a
+        log.warning("session %d resumed after restart (%.1f s gap)%s", row["id"],
+                    (first - prev_end) / SAMPLE_RATE_HZ, "" if with_ppk2 else ", without the PPK2 so far")
+        if with_ppk2:
+            self._restore(rec)
 
     # background loop ------------------------------------------------------------------------------------
     def _run(self) -> None:
@@ -409,6 +491,7 @@ class SessionManager:
                 self._flush_late()
                 if self.active:
                     try:
+                        self._clock_tick(self.active)
                         b = self.active.rec.tick()
                         self._note_wakes(self.active, b)
                         self._pending = merge_batches(self._pending, b)
@@ -452,7 +535,7 @@ class SessionManager:
             log.info("device '%s' (limit %d mV)", d["name"], d["max_mv"])
 
     def _try_recover(self) -> bool:
-        """At startup: continue a session that was running when the service stopped."""
+        """At startup: continue a session that was running when the service stopped, with the PPK2 or without it."""
         try:
             row = self.store.running_session()
         except StoreUnavailable as e:
@@ -460,8 +543,9 @@ class SessionManager:
             return False
         if row is None:
             return True
-        if not self.svc.ppk2.connected:
-            return False  # try again once the PPK2 is there
+        ppk2 = self.svc.ppk2
+        if not ppk2.connected and ppk2.error is None and time.monotonic() - self._created < PPK2_WAIT_S:
+            return False  # still connecting
         try:
             with self._lock:
                 self._resume_after_restart(row)
@@ -605,6 +689,7 @@ class SessionManager:
                 "duration_s": r.processed_samples * SAMPLE_PERIOD_S,
                 "lag_s": (self.svc.ring.end - r.cursor) * SAMPLE_PERIOD_S,
                 "charge_c": r.charge_c,
+                "measured_s": r.measured_s,
                 "awake": r.awake,
                 **r.state.__dict__,
                 "pending_rows": len(self._pending["rollups"]),

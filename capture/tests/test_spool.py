@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from capture.config import Config
 from capture.recorder import new_batch
 from capture.service import CaptureService
-from capture.sessions import SessionManager
+from capture.sessions import SessionError, SessionManager
 from capture.store import StoreUnavailable
 
 
@@ -100,7 +100,6 @@ def test_save_range_from_live_buffer(tmp_path):
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", ring_seconds=10))
     store = RecordingStore()
     mgr = SessionManager(svc, store, tmp_path, 0)
-    svc.clock.observe(1000.0, 0)  # pretend the stream started
     svc.ring.append(np.full(500_000, 2e-3, np.float32), np.zeros(500_000, np.uint8))  # 5 s
     for idx, text in [(50_000, "before"), (150_000, "inside 1"), (250_000, "inside 2"), (450_000, "after")]:
         svc.sources["uart"].log.add(0, 0, idx, text)
@@ -113,13 +112,15 @@ def test_save_range_from_live_buffer(tmp_path):
     assert batch["lines"][0][1] == "uart" and batch["lines"][0][3] == 50_000  # source, session sample index
     assert sum(s["n_samples"] for s in batch["segments"]) == 300_000
     assert store.created[0][2]["saved_from_buffer"] is True and store.created[0][2]["main_log"] == "uart"
+    assert batch["progress"][2] == pytest.approx(3.0) and [p[0] for p in batch["clock"]] == [0, 300_000]
+    svc.ring.skip(200_000)
+    with pytest.raises(SessionError, match="nothing was measured"):  # the PC's clock ran on, without a PPK2
+        mgr.save_range("empty", 500_000, 700_000)
 
 
 def test_wake_feed_for_modules(tmp_path):
     """The analyzer learns the recording's wakes (unix times) from the feed, and its events for the last wake are
     still stored for a while after the recording stopped."""
-    import time
-
     import numpy as np
     from capture.recorder import SessionConfig
     from capture.sessions import Active
@@ -127,7 +128,6 @@ def test_wake_feed_for_modules(tmp_path):
     store = RecordingStore()
     mgr = SessionManager(svc, store, tmp_path, 0)
     assert mgr.wake_feed() == {"recording": None, "wakes": [], "last_seq": 0}
-    svc.clock.observe(time.monotonic(), 0)  # sample 0 is now
     cfg = SessionConfig(kind="detail", wake_threshold_a=1e-3, hold_s=0.05)
     rec = mgr._recorder(42, datetime.now(timezone.utc), 0, 0, cfg)
     mgr.active = Active(42, "t", "detail", rec.started_at, cfg, rec)

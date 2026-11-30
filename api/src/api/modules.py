@@ -218,7 +218,7 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
     @app.post("/api/modules/{name}/lines")
     async def module_lines(name: str, body: LinesIn):
         """Lines of a serial source the module provides (a UART it decodes): capture adds them to its log, on the
-        PPK2 timeline; with use main or extra they're stored with the recording."""
+        timeline; with use main or extra they're stored with the recording."""
         known(name)
         d, err = await describe(name)
         if d is None:

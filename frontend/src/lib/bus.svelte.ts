@@ -4,7 +4,7 @@
 import { api, type ModuleInfo } from './api';
 import type { Chip, Chips } from './busfold';
 import { bench } from './bench.svelte';
-import { live } from './live.svelte';
+import { live, PERIOD } from './live.svelte';
 
 const MAX_EVENTS = 6000; // a decode sends up to 5000
 const POLL_MS = 1000;
@@ -192,8 +192,7 @@ class Bus {
 
   /** Unix time of a stream index, from the live buffer's clock. */
   wallOf(idx: number): number | null {
-    const b = live.status?.buffer;
-    return !b || b.end_wall == null ? null : b.end_wall - (b.end_idx - idx) * b.sample_period_s;
+    return live.wallOf(idx * PERIOD);
   }
 }
 

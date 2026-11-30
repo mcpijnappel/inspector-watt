@@ -23,8 +23,10 @@ import time
 
 import serial
 
+from . import hostclock
 from .lines import LineSplitter, decode_line
-from .sources import Source, SourceError, Timeline
+from .sources import Source, SourceError
+from .timeline import Timeline
 
 log = logging.getLogger(__name__)
 
@@ -122,9 +124,9 @@ class UsbManager(Source):
         self.menu.clear()
 
     def _emit(self, lines) -> None:
-        for mono, wall, raw in lines:
+        for t, wall, raw in lines:
             text = decode_line(raw)
-            self.log.add(wall, mono, self.timeline.stamp(mono) if self.timeline else None, text)
+            self.log.add(wall, t, self.timeline.stamp(t) if self.timeline else None, text)
             self.menu.feed(text, wall)
 
     @property
@@ -165,9 +167,9 @@ class UsbManager(Source):
                 log.info("Board USB gone: %s", e)
                 self._close()
                 continue
-            now = time.monotonic()
+            now = hostclock.now()
             if data:
-                self._emit(self._splitter.feed(data, now, time.time()))
+                self._emit(self._splitter.feed(data, now, hostclock.wall()))
             self._emit(self._splitter.flush_stale(now))
 
     # commands --------------------------------------------------------------------------------------------

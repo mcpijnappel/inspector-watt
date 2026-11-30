@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from . import chips as chip_library
 from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
+from .clocktimes import wall_of
 from .migrate import migrate
 from .resources import Resources
 from . import ota
@@ -102,7 +103,8 @@ SESSION_JOINS = ("LEFT JOIN projects pj ON pj.id = s.project_id LEFT JOIN revisi
 
 def summarize(s: dict) -> dict:
     dur = s["n_samples"] * s["sample_period_s"]
-    return {**s, "duration_s": dur, "avg_current_a": s["charge_c"] / dur if dur > 0 else None}
+    measured = s["measured_s"]  # not the duration: that counts the gaps too
+    return {**s, "duration_s": dur, "avg_current_a": s["charge_c"] / measured if measured > 0 else None}
 
 
 async def get_session(sid: int) -> dict:
@@ -168,7 +170,7 @@ async def list_sessions():
                (SELECT coalesce(sum(bytes), 0)::bigint FROM raw_segments r WHERE r.session_id = s.id) AS raw_bytes
         FROM sessions s {SESSION_JOINS} ORDER BY s.id DESC""",
         {"bus_kinds": (await bus_sources())[1]})
-    return [summarize(r) for r in rows]
+    return [summarize({k: v for k, v in r.items() if k != "clock_points"}) for r in rows]
 
 
 @app.get("/api/sessions/{sid}")
@@ -448,8 +450,8 @@ async def stats(sid: int, start_s: float | None = None, end_s: float | None = No
 @app.get("/api/sessions/{sid}/events")
 async def events(sid: int, kind: str | None = None, start_s: float | None = None, end_s: float | None = None,
                  limit: int = Query(1000, le=20000)):
-    """The session's own events (wakes, gaps, flashes, ...). Modules' events (the analyzer's bus messages, thousands
-    per session) are left out: /bus has them."""
+    """The session's own events (wakes, gaps, flashes, ...): t in session seconds, wall the clock time. Modules'
+    events (the analyzer's bus messages, thousands per session) are left out: /bus has them."""
     s = await get_session(sid)
     t0 = s["started_at"]
     a, b = start_s or 0.0, end_s if end_s is not None else s["duration_s"] + 1
@@ -465,7 +467,7 @@ async def events(sid: int, kind: str | None = None, start_s: float | None = None
                "data": {k: r[k] for k in ("label", "chip", "code", "explanation", "panic")}}
               for i, r in enumerate(await session_resets(s)) if a <= r["t"] < b]
         rows = sorted([*rows, *rs], key=lambda e: e["t"])[:limit]
-    return rows
+    return [{**r, "wall": wall_of(s, r["t"])} for r in rows]
 
 
 async def bus_sources() -> tuple[list[str], list[str]]:

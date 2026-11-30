@@ -150,7 +150,7 @@ class FlashJob:
         self.bench_choice: str | None = None  # waiting_bench: switch (the api switched the bench) or cancel
         self.session_id: int | None = None  # the recording that got a 'flash' event
         self.power_cycled = False
-        self.start_idx: int | None = None  # PPK2 stream index when flashing began (live chart shading)
+        self.start_idx: int | None = None  # timeline index when flashing began (live chart shading)
         self.end_idx: int | None = None
         self.wait_until: float | None = None  # waiting_wake: when it power-cycles instead
         self.waiting_for: str | None = None  # waiting_recording: the recording's name

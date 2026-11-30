@@ -2,6 +2,7 @@
 
 Every tick it takes the new samples from the ring buffer and produces:
 - 10 ms summaries (min/max/sum/count/logic) for the database,
+- the clock points (which clock time belongs to which index, see clockpoints.py),
 - wake events (mean current above a threshold, ended after `hold_s` below it),
 - raw Parquet segments: always for detail sessions; around each wake (+ optional rolling buffer) for soak,
 - the lines of every serial source whose use is main or extra, mapped onto the session timeline and tagged with the
@@ -20,9 +21,11 @@ import warnings
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
+from .clockpoints import ClockPoints
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .rawstore import write_segment
 from .ringbuffer import RingBuffer
@@ -60,7 +63,8 @@ class SessionConfig:
 
 
 def new_batch() -> dict:
-    return {"rollups": [], "lines": [], "events": [], "segments": [], "progress": None}
+    """progress: (samples processed, charge, seconds with current); clock: the clock points when they changed."""
+    return {"rollups": [], "lines": [], "events": [], "segments": [], "progress": None, "clock": None}
 
 
 def merge_batches(a: dict, b: dict) -> dict:
@@ -70,6 +74,7 @@ def merge_batches(a: dict, b: dict) -> dict:
         "events": a["events"] + b["events"],
         "segments": a["segments"] + b["segments"],
         "progress": b["progress"] if b["progress"] is not None else a["progress"],
+        "clock": b["clock"] if b["clock"] is not None else a["clock"],
     }
 
 
@@ -136,13 +141,15 @@ class RecorderState:
 class SessionRecorder:
     def __init__(self, session_id: int, started_at: datetime, s0: int, first_idx: int, cfg: SessionConfig,
                  ring: RingBuffer, sources: dict[str, Source], cursors: dict[str, int] | None, data_dir: Path,
-                 min_free_bytes: int = 10 * 2**30, charge_c: float = 0.0, mantissa_bits: int = 23):
+                 min_free_bytes: int = 10 * 2**30, charge_c: float = 0.0, mantissa_bits: int = 23,
+                 measured_s: float = 0.0, clock_points: list | None = None):
         """sources: the capture service's serial sources (the live dict: one can appear while recording). cursors:
         per source, the last line already taken (default: none of the lines so far)."""
         assert (first_idx - s0) % BIN == 0, "bins must be aligned to the session start"
         self.session_id = session_id
         self.started_at = started_at
         self.s0 = s0
+        self.first = first_idx  # where this recorder began (later than s0 after a restart of capture)
         self.cursor = first_idx
         self.cfg = cfg
         self.ring = ring
@@ -152,6 +159,12 @@ class SessionRecorder:
         self.min_free_bytes = min_free_bytes
         self.mantissa_bits = mantissa_bits
         self.charge_c = charge_c
+        self._measured_before = measured_s  # seconds with current before this recorder (a restart of capture)
+        self._measured_samples = 0
+        self.clock = ClockPoints(clock_points)
+        self._clock_changed = False
+        # () -> (since which stream index, why) while the meter gives no samples, else None (Timeline.missing)
+        self.missing: Callable[[], tuple[int, str] | None] = lambda: None
         self.state = RecorderState()
         self.stop_at: int | None = None  # set when saving a fixed range from the buffer
         self._wake: _Wake | None = None
@@ -188,6 +201,21 @@ class SessionRecorder:
         return self.cursor - self.s0
 
     @property
+    def measured_s(self) -> float:
+        """Seconds with current: averages divide by this, so a gap doesn't make them too low."""
+        return self._measured_before + self._measured_samples * SAMPLE_PERIOD_S
+
+    def note_clock(self, stream_idx: int, wall: float) -> None:
+        """The unix time of a stream index (once a minute, see clockpoints.py)."""
+        self.clock.add(self.sidx(stream_idx), wall)
+        self._clock_changed = True
+
+    def note_clock_set(self, stream_idx: int, before: float, after: float) -> None:
+        """The PC's clock was set: this index was at `before`, and is at `after` now."""
+        self.clock.step(self.sidx(stream_idx), before, after)
+        self._clock_changed = True
+
+    @property
     def awake(self) -> bool:
         return self._wake is not None
 
@@ -211,10 +239,12 @@ class SessionRecorder:
 
         if self.cursor < ring.start:  # fell behind the ring buffer (or a very long dropout)
             new = ring.start + (-(ring.start - self.s0)) % BIN
-            batch["events"].append(self._event("gap", self.cursor, new, data={"reason": "buffer_overrun"}))
-            self.state.gaps += 1
-            log.warning("session %d: recorder fell behind, %.1f s lost", self.session_id,
-                        (new - self.cursor) / SAMPLE_RATE_HZ)
+            lost_to = min(new, ring.data_end)  # what follows has no data anyway (its own gap event says why)
+            if lost_to > self.cursor:
+                batch["events"].append(self._event("gap", self.cursor, lost_to, data={"reason": "buffer_overrun"}))
+                self.state.gaps += 1
+                log.warning("session %d: recorder fell behind, %.1f s lost", self.session_id,
+                            (lost_to - self.cursor) / SAMPLE_RATE_HZ)
             self._end_wake(batch, self.cursor)
             for s in self._streams:
                 if s.active and s.cursor < new:
@@ -235,6 +265,7 @@ class SessionRecorder:
             self._end_wake(batch, self.cursor, truncated=True)
             if self._event_raw is not None:
                 self._event_raw.close(self.cursor)
+            self._open_gap(batch)
 
         self._write_raw(batch, final)
         self._collect_lines(batch)
@@ -242,13 +273,26 @@ class SessionRecorder:
             notes, self._notes = self._notes, []
         for n in notes:
             batch["events"].append(self._event(n["kind"], n["start"], n["end"], data=n["data"], module=n.get("module")))
-        batch["progress"] = (self.processed_samples, self.charge_c)
+        batch["progress"] = (self.processed_samples, self.charge_c, self.measured_s)
+        if self._clock_changed:
+            self._clock_changed = False
+            batch["clock"] = [list(p) for p in self.clock.points]
         return batch
+
+    def _open_gap(self, batch: dict) -> None:
+        """The recording ends (here) while the meter gives no samples: its gap ends here too."""
+        gap = self.missing()
+        if gap is None:
+            return
+        start = max(gap[0], self.first)
+        if self.cursor > start:
+            batch["events"].append(self._event("gap", start, self.cursor, data={"reason": gap[1]}))
 
     def checkpoint(self) -> dict:
         """Before the capture service shuts down mid-session: write what we have; resume continues later."""
         batch = self.tick()
         self._end_wake(batch, self.cursor, truncated=True)
+        self._open_gap(batch)
         self._write_raw(batch, final=True)
         return batch
 
@@ -263,6 +307,7 @@ class SessionRecorder:
         s = np.where(valid, c, 0).sum(axis=1, dtype=np.float64)
         lor = np.bitwise_or.reduce(lg, axis=1)
         self.charge_c += float(s.sum()) * SAMPLE_PERIOD_S
+        self._measured_samples += int(n.sum())
 
         bin_starts = self.cursor + np.arange(nb) * BIN
         for k in np.flatnonzero(n):
@@ -316,6 +361,9 @@ class SessionRecorder:
     def _write_raw(self, batch: dict, final: bool) -> None:
         for stream in self._streams:
             for a, b in stream.pump(self.cursor, final):
+                start, cur, logic = self.ring.read(a, b)
+                if np.isnan(cur).all():  # nothing measured (or nothing left of it): no file full of nothing
+                    continue
                 if shutil.disk_usage(self.data_dir).free < self.min_free_bytes:
                     if not self.state.low_disk:
                         self.state.low_disk = True
@@ -323,9 +371,6 @@ class SessionRecorder:
                         log.error("session %d: disk almost full, raw data is no longer written", self.session_id)
                     continue
                 self.state.low_disk = False
-                start, cur, logic = self.ring.read(a, b)
-                if len(cur) == 0:
-                    continue
                 path, size = write_segment(self.data_dir, self.session_id, stream.kind, self.sidx(start), cur, logic,
                                            self.mantissa_bits)
                 batch["segments"].append({"kind": stream.kind, "start_idx": self.sidx(start),

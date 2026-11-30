@@ -9,21 +9,21 @@ use, decided by the api (PUT /streams; capture never knows about boards):
 - bus    decoded like I2C / SPI (later); not stored as a log
 - off    live only
 
-Every line gets the PPK2 sample index of its first byte (Timeline.stamp), so all sources share the current's
-timeline. Power and the clock always come from the PPK2.
+Every line gets the timeline index of its first byte (timeline.py, Timeline.stamp), so all sources share the
+current's timeline, also while no current is measured.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-import time
 from typing import Callable
 
 import serial
 
-from .clocksync import ClockSync
+from . import hostclock
 from .lines import LineLog, LineSplitter, decode_line
+from .timeline import Timeline
 
 log = logging.getLogger(__name__)
 
@@ -36,22 +36,6 @@ RETRY_S = 1.0
 
 class SourceError(RuntimeError):
     pass
-
-
-class Timeline:
-    """The PPK2 sample clock, which every signal is placed on: a moment (host monotonic time, or unix time on this
-    machine's clock) -> PPK2 stream index. None while the PPK2 isn't streaming (there is no timeline then)."""
-
-    def __init__(self, clock: ClockSync, streaming: Callable[[], bool]):
-        self.clock = clock
-        self._streaming = streaming
-
-    def stamp(self, mono: float | None = None, wall: float | None = None) -> int | None:
-        if not self._streaming():
-            return None
-        if mono is None:
-            mono = time.monotonic() if wall is None else self.clock.mono_of(wall)
-        return self.clock.index_at(mono)
 
 
 class Source:
@@ -139,8 +123,8 @@ class SerialPortSource(Source):
             self.connected = False
 
     def _emit(self, lines) -> None:
-        for mono, wall, raw in lines:
-            self.log.add(wall, mono, self.timeline.stamp(mono), decode_line(raw))
+        for t, wall, raw in lines:
+            self.log.add(wall, t, self.timeline.stamp(t), decode_line(raw))
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -169,10 +153,10 @@ class SerialPortSource(Source):
                 self.error = f"disconnected: {e}"
                 self._close()
                 continue
-            now = time.monotonic()
+            now = hostclock.now()
             if data:
                 self.bytes_read += len(data)
-                self._emit(self._splitter.feed(data, now, time.time()))
+                self._emit(self._splitter.feed(data, now, hostclock.wall()))
             self._emit(self._splitter.flush_stale(now))
 
     def set_baud(self, baud: int) -> None:
@@ -207,17 +191,12 @@ class ExternalSource(Source):
         self.last_at: float | None = None  # unix time of the newest line
 
     def push(self, items: list[dict]) -> dict:
-        """items: [{t: unix time of the line's first byte, text}] -> the log, on the PPK2 timeline."""
-        untimed = 0
+        """items: [{t: unix time of the line's first byte, text}] -> the log, on the timeline."""
         for it in items:
             t = float(it["t"])
-            idx = self.timeline.stamp(wall=t)
-            if idx is None:
-                untimed += 1
-            mono = self.timeline.clock.mono_of(t)
-            self.log.add(t, mono, idx, str(it["text"]).rstrip("\r\n"))
+            self.log.add(t, self.timeline.time_of(t), self.timeline.stamp(wall=t), str(it["text"]).rstrip("\r\n"))
             self.last_at = t if self.last_at is None else max(self.last_at, t)
-        return {"added": len(items), "untimed": untimed}
+        return {"added": len(items)}
 
     def state(self) -> dict:
         return {"external": True, "last_at": self.last_at}

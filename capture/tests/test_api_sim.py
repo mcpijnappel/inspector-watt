@@ -5,6 +5,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from capture import hostclock
 from capture.api import create_app
 from capture.config import Config
 
@@ -41,13 +42,15 @@ def test_stream_and_live(client):
     assert st["ppk2"]["stream"]["lost"] == 0
 
     end = st["buffer"]["end_idx"]
-    w = client.get("/buffer/window", params={"start": 0, "end": end, "points": 100}).json()
+    start = st["timeline"]["since_idx"]  # where the PPK2's samples began (the PC's clock ran before that)
+    assert st["timeline"]["clock"] == "meter" and start > 0
+    w = client.get("/buffer/window", params={"start": start, "end": end, "points": 100}).json()
     assert w["bin_samples"] > 1 and len(w["max"]) <= 100
     # sim wakes at t=0 for 0.5 s at ~4 mA, radio burst 20 mA at 0.2-0.25 s
     assert max(v for v in w["max"] if v is not None) > 15e-3
 
-    raw = client.get("/buffer/window", params={"start": 0, "end": 50}).json()
-    assert raw["bin_samples"] == 1 and len(raw["current"]) == 50
+    raw = client.get("/buffer/window", params={"start": start, "end": start + 50}).json()
+    assert raw["bin_samples"] == 1 and len(raw["current"]) == 50 and None not in raw["current"]
 
     with client.websocket_connect("/live?bin_us=1000") as ws:
         types = set()
@@ -80,9 +83,9 @@ def test_stream_resumes_after_replug(client):
     assert st["stream"]["reconnects"] == 1 and st["stream"]["lost"] > 0
     assert st["stream"]["stalls"] == 0
     assert st["dut_power"] is None
-    # timeline stays continuous: buffer end ~ elapsed time since stream start
-    end = client.get("/status").json()["buffer"]["end_idx"]
-    assert abs(end / 100_000 - st["stream"]["elapsed_s"]) < 0.2
+    # timeline stays continuous: the buffer's end is now
+    buf = client.get("/status").json()["buffer"]
+    assert abs(buf["end_wall"] - time.time()) < 0.3
 
 
 def test_stalled_stream_reconnects(client):
@@ -340,18 +343,18 @@ def test_voltage_limit_is_a_setting(client):
 def test_module_events_on_the_timeline(client):
     t = time.time()
     r = client.post("/modules/events", json={"module": "analyzer:1", "items": [{"kind": "i2c", "t": t}]}).json()
-    assert r == {"live": 0, "recorded": 0, "skipped": 1}  # not measuring: no timeline yet
+    assert r == {"live": 1, "recorded": 0, "skipped": 0}  # not measuring: the PC's clock runs the timeline
+    (ev,) = client.get("/modules/events/live").json()
+    buf = client.get("/status").json()["buffer"]
+    assert abs(buf["end_wall"] - (buf["end_idx"] - ev["start_idx"]) * 1e-5 - t) < 1e-3
     client.post("/ppk2/stream", json={"on": True})
-    deadline = time.time() + 5
-    while client.get("/status").json()["buffer"]["end_idx"] < 1000:
-        assert time.time() < deadline
-        time.sleep(0.05)
+    wait_samples(client, 1000)
     t = time.time()
     items = [{"kind": "i2c", "t": t - 0.01, "end_t": t - 0.009, "data": {"addr": "0x44", "read": 6}},
              {"kind": "i2c", "t": t - 0.21, "data": {"addr": "0x44", "read": 2}}]
     r = client.post("/modules/events", json={"module": "analyzer:1", "items": items}).json()
     assert r == {"live": 2, "recorded": 0, "skipped": 0}  # no database here: Live only
-    live = client.get("/modules/events/live", params={"module": "analyzer"}).json()
+    live = client.get("/modules/events/live", params={"module": "analyzer", "after_seq": ev["seq"]}).json()
     end = client.get("/status").json()["buffer"]["end_idx"]
     assert len(live) == 2 and live[0]["data"]["addr"] == "0x44" and live[0]["module"] == "analyzer:1"
     # Times become stream indexes on the stream's own clock: spacing exact (10 µs per sample), 1 ms = 100 samples
@@ -372,26 +375,23 @@ def test_module_events_on_the_timeline(client):
 
 def test_module_lines_on_the_same_clock_as_the_uart(client):
     """A module's lines (POST /modules/lines, unix times) get stream indexes the way the UART's lines do: one
-    Timeline.stamp, on the PPK2's clock."""
+    Timeline.stamp, on the one timeline."""
     svc = client.app.state.svc
     r = client.post("/modules/lines", json={"source": "analyzer:uart0", "label": "Analyzer UART",
                                             "lines": [{"t": time.time(), "text": "early\r\n"}]}).json()
-    assert r == {"added": 1, "untimed": 1}  # not measuring: no timeline yet
+    assert r == {"added": 1}  # not measuring: the PC's clock runs the timeline
     client.post("/ppk2/stream", json={"on": True})
-    deadline = time.time() + 5
-    while client.get("/status").json()["buffer"]["end_idx"] < 1000:
-        assert time.time() < deadline
-        time.sleep(0.05)
+    wait_samples(client, 1000)
     t = time.time()
-    mono = time.monotonic()
+    now = hostclock.now()
     assert client.post("/modules/lines", json={"source": "analyzer:uart0", "lines": [
-        {"t": t - 0.2, "text": "a"}, {"t": t, "text": "b"}]}).json() == {"added": 2, "untimed": 0}
+        {"t": t - 0.2, "text": "a"}, {"t": t, "text": "b"}]}).json() == {"added": 2}
     lines = client.get("/sources/analyzer:uart0/lines").json()
-    assert [ln["text"] for ln in lines] == ["early", "a", "b"] and lines[0]["sample_idx"] is None
+    assert [ln["text"] for ln in lines] == ["early", "a", "b"] and lines[0]["sample_idx"] > 0
     assert all(ln["source"] == "analyzer:uart0" for ln in lines)
     assert abs(lines[2]["sample_idx"] - lines[1]["sample_idx"] - 20_000) <= 2  # 0.2 s apart, 10 µs per sample
     # the same moment as a UART line would get it (its reader stamps host monotonic time)
-    assert abs(lines[2]["sample_idx"] - svc.timeline.stamp(mono)) <= 100
+    assert abs(lines[2]["sample_idx"] - svc.timeline.stamp(now)) <= 100
     st = client.get("/status").json()["sources"]["analyzer:uart0"]
     assert st["label"] == "Analyzer UART" and st["use"] == "off" and st["lines"] == 3
     # its use comes from the api like any source's

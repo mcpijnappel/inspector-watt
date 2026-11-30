@@ -156,7 +156,6 @@ def test_main_log_is_chosen_by_streams(tmp_path):
     svc = CaptureService(Config(ppk2_port="sim://", uart_port="sim://", usb_port="sim://", ring_seconds=2))
     mgr = SessionManager(svc, Store(), tmp_path, 0)
     mgr._wait_for_stream = lambda timeout_s=5.0: None
-    svc.clock.observe(1000.0, 0)
     svc.ring.append(np.zeros(1000, np.float32), np.zeros(1000, np.uint8))
     mgr.start_session("a", SessionConfig(kind="soak"))
     assert mgr.store.created[-1]["main_log"] == "uart"  # by default

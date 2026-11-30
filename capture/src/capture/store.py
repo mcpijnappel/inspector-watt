@@ -115,7 +115,9 @@ class Store:
                         "VALUES (%s, %s, %s, %s, %s, %s)",
                         (session_id, seg["kind"], seg["start_idx"], seg["n_samples"], seg["path"], seg["bytes"]))
                 if batch["progress"] is not None:
-                    n_samples, charge = batch["progress"]
-                    cur.execute("UPDATE sessions SET n_samples = %s, charge_c = %s WHERE id = %s",
-                                (n_samples, charge, session_id))
+                    n_samples, charge, *measured = batch["progress"]  # none in a spool file of before measured_s
+                    cur.execute("UPDATE sessions SET n_samples = %s, charge_c = %s, measured_s = coalesce(%s, measured_s) "
+                                "WHERE id = %s", (n_samples, charge, measured[0] if measured else None, session_id))
+                if batch.get("clock") is not None:
+                    cur.execute("UPDATE sessions SET clock_points = %s WHERE id = %s", (Jsonb(batch["clock"]), session_id))
         self._run(q)
