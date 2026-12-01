@@ -85,3 +85,73 @@ def test_provides_drive_the_bus_kinds_and_serial_lines(monkeypatch):
     assert c.post("/api/modules/analyzer/lines", json={"source": "uart0", "lines": []}).status_code == 409
     fresh = modules.setup(FastAPI(), Capture(), get_setting, save_setting)  # after an api restart: from settings
     assert [p["id"] for p in asyncio.run(fresh.provides("bus"))] == ["i2c", "spi"]
+
+
+def test_a_module_that_just_started_isnt_refused_its_lines(monkeypatch):
+    """After a restart the api's idea of the module is old: not there (kept 30 s), or from before it had its settings. Its
+    first lines go through all the same, and what's provided doesn't change for a moment."""
+    import asyncio
+
+    import httpx
+    from fastapi import FastAPI
+
+    from api import modules
+
+    uart0 = {"kind": "serial", "id": "uart0", "label": "Pin UART"}
+    i2c = {"kind": "bus", "id": "i2c", "label": "I2C"}
+    ready = {"name": "analyzer", "provides": [i2c, uart0]}
+    starting = {"name": "analyzer", "provides": [i2c], "starting": True}  # its wiring isn't known yet
+    now = {"answer": ready}
+    sent, saved = [], {}
+
+    async def get_setting(key):
+        return saved.get(key)
+
+    async def save_setting(key, value):
+        saved[key] = value
+
+    class Capture:
+        async def post(self, path, json, timeout=None):
+            sent.append(json)
+            return httpx.Response(200, json={"added": len(json["lines"])})
+
+    async def fake_get(self, url, **kw):
+        if now["answer"] is None:
+            raise httpx.ConnectError("no such host")
+        return httpx.Response(200, json=now["answer"], request=httpx.Request("GET", url))
+
+    async def streams():
+        return {"analyzer:uart0": {"use": "main", "baud": 115200}}
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    app = FastAPI()
+    api = modules.setup(app, Capture(), get_setting, save_setting, streams)
+    c = TestClient(app)
+    line = {"source": "uart0", "lines": [{"t": 1.0, "text": "boot"}], "run": "r1", "first": 0, "reading": {"since": 1.0, "upto": 2.0}}
+    ids = lambda: [p["id"] for p in asyncio.run(api.provides())]  # noqa: E731
+    assert ids() == ["i2c", "uart0"]
+    # 1. it was looked for while its container was down
+    for old in (None, starting):
+        now["answer"] = old
+        monkeypatch.setattr(modules, "DESCRIBE_TTL_S", 0)
+        monkeypatch.setattr(modules, "STARTING_TTL_S", 0)
+        assert ids() == ["i2c", "uart0"]  # what it provided before, also while it starts
+        monkeypatch.setattr(modules, "DESCRIBE_TTL_S", 5)
+        monkeypatch.setattr(modules, "STARTING_TTL_S", 5)
+        now["answer"] = ready
+        sent.clear()
+        assert c.post("/api/modules/analyzer/lines", json=line).status_code == 200
+        # what keeps a line from being added twice or lost silently goes along
+        assert sent == [{"source": "analyzer:uart0", "label": "Pin UART", "lines": line["lines"], "run": "r1", "reading": line["reading"]}]
+    assert saved["module.analyzer.provides"] == [i2c, uart0]
+    # 2. it was described just before the pin was wired
+    now["answer"] = {**ready, "provides": [i2c]}
+    monkeypatch.setattr(modules, "DESCRIBE_TTL_S", 0)
+    assert ids() == ["i2c"]
+    monkeypatch.setattr(modules, "DESCRIBE_TTL_S", 5)
+    now["answer"] = ready
+    assert c.post("/api/modules/analyzer/lines", json=line).status_code == 200
+    # really not there, really not provided: as before
+    assert c.post("/api/modules/analyzer/lines", json={**line, "source": "nope"}).status_code == 422
+    now["answer"] = None
+    monkeypatch.setattr(modules, "DESCRIBE_TTL_S", 0)
+    assert c.post("/api/modules/analyzer/lines", json=line).status_code == 409

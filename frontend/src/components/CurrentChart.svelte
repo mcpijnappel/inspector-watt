@@ -7,7 +7,9 @@
   import { fmtAmpsAxis, fmtRel } from '../lib/format';
   import { theme } from '../lib/theme.svelte';
   import type { ChartBand, ChartCursor } from '../lib/types';
+  import { hatch } from '../lib/hatch';
   import type { ChartScale } from '../lib/lanes';
+  import type { GapSpan } from '../lib/loggaps';
   import type { Range } from '../lib/live.svelte';
 
   type Props = {
@@ -18,6 +20,8 @@
     version: number;
     log?: boolean;
     markers?: number[];
+    /** Where lines of the log were lost: hatching in the band of the markers. */
+    gaps?: GapSpan[];
     /** Times of something that went wrong (unexpected resets): a red line over the full height. */
     alerts?: number[];
     cursor?: ChartCursor;
@@ -38,7 +42,7 @@
     onscale?: (s: ChartScale) => void;
   };
 
-  let { x, mn, mx, avg, version, log = true, markers = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale }: Props = $props();
+  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale }: Props = $props();
 
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
@@ -125,6 +129,11 @@
     const dpr = devicePixelRatio || 1;
     const { top, left, width, height: h } = u.bbox;
     ctx.save();
+    for (const g of gaps) {
+      const a = Math.max(left, u.valToPos(g.a, 'x', true));
+      const b = Math.min(left + width, Math.max(u.valToPos(g.b, 'x', true), a + 3 * dpr));
+      if (b > a) hatch(ctx, a, top, b - a, 9 * dpr, css('--rec'), dpr);
+    }
     ctx.strokeStyle = css('--muted');
     ctx.lineWidth = dpr;
     for (const m of markers) {
@@ -283,6 +292,7 @@
   $effect(() => {
     void cursor;
     void markers;
+    void gaps;
     void alerts;
     void selection;
     void bands;

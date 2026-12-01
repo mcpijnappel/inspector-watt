@@ -28,6 +28,7 @@ from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
 from .clocktimes import wall_of
 from .migrate import migrate
+from .removal import Removal
 from .resources import Resources
 from . import ota
 from . import projects
@@ -72,8 +73,10 @@ async def lifespan(app: FastAPI):
             log.warning("no Arduino OTA endpoint: UDP %d: %s", OTA_PORT, e)
     sampler = asyncio.create_task(resources.run())
     streams_push = asyncio.create_task(push_streams_when_up())
+    remover = asyncio.create_task(removal.run())
     yield
     sampler.cancel()
+    remover.cancel()
     streams_push.cancel()
     if ota_transport:
         ota_transport.close()
@@ -141,6 +144,7 @@ async def ready():
 
 # sessions -------------------------------------------------------------------------------------------------
 resources = Resources(prefix=os.environ.get("CGROUP_PREFIX", "pst"))
+removal = Removal(lambda: pool, DATA_DIR)
 
 
 @app.get("/api/health/resources")
@@ -157,19 +161,20 @@ async def health():
 
 
 # Which modules a session used (modules/<name>/: the logic analyzer decoded its bus): per module, how many of its
-# events are bus messages (the bus kinds the modules provide: %(bus_kinds)s), and the stretches it decoded or missed.
+# events are bus messages (the bus kinds the modules provide: %(bus_kinds)s), and the stretches it decoded or missed. From
+# event_counts, which capture keeps: counting the messages themselves takes seconds when there are millions.
 MODULES_USED = """(SELECT jsonb_object_agg(m, jsonb_build_object('messages', n, 'windows', w, 'missed', x)) FROM (
-                     SELECT split_part(e.module, ':', 1) AS m, count(*) FILTER (WHERE e.kind = ANY(%(bus_kinds)s)) AS n,
-                            count(*) FILTER (WHERE e.kind = 'bus_window' AND NOT e.data ? 'missed') AS w,
-                            count(*) FILTER (WHERE e.kind = 'bus_window' AND e.data ? 'missed') AS x
-                     FROM events e WHERE e.session_id = s.id AND e.module IS NOT NULL GROUP BY 1) u) AS modules"""
+                     SELECT c.module AS m, coalesce(sum(c.n) FILTER (WHERE c.kind = ANY(%(bus_kinds)s)), 0)::bigint AS n,
+                            coalesce(sum(c.n - c.missed) FILTER (WHERE c.kind = 'bus_window'), 0)::bigint AS w,
+                            coalesce(sum(c.missed) FILTER (WHERE c.kind = 'bus_window'), 0)::bigint AS x
+                     FROM event_counts c WHERE c.session_id = s.id AND c.module <> '' GROUP BY 1) u) AS modules"""
 
 
 @app.get("/api/sessions")
 async def list_sessions():
     rows = await q_all(f"""
         SELECT s.*, {SESSION_NAMES}, {MODULES_USED},
-               (SELECT count(*) FROM events e WHERE e.session_id = s.id AND e.kind = 'wake') AS wakes,
+               (SELECT coalesce(sum(c.n), 0)::bigint FROM event_counts c WHERE c.session_id = s.id AND c.kind = 'wake') AS wakes,
                (SELECT coalesce(sum(bytes), 0)::bigint FROM raw_segments r WHERE r.session_id = s.id) AS raw_bytes
         FROM sessions s {SESSION_JOINS} ORDER BY s.id DESC""",
         {"bus_kinds": (await bus_sources())[1]})
@@ -218,7 +223,7 @@ async def session_detail(sid: int):
     s["modules"] = (await q_one(f"SELECT {MODULES_USED} FROM sessions s WHERE s.id = %(sid)s",
                                 {"sid": sid, "bus_kinds": (await bus_sources())[1]}))["modules"]
     s["events"] = {r["kind"]: r["n"] for r in await q_all(
-        "SELECT kind, count(*) AS n FROM events WHERE session_id = %s GROUP BY kind", (sid,))}
+        "SELECT kind, sum(n)::bigint AS n FROM event_counts WHERE session_id = %s GROUP BY kind", (sid,))}
     s["raw"] = {r["kind"]: {"files": r["files"], "bytes": r["bytes"], "seconds": r["samples"] * SAMPLE_PERIOD_S}
                 for r in await q_all(
         "SELECT kind, count(*) AS files, sum(bytes)::bigint AS bytes, sum(n_samples)::bigint AS samples FROM raw_segments "
@@ -371,13 +376,9 @@ async def delete_session(sid: int):
 
 
 async def remove_session(sid: int) -> None:
-    """A session for good: its rows (summaries, logs, events, raw segment list) and its files."""
-    async with pool.connection() as conn:
-        async with conn.transaction():
-            await conn.execute("DELETE FROM rollup_10ms WHERE session_id = %s", (sid,))
-            await conn.execute("DELETE FROM log_lines WHERE session_id = %s", (sid,))  # every source
-            await conn.execute("DELETE FROM sessions WHERE id = %s", (sid,))  # cascades events + raw_segments
-    shutil.rmtree(DATA_DIR / "sessions" / str(sid), ignore_errors=True)
+    """A session for good: no list shows it from here on; its rows (summaries, logs, events, bus messages) and its files
+    are removed in the background (removal.py)."""
+    await removal.remove(sid)
 
 
 # data -----------------------------------------------------------------------------------------------------
@@ -496,8 +497,8 @@ async def stats(sid: int, start_s: float | None = None, end_s: float | None = No
 @app.get("/api/sessions/{sid}/events")
 async def events(sid: int, kind: str | None = None, start_s: float | None = None, end_s: float | None = None,
                  limit: int = Query(1000, le=20000)):
-    """The session's own events (wakes, gaps, flashes, ...): t in session seconds, wall the clock time. Modules'
-    events (the analyzer's bus messages, thousands per session) are left out: /bus has them."""
+    """The session's own events (wakes, gaps, flashes, log_gap: lines of a log were lost, ...): t in session seconds,
+    wall the clock time. Modules' events (the stretches the analyzer decoded) are left out: /bus has them."""
     s = await get_session(sid)
     t0 = s["started_at"]
     a, b = start_s or 0.0, end_s if end_s is not None else s["duration_s"] + 1
@@ -522,22 +523,27 @@ async def bus_sources() -> tuple[list[str], list[str]]:
     return sorted({p["module"] for p in bus}), sorted({p["id"] for p in bus})
 
 
-async def bus_rows(sid: int, a_idx: int, b_idx: int, limit: int) -> tuple[list[dict], list[dict]]:
+async def bus_rows(s: dict, a_idx: int, b_idx: int, limit: int) -> tuple[list[dict], list[dict]]:
     """A session's bus messages that start in [a_idx, b_idx) (session sample indexes, at most limit + 1) and the
-    decoded windows that overlap it."""
+    decoded windows that overlap it. Their ts follow from the indexes: they pick the chunks of the table (by the hour)."""
+    sid, t0 = s["id"], s["started_at"]
     mods, kinds = await bus_sources()
     if not kinds:
         return [], []
-    msgs = await q_all("""SELECT id AS seq, module, kind, start_idx, end_idx, data FROM events
+    msgs = await q_all("""SELECT module, kind, start_idx, end_idx, data FROM bus_messages
                           WHERE session_id = %(sid)s AND split_part(module, ':', 1) = ANY(%(mods)s) AND kind = ANY(%(kinds)s)
-                            AND start_idx >= %(a)s AND start_idx < %(b)s ORDER BY start_idx LIMIT %(n)s""",
-                       {"sid": sid, "mods": mods, "kinds": kinds, "a": a_idx, "b": b_idx, "n": limit + 1})
+                            AND start_idx >= %(a)s AND start_idx < %(b)s AND ts >= %(ta)s AND ts < %(tb)s
+                          ORDER BY start_idx LIMIT %(n)s""",
+                       {"sid": sid, "mods": mods, "kinds": kinds, "a": a_idx, "b": b_idx, "n": limit + 1,
+                        "ta": t0 + timedelta(microseconds=a_idx * 10), "tb": t0 + timedelta(microseconds=b_idx * 10)})
     wins = await q_all("""SELECT start_idx, end_idx, data FROM events
                           WHERE session_id = %(sid)s AND split_part(module, ':', 1) = ANY(%(mods)s) AND kind = 'bus_window'
                             AND start_idx < %(b)s AND coalesce(end_idx, start_idx) > %(a)s ORDER BY start_idx""",
                        {"sid": sid, "mods": mods, "a": a_idx, "b": b_idx})
-    return msgs, [{"start_idx": w["start_idx"], "end_idx": w["end_idx"], "messages": w["data"].get("messages", 0),
-                   **({"missed": w["data"]["missed"]} if w["data"].get("missed") else {})} for w in wins]
+    return [{"seq": i, **m} for i, m in enumerate(msgs)], [
+        {"start_idx": w["start_idx"], "end_idx": w["end_idx"], "messages": w["data"].get("messages", 0),
+         **({"missed": w["data"]["missed"]} if w["data"].get("missed") else {}),
+         **({"not_stored": True} if w["data"].get("not_stored") else {})} for w in wins]
 
 
 def idx_range(s: dict, start_s: float | None, end_s: float | None) -> tuple[int, int]:
@@ -553,7 +559,7 @@ async def session_bus(sid: int, start_s: float | None = None, end_s: float | Non
     sample index) and the stretches it decoded (or missed, and why), for the session page and Compare."""
     s = await get_session(sid)
     a, b = idx_range(s, start_s, end_s)
-    msgs, wins = await bus_rows(sid, a, b, limit)
+    msgs, wins = await bus_rows(s, a, b, limit)
     return {"messages": msgs[:limit], "more": len(msgs) > limit, "windows": wins, "revision_id": s.get("revision_id")}
 
 
@@ -567,7 +573,7 @@ async def session_bus_named(sid: int, start_s: float | None = None, end_s: float
     a, b = idx_range(s, start_s, end_s)
     # a little before the range too: where the I2C switch stood when it began
     ctx = int(2.0 / SAMPLE_PERIOD_S)
-    raw, wins = await bus_rows(sid, max(0, a - ctx), b, 20000)
+    raw, wins = await bus_rows(s, max(0, a - ctx), b, 20000)
     events = [{"t": r["start_idx"] * SAMPLE_PERIOD_S, "end_t": None if r["end_idx"] is None else r["end_idx"] * SAMPLE_PERIOD_S,
                "kind": r["kind"], "data": r["data"]} for r in raw[:20000]]
     rev = await q_one("SELECT sensors FROM revisions WHERE id = %s", (s["revision_id"],)) if s.get("revision_id") else None
@@ -893,8 +899,8 @@ async def measure_phases(s: dict, cycles: list) -> None:
         async with pool.connection() as conn:
             await phase_stats(conn, s, cycles)
         return
-    gaps = await q_all("SELECT start_idx, end_idx FROM events WHERE session_id = %s AND kind = 'gap' AND end_idx IS NOT NULL "
-                       "ORDER BY start_idx", (s["id"],))
+    gaps = await q_all("SELECT start_idx, end_idx FROM events WHERE session_id = %s AND end_idx IS NOT NULL "
+                       "AND (kind = 'gap' OR kind = 'log_gap' AND data->>'source' = %s) ORDER BY start_idx", (s["id"], main_log(s)))
     log_coverage(cycles, [(g["start_idx"] * SAMPLE_PERIOD_S, g["end_idx"] * SAMPLE_PERIOD_S) for g in gaps])
 
 
@@ -1327,8 +1333,8 @@ async def sensors_seen(rev: dict) -> dict | None:
     kinds = [k for k in kinds if k in ("i2c", "spi")]  # not a UART pin's frames
     if not kinds or not any(sensor_at(x) for x in rev["sensors"]):
         return None
-    r = await q_one("SELECT s.id FROM sessions s WHERE s.revision_id = %s AND EXISTS (SELECT 1 FROM events e WHERE "
-                    "e.session_id = s.id AND e.kind = ANY(%s)) ORDER BY s.id DESC LIMIT 1", (rev["id"], kinds))
+    r = await q_one("SELECT s.id FROM sessions s WHERE s.revision_id = %s AND EXISTS (SELECT 1 FROM event_counts c WHERE "
+                    "c.session_id = s.id AND c.kind = ANY(%s) AND c.n > 0) ORDER BY s.id DESC LIMIT 1", (rev["id"], kinds))
     if r is None:
         return None
     s = await get_session(r["id"])
@@ -1451,6 +1457,7 @@ async def storage():
         "database_bytes": db["bytes"] if db else None,
         "raw_bytes": sum(r["raw_bytes"] for r in rows),
         "min_free_gb": (cap or {}).get("min_free_gb"),
+        "removing": await removal.waiting(),  # deleted sessions whose data isn't all gone yet
         "sessions": rows,
     }
 
@@ -1737,7 +1744,7 @@ async def live_cycles():
     total = ((st.get("sources") or {}).get(main) or {}).get("lines") or 0
     got = await capture_get(f"/sources/{main}/lines", after_seq=max(-1, total - 1 - LIVE_LINES), limit=LIVE_LINES) if total else []
     lines = [(x["sample_idx"] * SAMPLE_PERIOD_S, x["text"]) for x in got or []
-             if x["sample_idx"] is not None and x["sample_idx"] >= buf["start_idx"]]
+             if x["sample_idx"] is not None and x["sample_idx"] >= buf["start_idx"] and not x.get("gap")]
     end = buf["end_idx"] * SAMPLE_PERIOD_S
     b = await active_bench()
     prof = await q_one(f"{PROFILES} WHERE f.id = %s", (b["settings"]["profile_id"],)) if b else None

@@ -11,6 +11,10 @@ use, decided by the api (PUT /streams; capture never knows about boards):
 
 Every line gets the timeline index of its first byte (timeline.py, Timeline.stamp), so all sources share the
 current's timeline, also while no current is measured.
+
+A source that was away (the adapter unplugged, the analyzer off USB) says which stretch of its log is missing: an
+entry in the log (LineLog.add_gap), a log_gap event in a recording. Only what is known to be lost: not a quiet log, not a
+source that was never there or isn't stored, not a board that sleeps, and not a port closed on purpose.
 """
 
 from __future__ import annotations
@@ -53,6 +57,21 @@ class Source:
         self.label = label
         self.use = check_use(use)
         self.log = LineLog(id, maxlen=log_size)
+        self.away: tuple[int, float, float, str] | None = None  # now: since which index, wall and host time, and why
+
+    def gone(self, timeline: Timeline, reason: str, at: float | None = None) -> None:
+        """What comes from now on (or from host time `at` on) is lost."""
+        if self.away is None and self.use in STORED_USES:
+            at = hostclock.now() if at is None else at
+            self.away = (timeline.stamp(at), timeline.wall_of(at), at, reason)
+
+    def back(self, timeline: Timeline, at: float | None = None) -> None:
+        """It's read again: what it missed goes into the log, as a gap."""
+        if self.away is not None:
+            (idx, wall, host, reason), self.away = self.away, None
+            end = timeline.stamp(at)
+            if end > idx:
+                self.log.add_gap(wall, host, idx, end, reason)
 
     def start(self) -> None:
         pass
@@ -62,6 +81,8 @@ class Source:
 
     def set_use(self, use: str) -> None:
         self.use = check_use(use)
+        if self.use not in STORED_USES:
+            self.away = None  # not a log any more: nothing of it is lost
 
     def send(self, text: str, eol: str = "\n") -> int:
         raise SourceError(f"{self.label} can't send")
@@ -149,6 +170,7 @@ class SerialPortSource(Source):
                 self._moved = False
                 self._close()
                 self.error, self.bytes_read = None, 0
+                self.away = None  # another port: on purpose
                 self._recent.clear()
             if self._ser is None:
                 if not self.port:
@@ -160,6 +182,7 @@ class SerialPortSource(Source):
                         self._ser = ser
                         self.connected = True
                         self.error = None
+                    self.back(self.timeline)
                     log.info("%s connected on %s @ %d baud", self.label, self.port, self.baud)
                 except Exception as e:
                     if self.error != str(e):
@@ -178,6 +201,8 @@ class SerialPortSource(Source):
             except (serial.SerialException, OSError) as e:
                 log.warning("%s disconnected: %s", self.label, e)
                 self.error = f"disconnected: {e}"
+                self._emit(self._splitter.flush())
+                self.gone(self.timeline, f"the {self.label} adapter was disconnected")
                 self._close()
                 continue
             now = hostclock.now()
@@ -243,14 +268,51 @@ class ExternalSource(Source):
         super().__init__(id, label, use)
         self.timeline = timeline
         self.last_at: float | None = None  # unix time of the newest line
+        self._run: str | None = None  # the module's run (it makes one up when it starts) and which items of it came in
+        self._next = 0
+        self._upto: float | None = None  # how far it has read (unix time)
 
-    def push(self, items: list[dict]) -> dict:
-        """items: [{t: unix time of the line's first byte, text}] -> the log, on the timeline."""
+    def push(self, items: list[dict], run: str | None = None, first: int = 0, away: dict | None = None,
+             reading: dict | None = None) -> dict:
+        """items: [{t: unix time of the line's first byte, text}] -> the log, on the timeline. One with `gap` (why) isn't
+        a line: what came from t to end_t is lost. run, first: the module's run and the number of the first item in it,
+        so items that are sent again after an answer that got lost aren't added twice. away: {since, reason} while the
+        module can't read it at all. reading: {since, upto} of this run; another run going on later than the one before
+        got to has missed what's in between. None: it isn't reading it, on purpose."""
+        if run is not None:
+            if run != self._run:
+                if reading and self._upto is not None and self.use in STORED_USES:
+                    self._gap(self._upto, reading["since"], "the module that reads it was restarted")
+                self._run, self._next, self._upto = run, 0, None
+            items, first = items[max(0, self._next - first):], max(first, self._next)
+            self._next = max(self._next, first + len(items))
+        if items or away is None:
+            self.away = None
         for it in items:
             t = float(it["t"])
+            if it.get("gap"):
+                self._gap(t, float(it["end_t"] or t), str(it["gap"]))
+                continue
             self.log.add(t, self.timeline.time_of(t), self.timeline.stamp(wall=t), str(it["text"]).rstrip("\r\n"))
             self.last_at = t if self.last_at is None else max(self.last_at, t)
+        if away is not None:
+            self.gone(self.timeline, str(away["reason"]), self.timeline.time_of(float(away["since"])))
+        if reading is None:
+            self._upto = None
+        elif reading["upto"] is not None:
+            self._upto = reading["upto"]
         return {"added": len(items)}
+
+    def set_use(self, use: str) -> None:
+        super().set_use(use)
+        if use not in STORED_USES:
+            self._upto = None  # not read as a log any more, on purpose
+
+    def _gap(self, t: float, end_t: float, reason: str) -> None:
+        """What came between two unix times is lost."""
+        a, b = self.timeline.stamp(wall=t), self.timeline.stamp(wall=end_t)
+        if b > a:
+            self.log.add_gap(t, self.timeline.time_of(t), a, b, reason)
 
     def state(self) -> dict:
         return {"external": True, "last_at": self.last_at}

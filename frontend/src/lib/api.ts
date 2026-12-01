@@ -355,7 +355,8 @@ export type BatteryStatus = BatteryForm & { voltage_mv: number; soc: number | nu
 
 export type Preset = { id: number; name: string; config: Partial<SessionForm> };
 
-export type LogLine = { source: string; seq: number; wall: number; sample_idx: number | null; text: string };
+/** gap: not a line; from sample_idx to end_idx lines were lost (lib/loggaps.ts). */
+export type LogLine = { source: string; seq: number; wall: number; sample_idx: number | null; text: string; gap?: { end_idx: number; reason: string } };
 
 export type BufferWindow = {
   generation: number;
@@ -559,7 +560,7 @@ export type Measurement = {
   auto_stream: boolean;
   /** The tracker's voltage limit (mV): changed only through setMaxVoltage, never by agents. */
   max_voltage_mv: number;
-  /** Stop writing raw data below this much free disk. */
+  /** Stop writing raw data and bus messages below this much free disk. */
   min_free_gb: number;
   /** Raw precision of new recordings (23 = lossless). */
   raw_mantissa_bits: number;
@@ -584,11 +585,13 @@ export type ModuleSetting = {
   min?: number;
   max?: number;
 };
+/** A stretch of a session the analyzer decoded, or missed (why). not_stored: it was decoded, but couldn't be stored. */
+export type BusWindow = { start_idx: number; end_idx: number | null; messages: number; missed?: string; not_stored?: boolean };
 /** A session's stored bus messages (GET /api/sessions/{id}/bus). */
 export type SessionBus = {
   messages: import('./bus.svelte').BusEvent[];
   more: boolean;
-  windows: { start_idx: number; end_idx: number | null; messages: number; missed?: string }[];
+  windows: BusWindow[];
   revision_id: number | null;
 };
 /** A module (modules/<name>/): installed or not, and what it says about itself. */
@@ -626,7 +629,9 @@ export type ModuleInfo = {
   values: Record<string, unknown>;
 };
 export type StorageRow = { id: number; name: string; kind: string; status: string; started_at: string; duration_s: number; raw_bytes: number; raw_files: number; raw_seconds: number; raw_kinds: string[] };
-export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null; raw_bytes: number; min_free_gb: number | null; sessions: StorageRow[] };
+export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null; raw_bytes: number; min_free_gb: number | null;
+  /** Deleted sessions whose data is still being removed. */
+  removing: number; sessions: StorageRow[] };
 export type AgentRequest = {
   id: number;
   /** Hash of the agent's MCP session id. */

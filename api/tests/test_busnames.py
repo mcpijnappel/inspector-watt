@@ -1,5 +1,7 @@
 """A session's bus messages named for agents, the way the Bus panel names them (busfold.ts)."""
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 
 from api import busnames, main
@@ -58,13 +60,16 @@ def test_port_unknown_until_the_switch_speaks_and_repeats_fold():
     assert poll["times"] == 5 and poll["every_ms"] == 10.0 and poll["last"]["read"] == "04" and len(m) == 3
 
 
+T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
 def test_endpoint_reads_the_sessions_board(monkeypatch):
     async def get_session(sid):
-        return {"id": sid, "name": "s", "revision_id": 1, "project_name": "XIAO", "duration_s": 10.0}
+        return {"id": sid, "name": "s", "revision_id": 1, "project_name": "XIAO", "duration_s": 10.0, "started_at": T0}
 
-    rows = [{"seq": 1, "module": "analyzer:1", "kind": "i2c", "start_idx": 1100, "end_idx": 1150,
+    rows = [{"module": "analyzer:1", "kind": "i2c", "start_idx": 1100, "end_idx": 1150,
              "data": {"addr": 0x44, "nack": False, "parts": [{"rw": "W", "addr": 0x44, "bytes": [0xFD]}]}},
-            {"seq": 2, "module": "analyzer:1", "kind": "i2c", "start_idx": 2000, "end_idx": 2600,
+            {"module": "analyzer:1", "kind": "i2c", "start_idx": 2000, "end_idx": 2600,
              "data": {"addr": 0x44, "nack": False, "parts": [{"rw": "R", "addr": 0x44, "bytes": [0x66, 0x4C, 0xB2, 0x61, 0x9A, 0x0E]}]}}]
 
     async def q_all(sql, params=None):
@@ -74,6 +79,7 @@ def test_endpoint_reads_the_sessions_board(monkeypatch):
         if "chip_types" in sql:
             return [{"n": k, "name": v["name"], "body": v} for k, v in LIB.items()]
         assert "module IS NULL" not in sql and params["kinds"] == ["i2c", "spi"] and params["mods"] == ["analyzer"]
+        assert params["ta"] == T0 + timedelta(microseconds=params["a"] * 10)  # the same range, to the microsecond
         return [r for r in rows if params["a"] <= r["start_idx"] < params["b"]][: params["n"]]
 
     async def q_one(sql, params=None):
@@ -88,7 +94,7 @@ def test_endpoint_reads_the_sessions_board(monkeypatch):
     monkeypatch.setattr(main, "bus_sources", bus_sources)
     c = TestClient(main.app)
     raw = c.get("/api/sessions/3/bus", params={"start_s": 0, "end_s": 1}).json()
-    assert [m["seq"] for m in raw["messages"]] == [1, 2] and raw["windows"][1]["missed"] == "unplugged"
+    assert [m["seq"] for m in raw["messages"]] == [0, 1] and raw["windows"][1]["missed"] == "unplugged"
     assert c.get("/api/sessions/3/bus", params={"limit": 1}).json()["more"] is True
     named = c.get("/api/sessions/3/bus/named").json()
     (m,) = named["messages"]

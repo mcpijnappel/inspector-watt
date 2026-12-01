@@ -2,6 +2,7 @@
   // Serial log with search, level filter, click-to-select and stick-to-bottom while following.
   import type { Snippet } from 'svelte';
   import { splitLevel } from '../lib/format';
+  import { gapText } from '../lib/loggaps';
   import type { LiveLine } from '../lib/live.svelte';
 
   type Props = {
@@ -31,6 +32,7 @@
     return lines
       .map((l) => ({ line: l, alert: alerts.length > 0 && isAlert(l), ...splitLevel(l.text) }))
       .filter((r) => {
+        if (r.line.gap) return true; // what's missing stays, whatever is searched for
         if (level === 'E' && r.level !== 'E' && !r.alert) return false;
         if (level === 'W' && r.level !== 'W' && r.level !== 'E' && !r.alert) return false;
         return !q || r.line.text.toLowerCase().includes(q);
@@ -65,12 +67,20 @@
   </div>
   <div class="lines mono" bind:this={box} {onscroll}>
     {#each rows as r (r.line.seq)}
+      {#if r.line.gap}
+        {@const g = gapText(r.line)}
+        <button type="button" class="row gap" class:sel={r.line.seq === selected} title="Show this stretch on the chart" onclick={() => onselect(r.line)}>
+          <span class="t">{timeOf(r.line)}</span><span class="lv hatch"></span>
+          <span class="msg"><b>{g.what}</b> {g.why}</span>
+        </button>
+      {:else}
       <button type="button" class="row" class:sel={r.line.seq === selected} class:alert={r.alert} title={r.alert ? 'Unexpected reset' : undefined} onclick={() => onselect(r.line)}
         oncontextmenu={(e) => { if (oncontext) { e.preventDefault(); oncontext(r.line, e); } }}>
         <span class="t">{timeOf(r.line)}</span>
         <span class="lv lv-{r.alert ? 'E' : r.level || 'x'}">{r.alert ? '⚠' : r.level || '·'}</span>
         <span class="msg">{r.msg}</span>
       </button>
+      {/if}
     {:else}
       <div class="empty">{query || level !== 'all' ? 'No matching lines' : empty}</div>
     {/each}
@@ -96,6 +106,9 @@
   .row { display: flex; gap: 10px; width: 100%; text-align: left; padding: 1px 14px; border: 0; background: transparent; cursor: pointer; font-family: var(--mono); font-size: var(--fs-small); }
   .row:hover { background: var(--raised); }
   .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
+  .row.gap { background: var(--rec-bg); color: var(--muted); padding-block: 3px; }
+  .row.gap b { color: var(--rec); font-weight: 600; }
+  .hatch { background-image: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); border-radius: 2px; opacity: 0.7; }
   .row.alert { background: var(--rec-bg); }
   .row.alert .msg { color: var(--rec); }
   .t { color: var(--faint); flex: 0 0 auto; }

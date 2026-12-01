@@ -221,7 +221,7 @@ def stream_more(a, data):
 def _grow(ring, extra):
     from pst_analyzer.stream import Ring
     r = Ring(ring.capacity + extra + 10)
-    r.end = ring.start
+    r.end = r.base = ring.start
     r.append(ring.read(ring.start, ring.end)[1])
     return r
 
@@ -311,3 +311,196 @@ def test_wiring_check_counts_the_uart_pin():
     dec.check_wiring({"i2c_sda": "D0", "i2c_scl": "D1", "uart0_rx": "D2"})
     with pytest.raises(dec.DecodeError):
         dec.check_wiring({"spi_clk": "D2", "uart0_rx": "D2"})
+
+
+# what's lost says so (a log): the stream stopped, the module restarted, the tracker wasn't there -----------------------
+class Told(Api):
+    """The api, with everything that's said with the lines."""
+
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.posts, self.down = [], False
+
+    def post(self, url, json=None, **kw):
+        if self.down:
+            import httpx
+            raise httpx.ConnectError("api down")
+        self.posts.append(json)
+        return super().post(url, json=json)
+
+    @property
+    def said(self):
+        return [ln.get("gap") or ln["text"] for ln in self.lines]
+
+
+def told_module(monkeypatch, use="main"):
+    c, a, _api = uart_module(b"\xff" * 1000, monkeypatch, {"use": use, "baud": 115200})
+    told = Told({"use": use, "baud": 115200})
+    a.uart = UartReader(a, get=told.get, post=told.post)
+    a.check()
+    a.uart.step()
+    return c, a, told
+
+
+def line(text):
+    return uart_signal(text, 1_000_000, 115200)
+
+
+def new_run(a, data, at):
+    """The stream is back: a new run, its sample 0 at unix time `at`."""
+    from pst_analyzer.stream import Timing
+    s = a.streamer
+    s.ring.base = s.ring.end
+    s.restarts = getattr(s, "restarts", 0) + 1
+    s.timing = Timing(s.rate)
+    n = s.ring.end
+    stream_more(a, data)
+    s.timing.observe(at + len(data) / s.rate, s.ring.end)
+    s.timing._win[0] = (s.timing._win[0][0], at - n / s.rate)
+    s.running = True
+
+
+def test_the_stream_stops_and_comes_back(monkeypatch):
+    _c, a, api = told_module(monkeypatch)
+    stream_more(a, line(b"one\nhalf a li"))
+    a.uart.step()
+    assert api.said == ["one"]
+    upto = a.streamer.timing.wall(a.streamer.ring.end)
+    a.streamer.running, a.streamer.error = False, "device disconnected"
+    a.uart.step()
+    # what's read of the line is there, and capture knows that the rest is lost while it lasts
+    assert api.said == ["one", "half a li"]
+    away = api.posts[-1]["away"]
+    assert away["reason"] == "the analyzer stopped streaming (device disconnected)" and upto - 0.01 < away["since"] <= upto
+    n = len(api.posts)
+    a.uart.step()
+    assert len(api.posts) == n  # said once
+    new_run(a, b"\xff" * 500 + line(b"back\n"), at=1010.0)
+    a.uart.step()
+    assert api.said == ["one", "half a li", away["reason"], "back"]
+    gap = api.lines[2]
+    assert gap["t"] == away["since"] and gap["end_t"] == pytest.approx(1010.0, abs=1e-6)
+    assert api.posts[-1]["away"] is None and 1010.0 < api.lines[3]["t"] < 1010.01  # from its first sample on
+    assert a.uart.status()["lines"] == 3
+
+
+def test_a_restart_of_the_stream_between_two_looks(monkeypatch):
+    _c, a, api = told_module(monkeypatch)
+    stream_more(a, line(b"one\n"))
+    a.uart.step()
+    new_run(a, line(b"two\n"), at=1003.0)
+    a.uart.step()
+    assert api.said == ["one", "the analyzer's stream was interrupted", "two"]
+    assert api.lines[1]["end_t"] == pytest.approx(1003.0, abs=1e-6)
+
+
+def test_a_new_streamer_after_the_analyzer_dropped_off(monkeypatch):
+    _c, a, api = told_module(monkeypatch)
+    stream_more(a, line(b"one\n"))
+    a.uart.step()
+    a.streamer.running, a.streamer.error = False, "gone"
+    a.check()  # thrown away: look for the analyzer again
+    assert a.streamer is None
+    a.uart.step()
+    assert "gone" in api.posts[-1]["away"]["reason"]
+    FakeStreamer.data = line(b"two\n")
+    monkeypatch.setattr(FakeStreamer, "start", lambda s: (s.ring.append(s.data), s.timing.observe(1020.0 + len(s.data) / s.rate, len(s.data)),
+                                                          setattr(s, "running", True)))
+    a.check()
+    a.uart.step()
+    assert api.said[0] == "one" and "gone" in api.said[1] and api.said[2] == "two"
+    assert api.lines[1]["end_t"] == pytest.approx(1020.0, abs=1e-6)
+
+
+def test_on_purpose_is_not_a_loss(monkeypatch):
+    c, a, api = told_module(monkeypatch)
+    stream_more(a, line(b"one\n"))
+    a.uart.step()
+    assert api.posts[-1]["reading"]["upto"] > api.posts[-1]["reading"]["since"]
+    for key, off, on in (("enabled", False, True), ("uart0_rx", "off", "D6")):  # switched off, unwired
+        a.values[key] = off
+        a.uart.step()
+        assert api.posts[-1]["reading"] is None and api.posts[-1]["away"] is None
+        a.values[key] = on
+        a.uart.step()
+    api.stream = {"use": "main", "baud": 9600}  # another speed
+    a.uart.asked_at = None
+    a.uart.step()
+    api.stream = {"use": "off"}
+    a.uart.asked_at = None
+    a.uart.step()
+    a.streamer.running = False
+    a.uart.step()
+    assert api.said == ["one"] and api.posts[-1]["reading"] is None
+    # and a bus has its own marks (bus_window)
+    _c, a, api = told_module(monkeypatch, use="bus")
+    a.streamer.running = False
+    a.uart.step()
+    assert api.posts == []
+
+
+def test_a_quiet_log_says_how_far_its_read(monkeypatch):
+    import pst_analyzer.reader as rd
+    _c, a, api = told_module(monkeypatch)
+    n = len(api.posts)
+    stream_more(a, b"\xff" * 5000)
+    a.uart.step()
+    assert len(api.posts) == n  # a moment ago
+    monkeypatch.setattr(rd, "BEAT_S", 0)
+    monkeypatch.setattr(a.uart, "_due", lambda once=iter([True, False]): next(once, False))
+    a.uart.step()
+    last = api.posts[-1]
+    assert last["lines"] == [] and last["run"] == a.uart.run
+    assert last["reading"]["upto"] == pytest.approx(a.streamer.timing.wall(a.streamer.ring.end), abs=1e-3)
+
+
+def test_resent_lines_have_the_same_numbers(monkeypatch):
+    import pst_analyzer.reader as rd
+    _c, a, api = told_module(monkeypatch)
+    monkeypatch.setattr(rd, "POST_BATCH", 2)
+    stream_more(a, line(b"0\n1\n2\n"))
+    a.uart.step()
+    api.down = True
+    stream_more(a, line(b"3\n4\n"))
+    a.uart.step()
+    a.uart.step()
+    api.down = False
+    a.uart.step()
+    sent = [(p["first"] + k, ln["text"]) for p in api.posts for k, ln in enumerate(p["lines"])]
+    assert sent == [(k, str(k)) for k in range(5)]
+    # how far it's read goes with the last of them: what's still waiting isn't there yet
+    assert [p["reading"]["upto"] is None for p in api.posts if p["lines"]] == [True, False, False]
+
+
+def test_too_many_waiting_is_a_gap(monkeypatch):
+    import pst_analyzer.reader as rd
+    monkeypatch.setattr(rd, "MAX_PENDING", 4)
+    _c, a, api = told_module(monkeypatch)
+    api.down = True
+    for k in range(3):
+        stream_more(a, line(b"".join(b"%d\n" % (k * 3 + j) for j in range(3))))
+        a.uart.step()
+    api.down = False
+    a.uart.step()
+    assert api.said == ["the tracker couldn't be reached for too long", "6", "7", "8"]
+    assert api.lines[0]["end_t"] == api.lines[1]["t"] and a.uart.status()["dropped"] == 6
+    assert api.posts[-1]["first"] + 4 == 9 + 0  # the numbers go on
+
+
+def test_decoding_that_fell_behind_is_a_gap(monkeypatch):
+    _c, a, api = told_module(monkeypatch)
+    stream_more(a, line(b"one\n"))
+    a.uart.step()
+    s = a.streamer
+    stream_more(a, line(b"lost\n"))
+    s.ring.base = s.ring.end  # overrun
+    stream_more(a, line(b"two\n"))
+    a.uart.step()
+    assert api.said == ["one", "decoding the analyzer's UART fell behind", "two"]
+
+
+def test_the_module_says_when_it_doesnt_know_its_settings_yet(monkeypatch):
+    c, a, _api = uart_module(b"", monkeypatch, None, pin="off")
+    assert c.get("/module").json()["starting"] is True
+    assert c.put("/settings", json={"uart0_rx": "D5"}).status_code == 200
+    assert "starting" not in c.get("/module").json()

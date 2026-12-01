@@ -38,11 +38,12 @@ class Ring:
         self.capacity = capacity
         self.buf = bytearray(capacity)
         self.end = 0  # absolute number of the next sample
+        self.base = 0  # where the run that streams now began: what's older has no time any more
         self._lock = threading.Lock()
 
     @property
     def start(self) -> int:
-        return max(0, self.end - self.capacity)
+        return max(self.base, self.end - self.capacity)
 
     def append(self, data: bytes) -> None:
         with self._lock:
@@ -148,7 +149,7 @@ class Streamer:
                 continue
             # A new run starts at its own sample 0, at ring sample `base`; its timing starts afresh.
             self.timing = Timing(self.rate)
-            base = self.ring.end
+            base = self.ring.base = self.ring.end
             self.started_at = time.time()
             got = 0
             while not self._stop.is_set():

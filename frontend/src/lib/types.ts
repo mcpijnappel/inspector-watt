@@ -8,5 +8,6 @@ export type Series = { x: number[]; y: (number | null)[] };
 /** A coloured time band drawn behind the chart (phases). label: what it is, for the timeline strip. */
 export type ChartBand = { a: number; b: number; color: string; label?: string };
 
-/** One row of the timeline strip: phases as spans, or log lines as ticks. color: a token for its label. */
-export type StripRow = { label: string; spans?: ChartBand[]; ticks?: number[]; color?: string };
+/** One row of the timeline strip: phases as spans, or log lines as ticks (gaps: where lines were lost). color: a token
+ *  for its label. */
+export type StripRow = { label: string; spans?: ChartBand[]; ticks?: number[]; gaps?: import('./loggaps').GapSpan[]; color?: string };

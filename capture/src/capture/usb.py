@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 PROVIDES = [{"kind": "serial", "id": "usb", "label": "USB"}]
 READ_TIMEOUT_S = 0.05
+REFUSED_S = 1.0  # right after the board woke, opening the port can fail for a moment
 POLL_S = 0.1  # how often to look for the port while it's wanted but missing (the boot menu waits only ~5 s)
 BAUD = 115200  # ignored by USB-Serial/JTAG
 
@@ -91,6 +92,7 @@ class UsbManager(Source):
         self.connected = False
         self.error: str | None = None
         self.opened_at: float | None = None
+        self._refused_at: float | None = None  # since when the port is there but can't be opened (host time)
         self._ser = None
         self._lock = threading.Lock()
         self._splitter = LineSplitter(byte_time_s=0.0)
@@ -158,6 +160,20 @@ class UsbManager(Source):
             self.log.add(wall, t, self.timeline.stamp(t) if self.timeline else None, text)
             self.menu.feed(text, wall)
 
+    def _refused(self, why: str | None = None) -> None:
+        """The port is there, but can't be opened (why; None: no longer): what the board says then is lost. Not the
+        moment after the board woke, when it can't be opened yet."""
+        if self.timeline is None:
+            return
+        now = hostclock.now()
+        if why is None:
+            self._refused_at = None
+            self.back(self.timeline)
+        elif self._refused_at is None:
+            self._refused_at = now
+        elif now - self._refused_at >= REFUSED_S:
+            self.gone(self.timeline, f"the board's USB couldn't be opened ({why})", self._refused_at)
+
     @property
     def keep_open(self) -> bool:
         """Open the port whenever the board's USB is there: the console is open, or its lines are used."""
@@ -171,6 +187,7 @@ class UsbManager(Source):
                 self.error = None
             if self._ser is None:
                 if not self.keep_open or self.held or not self.present():
+                    self._refused()  # closed on purpose, or the board sleeps: nothing more is lost
                     self._stop.wait(POLL_S)
                     continue
                 try:
@@ -180,11 +197,13 @@ class UsbManager(Source):
                         self.connected = True
                         self.opened_at = time.time()
                         self.error = None
+                    self._refused()
                     log.info("Board USB opened on %s", self.port)
                 except Exception as e:  # vanished again, busy, no permission, ...
                     if self.error != str(e):
                         log.warning("Board USB not available: %s", e)
                     self.error = str(e)
+                    self._refused(self.error)
                     self._stop.wait(POLL_S)
                 continue
             if not self.keep_open or self.held:

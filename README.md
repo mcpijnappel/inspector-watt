@@ -533,7 +533,8 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 | "bind source path does not exist: …/data" | Make the folder next to `compose.yaml`: `mkdir data`. |
 | Lost samples or gaps | Settings → System health. Plug the PPK2 straight into the computer (no hub, short cable) and keep heavy work off that machine. |
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
-| Detail recording stops writing files | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
+| A recording stops writing raw files or bus messages | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
+| The log says a stretch is missing | Its source was away: the reason is in the row. An analyzer that keeps dropping off USB: another port or cable (`dmesg` says why). |
 | Containers restart for no reason (Bazzite) | Run compose through `./dc`, not `docker compose` from `/home/...`. |
 | Upload says "upload token missing or wrong" | Each board has its own token (Settings → Firmware upload): `custom_tracker_token`, `--token` or `PST_FLASH_TOKEN` must be one of them, of a revision that isn't retired. |
 | Upload says "this upload is for esp32c3, but …'s chip is ESP32-C6" | The token belongs to another board than the build: use that board's env, or its token. |
@@ -585,7 +586,7 @@ to `main` publishes them with the images; there is nothing else to upload.
 ### How it fits together
 
 ```
-capture (PPK2, serial sources, recorder) ──► TimescaleDB (sessions, 10 ms/1 s/1 min/1 h summaries, log lines, events)
+capture (PPK2, serial sources, recorder) ──► TimescaleDB (sessions, 10 ms/1 s/1 min/1 h summaries, log lines, events, bus messages)
         │                                └──► ./data/sessions/<id>/<kind>/*.parquet (full-rate data)
         └── RAM buffer (last 5 min) ◄── api (:8000) ◄── web (:8080, Svelte + uPlot)
                                           ▲     ▲
@@ -658,6 +659,24 @@ line). It pushes them to capture (`PUT /streams`), which knows nothing about boa
 (`GET /api/modules/{name}/streams`). A session remembers which source was its main log (`config.main_log`). A
 module's `provides` say which event kinds are bus messages, and which module sources may send lines.
 
+**A log with a piece missing.** A source that was away says which stretch of its log is lost: a row in the log, hatching
+on the timeline, and in a recording a `log_gap` event (`data`: `source`, `label`, `reason`). Only what is known to be lost:
+the adapter was unplugged, the analyzer's stream stopped or its module was restarted, decoding fell behind, the board's
+USB was there but couldn't be opened. Not a quiet log, a board that sleeps or a port closed on purpose. The module numbers
+its lines per run and says how far it has read (`POST .../lines`: `run`, `first`, `reading`, `away`), so lines that are
+sent again are kept once and a restart of it shows as a gap. Like a `gap`, one in the main log makes a cycle incomplete in
+a session without current.
+
+**Bus messages** (decoded I2C, SPI, UART frames) have a table of their own, `bus_messages`: a busy bus gives two million
+an hour. TimescaleDB compresses each hour a little after it's over (10.6 million messages: 3.2 GB before, 70 MB after, as
+few of them differ), and the hour being written is at most about 0.8 GB. Nothing counts them when a page loads:
+`event_counts` has the numbers per session, module and kind, written in the same transaction. Below the free space to keep
+(Settings → Storage) they aren't stored, like raw data: the stretch is a `bus_window` event with `missed` and `not_stored`.
+Only the disk of `DATA_DIR` is looked at; a database volume on another disk isn't.
+
+**Deleting a session** takes its row out of `sessions` and leaves one in `removed_sessions`; `api/src/api/removal.py`
+removes the rest in the background, and goes on with it after a restart.
+
 The default main log is one that's there: the UART adapter; without one the analyzer's UART pin, when it's wired; else the
 board's USB, but only on a bench without a current meter (an open USB keeps the board out of deep sleep, so it isn't opened
 by itself while the current is measured). Otherwise there's none until you pick one. Capture is told when that changes
@@ -694,11 +713,11 @@ each project's log speed in its Hardware tab.
 | | |
 |---|---|
 | `GET /api/sessions`, `GET /api/sessions/{id}` | list / details (duration, charge, average current, data size) |
-| `PATCH`, `DELETE /api/sessions/{id}` | rename / notes, delete (database + files) |
+| `PATCH`, `DELETE /api/sessions/{id}` | rename / notes, delete (at once from every list; its rows and files go in the background) |
 | `POST /api/sessions`, `POST /api/sessions/stop` | start / stop recording (forwarded to capture) |
 | `GET /api/sessions/{id}/trace?start_s=&end_s=&points=` | min/max/mean; source picked automatically (full-rate files, live buffer, or summaries) |
 | `GET /api/sessions/{id}/stats?start_s=&end_s=` | mean current, charge, wake statistics |
-| `GET /api/sessions/{id}/events?kind=` | wakes, gaps, clock handovers, restores, battery steps...; `wall` = the clock time |
+| `GET /api/sessions/{id}/events?kind=` | wakes, gaps, clock handovers, restores, lost log lines, battery steps...; `wall` = the clock time |
 | `GET /api/sessions/{id}/lines?source=&start_s=&end_s=&q=` | one serial log (default: the main log), with text search; the session's `log_sources` lists them |
 | `GET /api/sessions/{id}/phases` | cycles and phases; `types[].instances` are ranges into all phases in order |
 | `GET /api/sessions/{id}/cycles?type=&index=` | cycle summary per type, or one cycle |
@@ -765,7 +784,7 @@ Without a current meter only `name`, `notes` and `max_duration_s` apply (with on
 ### Data
 
 - Database: sessions (`signals` = what was recorded, `measured_s` = seconds with current, `charge_c` NULL without it), summaries (10 ms, 1 s, 1 min, 1 h), log lines (`log_lines`, tagged with their source),
-  events, profiles, devices, settings.
+  events, bus messages (`bus_messages`), profiles, devices, settings.
   From this machine: `psql postgresql://tracker:tracker@localhost:5432/tracker`.
 - Full-rate files: `data/sessions/<id>/<kind>/*.parquet`. Ad-hoc analysis with DuckDB:
   ```sql

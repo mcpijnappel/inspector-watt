@@ -32,6 +32,7 @@ from . import battery
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .recorder import BIN, SessionConfig, SessionRecorder, merge_batches, new_batch
 from .instruments import DeviceError
+from .modules import is_bus_message
 from .service import CaptureService
 from .signals import current_signal, has_current, log_signals
 from .sources import STORED_USES, SourceError
@@ -46,6 +47,7 @@ TICK_S = 0.5
 DUT_ALIVE_A = 1e-6
 ALIVE_CHECK_SAMPLES = 50_000  # 0.5 s
 MAX_PENDING_ROLLUPS = 360_000  # 1 h of 10 ms rows kept in memory while the database is unreachable
+MAX_PENDING_BUS = 200_000  # bus messages kept then (about 300 MB): five minutes of the busiest bus seen
 RETENTION_EVERY_S = 60
 BATTERY_SET_EVERY_S = 1.0  # battery emulation: at most one voltage change per second
 BATTERY_LOG_MV = 10  # ... and a 'battery' event every 10 mV
@@ -121,7 +123,7 @@ class SessionManager:
         self._feed: deque[dict] = deque(maxlen=WAKE_FEED_KEEP)  # wakes of the running recording, for modules
         self._feed_seq = 0
         self._ended: Ended | None = None
-        self._late: list[tuple[int, dict]] = []  # (session id, event) for the recording that just stopped
+        self._bus_dropped: dict[str, dict] = {}  # module -> the mark (in _pending) for its messages that were dropped
 
     def _attach(self) -> None:
         """To the bench's current meter and power (at the start, and when they're another's: Settings › Instruments)."""
@@ -158,6 +160,7 @@ class SessionManager:
         self._stop_evt.set()
         self._thread.join(timeout=5)
         with self._lock:
+            self._flush_late(final=True)
             if self.active:
                 self._note_clock(self.active)
                 self._pending = merge_batches(self._pending, self.active.rec.checkpoint())
@@ -355,10 +358,12 @@ class SessionManager:
             if not self._flush():
                 self._spool(a.id, self._pending)
                 self._pending = new_batch()
+                self._bus_dropped.clear()
             try:
                 self.store.finish_session(a.id, "stopped", self._wall_of(a.rec.cursor))
             except StoreUnavailable as e:
                 self.last_error = str(e)
+            self._flush_late(final=True)  # of the one before, if there is any left
             self._ended = Ended(a.id, a.rec, a.rec.cursor, time.monotonic() + AFTER_STOP_S)
             self.active = None
             self.svc.power.not_restored = None
@@ -381,7 +386,7 @@ class SessionManager:
             e = self._ended
             if module and e and time.monotonic() < e.until and e.rec.s0 <= start_idx < e.stop_idx:
                 end = None if end_idx is None else min(end_idx, e.stop_idx)
-                self._late.append((e.id, e.rec._event(kind, start_idx, end, data=data, module=module)))
+                e.rec.note(kind, start_idx, end, module=module, **data)
                 return True
             return False
 
@@ -685,21 +690,20 @@ class SessionManager:
                 return False
         return True
 
-    def _flush_late(self) -> None:
+    def _flush_late(self, final: bool = False) -> None:
         """Module events for the recording that stopped last (they keep it short of a running recording's batch)."""
-        if not self._late:
+        e = self._ended
+        batch = e.rec.late(final or time.monotonic() >= e.until) if e else None
+        if not batch or not batch["events"]:
             return
-        late, self._late = self._late, []
-        by_sid: dict[int, list[dict]] = {}
-        for sid, ev in late:
-            by_sid.setdefault(sid, []).append(ev)
-        for sid, evs in by_sid.items():
-            b = new_batch()
-            b["events"] = evs
-            try:
-                self.store.write_batch(sid, b)
-            except StoreUnavailable:
-                self._spool(sid, b)
+        try:
+            self._store_batch(e.id, batch)
+        except StoreUnavailable:
+            self._spool(e.id, batch)
+
+    def _store_batch(self, sid: int, batch: dict) -> None:
+        if self.store.write_batch(sid, batch) is False:
+            log.warning("session %d was deleted: what was still to be stored with it is dropped", sid)
 
     def _flush(self) -> bool:
         a = self.active
@@ -709,8 +713,9 @@ class SessionManager:
         if not (p["rollups"] or p["lines"] or p["events"] or p["segments"] or p["progress"]):
             return True
         try:
-            self.store.write_batch(a.id, p)
+            self._store_batch(a.id, p)
             self._pending = new_batch()
+            self._bus_dropped.clear()
             self.db_ok, self.last_error = True, None
             return True
         except StoreUnavailable as e:
@@ -719,7 +724,27 @@ class SessionManager:
             if over > 0:
                 del p["rollups"][:over]
                 log.error("session %d: database unreachable too long, dropped %d summaries", a.id, over)
+            self._limit_pending_bus(a, p)
             return False
+
+    def _limit_pending_bus(self, a: Active, p: dict) -> None:
+        """Don't fill the memory with bus messages while the database is unreachable: the oldest are dropped, and their
+        stretch is marked as missed."""
+        msgs = [ev for ev in p["events"] if is_bus_message(ev)]
+        over = msgs[:max(0, len(msgs) - MAX_PENDING_BUS)]
+        if not over:
+            return
+        gone = set(map(id, over))
+        p["events"] = [ev for ev in p["events"] if id(ev) not in gone]
+        for ev in over:
+            mark = self._bus_dropped.get(ev["module"])
+            if mark is None:
+                why = "the database wasn't reachable for too long"
+                mark = self._bus_dropped[ev["module"]] = {
+                    **ev, "kind": "bus_window", "data": {"label": f"bus not stored: {why}", "messages": 0, "missed": why, "not_stored": True}}
+                p["events"].append(mark)
+                log.error("session %d: %s, dropping bus messages", a.id, why)
+            mark["end_idx"], mark["end_ts"] = ev["end_idx"] or ev["start_idx"], ev["end_ts"] or ev["ts"]
 
     # spool: recorder output that couldn't reach the database before shutdown/stop --------------------------
     def _spool(self, session_id: int, batch: dict) -> None:
@@ -737,7 +762,7 @@ class SessionManager:
         for path in sorted(self.spool_dir.glob("session-*.pkl")):
             session_id, batch = pickle.loads(path.read_bytes())
             try:
-                self.store.write_batch(session_id, batch)
+                self._store_batch(session_id, batch)
             except StoreUnavailable:
                 return
             path.unlink()

@@ -14,6 +14,12 @@ import threading
 from collections import deque
 
 LIVE_KEEP = 5000  # module events kept in memory for Live
+BUS_KINDS = ("i2c", "spi", "uart")  # events that are decoded messages: a table of their own (bus_messages)
+
+
+def is_bus_message(ev: dict) -> bool:
+    """A decoded message, as a recording stores it (not a stretch that was decoded: bus_window)."""
+    return bool(ev.get("module")) and ev["kind"] in BUS_KINDS
 
 
 class ModuleEvents:
