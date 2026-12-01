@@ -24,11 +24,15 @@ class DeviceError(RuntimeError):
     pass
 
 
+NO_PORT = "no port picked"
+
+
 def entry(id: str, label: str, port: str, provides: list[dict], state: str = NONE, detail: str = "not on this bench",
-          error: str | None = None) -> dict:
-    """One instrument. No port: it isn't on this bench (PPK2_PORT=, UART_PORT=, USB_PORT= in .env), and `provides` is
-    what it would give."""
-    on = bool(port)
-    return {"id": id, "label": label, "module": None, "on_bench": on, "state": state if on else NONE,
-            "detail": detail if on else "not on this bench", "error": error if on else None, "port": port or None,
-            "provides": provides}
+          error: str | None = None, on: bool | None = None) -> dict:
+    """One instrument. No port: it isn't on this bench (turned off in Settings › Instruments, or PPK2_PORT=, UART_PORT=,
+    USB_PORT= in .env), and `provides` is what it would give. on, without a port: which port it has isn't picked yet."""
+    if not port:
+        return {"id": id, "label": label, "module": None, "on_bench": bool(on), "state": IDLE if on else NONE,
+                "detail": NO_PORT if on else "not on this bench", "error": None, "port": None, "provides": provides}
+    return {"id": id, "label": label, "module": None, "on_bench": True, "state": state, "detail": detail,
+            "error": error, "port": port, "provides": provides}

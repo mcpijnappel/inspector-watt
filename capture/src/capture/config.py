@@ -13,6 +13,7 @@ class Config:
     ppk2_port: str = _env("PPK2_PORT", "/dev/ppk2")  # "sim://" for the simulator
     uart_port: str = _env("UART_PORT", "/dev/dut-uart")  # "sim://" for the simulator
     usb_port: str = _env("USB_PORT", "/dev/dut-usb")  # the board's own USB serial; "sim://" for the simulator
+    dev_dir: str = _env("DEV_DIR", "/host-dev" if os.path.isdir("/host-dev") else "/dev")  # where the PC's ports are
     ring_seconds: int = int(_env("RING_SECONDS", "300"))
     database_url: str = _env("DATABASE_URL", "")  # empty = no sessions (live only)
     data_dir: str = _env("DATA_DIR", "/data")

@@ -74,8 +74,9 @@ export type PowerStatus = {
 export type SourceUse = 'main' | 'extra' | 'bus' | 'off';
 /** One serial source (the UART adapter, the board's USB, a module's), as capture has it now. */
 export type SourceStatus = { id: string; kind: 'serial'; label: string; use: SourceUse; lines: number };
-/** A serial port read all the time (the UART adapter). */
-export type SerialPortStatus = SourceStatus & { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number };
+/** A serial port read all the time (the UART adapter). readable: the share of the last 10 s' bytes that is text (null: none came). */
+export type SerialPortStatus = SourceStatus & { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number;
+  recent_bytes: number; readable: number | null };
 
 /** One of the signals a recording stores: current (id: the meter), voltage, serial (a log: its source), bus. */
 export type Signal = { kind: 'current' | 'voltage' | 'serial' | 'bus'; id: string; label: string };
@@ -591,6 +592,25 @@ export type SessionBus = {
   revision_id: number | null;
 };
 /** A module (modules/<name>/): installed or not, and what it says about itself. */
+/** A port that's plugged in (capture's ports.py). access: may Inspector Watt open it (blocked: not by the container). */
+export type FoundPort = {
+  id: string; kind: 'ppk2' | 'board' | 'uart' | 'analyzer' | 'unknown'; name: string; ids: string; serial: string | null; socket: string;
+  node: string; access: 'ok' | 'refused' | 'blocked' | 'gone'; by: 'serial' | 'socket'; used_by?: string | null;
+};
+/** set: it was set here (port null: .env's), else it's as .env has it. now: the port it means, if that's one that was found. */
+export type PortSetting = { on: boolean; set: boolean; port: string | null; env: string; env_there: boolean; now: FoundPort | null; there: boolean };
+export type SetupStep = { id: string; ok: boolean; why: string | null };
+/** Settings › Instruments (GET /api/setup): an instrument, its port, and how far its guide is. */
+export type SetupInstrument = InstrumentInfo & {
+  tone: 'ok' | 'idle' | 'warn' | 'bad'; text: string; action: 'open' | 'continue' | 'setup';
+  steps: SetupStep[]; begun: boolean; finished: boolean; installed?: boolean;
+  /** Of one of capture's own (a module has none). */
+  setting: PortSetting | null;
+  choices: FoundPort[];
+};
+export type Setup = { first_start: boolean; sim: boolean; instruments: SetupInstrument[] };
+export type AnalyzerEdges = { seconds: number; pins: Record<string, { edges: number; high: boolean }> };
+
 export type ModuleInfo = {
   name: string;
   title: string;
@@ -829,6 +849,11 @@ export const api = {
   /** The tracker's voltage limit: the UI asks for a confirmation first; the api refuses it to agents. */
   setMaxVoltage: (mv: number) => req<Measurement>('PUT', '/api/measurement/max-voltage', { max_voltage_mv: mv }),
   storage: () => req<Storage>('GET', '/api/storage'),
+  setup: () => req<Setup>('GET', '/api/setup'),
+  setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
+  setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),
+  firstStart: (body: { on: string[] } | { skip: true }) => req<Setup>('POST', '/api/setup/first-start', body),
+  analyzerEdges: () => req<AnalyzerEdges>('GET', '/api/modules/analyzer/edges'),
   modules: () => req<ModuleInfo[]>('GET', '/api/modules'),
   setModuleSettings: (name: string, values: Record<string, unknown>) => req<Record<string, unknown>>('PUT', `/api/modules/${name}/settings`, values),
   /** A module's latest events (Live), after the last one seen. */

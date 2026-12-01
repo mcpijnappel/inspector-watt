@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=60)
     await migrate(pool)
     await seed_mcp()
+    await setup_api.load()
     if (n := await chip_library.seed(q_one, Jsonb)):
         log.info("sensor library: %d built-in chips added", n)
     if (n := await controller_library.seed(q_one, Jsonb)):
@@ -1121,9 +1122,10 @@ async def default_streams(own: list[dict] | None = None) -> dict:
     own = own or await capture_get("/instruments")
     if own is None:  # not answering now: as it was
         return defaults["known"]
-    serial = [p["id"] for i in own if i["on_bench"] for p in i["provides"] if p["kind"] == "serial"]
+    serial = [p["id"] for i in own if i["on_bench"] and i["port"] for p in i["provides"] if p["kind"] == "serial"]
     mods = await module_api.provides()
-    serial += [f"{p['module']}:{p['id']}" for p in mods if p["kind"] == "serial" and module_api.there(p["module"])]
+    serial += [f"{p['module']}:{p['id']}" for p in mods if p["kind"] == "serial" and module_api.there(p["module"])
+               and not setup_api.off(p["module"])]
     metered = any(p["kind"] == "current" for i in own if i["on_bench"] for p in i["provides"])
     defaults["known"] = got = stream_uses.default_streams(serial, metered)
     if defaults["pushed"] not in (None, got) and (defaults["task"] is None or defaults["task"].done()):
@@ -1159,6 +1161,7 @@ async def push_streams_when_up() -> None:
     the last uses itself across its own restarts."""
     for _ in range(120):
         try:
+            await setup_api.push()  # first: the streams are for the sources it makes
             await push_bench(await active_bench())
             return
         except Exception:
@@ -1183,9 +1186,9 @@ async def stream_sources() -> list[dict]:
     for sid, (label, speed) in OUR_SOURCES.items():
         st = caps.get(sid)
         if sid == "uart":
-            where = port_text(st["port"]) if st else "no UART adapter set up (UART_PORT in .env)"
+            where = port_text(st["port"]) if st else "no UART adapter set up (Settings › Instruments)"
         else:
-            where = f"the board's own USB · {port_text(st['port'])}" if st and st.get("port") else "no USB port set up (USB_PORT in .env)"
+            where = f"the board's own USB · {port_text(st['port'])}" if st and st.get("port") else "no USB port set up (Settings › Instruments)"
         out.append({"id": sid, "kind": "serial", "label": label, "module": None, "comes_from": where,
                     "present": st is not None, "speed": speed, "status": st})
     abouts: dict[str, dict] = {}
@@ -1233,7 +1236,14 @@ async def list_instruments():
         raise HTTPException(502, "capture service unreachable")
     mods = await module_api.instruments()
     await default_streams(own)  # an instrument that came or went can change what's the main log
-    return own + mods
+    return own + [m if not setup_api.off(m["id"]) else
+                  {**m, "on_bench": False, "state": "none", "detail": "not on this bench", "error": None} for m in mods]
+
+
+async def new_bench() -> bool:
+    """A new install: nothing recorded, no project of one's own, no board on the bench."""
+    r = await q_one("SELECT NOT EXISTS (SELECT 1 FROM sessions) AND NOT EXISTS (SELECT 1 FROM projects WHERE NOT scratch) AS new")
+    return bool(r and r["new"]) and await bench_id() is None
 
 
 @app.get("/api/bench")
@@ -1349,7 +1359,7 @@ async def get_setting(key: str):
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
 OWN_ENDPOINT = {"bench": "/api/bench", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
-                "streams": "/api/projects/{id} (streams)"}
+                "streams": "/api/projects/{id} (streams)", "instruments": "/api/setup"}
 
 
 @app.put("/api/settings/{key}")
@@ -1790,6 +1800,8 @@ async def device(path: str, request: Request):
         raise HTTPException(403, "flash through /api/flash")
     if path.startswith("sessions") and request.method != "GET":
         raise HTTPException(403, "record through /api/sessions (it links the session to the board on the bench)")
+    if path.startswith("setup") and request.method != "GET":
+        raise HTTPException(403, "the instruments are set up through /api/setup")
     if path == "streams":
         raise HTTPException(409, "the stream uses are set on the bench board's project, revision or controller (/api/projects)")
     if path.startswith("modules/") and request.method != "GET":
@@ -2087,9 +2099,14 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import modules  # noqa: E402 (needs the helpers above)
+from . import modules, setup  # noqa: E402 (they need the helpers above)
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
+setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),
+                                        lambda: list_instruments(), lambda: recording(), module_api,
+                                        lambda name, values: module_api.set(name, values), lambda: new_bench(),
+                                        lambda: push_streams()))
+module_api.on_enabled = setup_api.module_switched
 # through lambdas, so tests can swap the database functions
 chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
 controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)

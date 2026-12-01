@@ -45,7 +45,7 @@
 </script>
 
 <div class="s-section">
-  <SectionHead title="Modules" intro="Optional extras with their own containers, like the logic analyzer. They're installed in .env and set up here." />
+  <SectionHead title="Modules" intro="Optional extras with their own containers, like the logic analyzer. They're installed in .env and set up here; the guide is in Instruments." />
   {#if error}<div class="s-banner">{error}</div>{/if}
 
   {#each mods ?? [] as m (m.name)}
@@ -62,7 +62,7 @@
       </div>
       {#if !d}
         <div class="s-card body">
-          <p class="small">To install it, add <code>{m.name}</code> to <code>COMPOSE_PROFILES</code> in <code>.env</code>, then run <code>./dc up -d</code>. Its README (<code>modules/{m.name}/README.md</code>) has the hardware setup.</p>
+          <p class="small">To install it, add <code>{m.name}</code> to <code>COMPOSE_PROFILES</code> in <code>.env</code>, then run <code>docker compose up -d</code> there (<code>./dc up -d</code> in a clone of the repository). <a href="#/settings/instruments/{m.name}">Its guide</a> goes through all of it.</p>
           {#if m.error && m.error !== 'not installed'}<p class="faint small">{m.error}</p>{/if}
         </div>
       {:else}

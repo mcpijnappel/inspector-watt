@@ -100,10 +100,12 @@ def check_provides(items) -> list[dict]:
 class Modules:
     """What the rest of the api asks about modules."""
 
-    def __init__(self, provides, about=None, instruments=None, there=None):
+    def __init__(self, provides, about=None, instruments=None, there=None, set=None):
         self.provides = provides  # async (kind=None) -> [{kind, id, label, module}]
         self.about = about  # async (name) -> {title, installed, health, settings, values}
         self.instruments = instruments  # async () -> [each module as one of the bench's instruments]
+        self.on_enabled = None  # async (name, on): its "enabled" setting was changed
+        self.set = set  # async (name, values): change its settings, as PUT /api/modules/<name>/settings does
         self.there = there  # (name) -> it's on this bench (it answers, or did a moment ago)
 
 
@@ -227,11 +229,14 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
 
     @app.put("/api/modules/{name}/settings")
     async def put_module_settings(name: str, request: Request):
+        return await set_values(name, await request.json())
+
+    async def set_values(name: str, wanted: dict) -> dict:
         url = known(name)
         d, err = await describe(name, fresh=True)
         if d is None:
             raise HTTPException(409, f"module {name} isn't running ({err})")
-        change = check_settings(d.get("settings", []), await request.json())
+        change = check_settings(d.get("settings", []), wanted)
         merged = {**(await get_setting(f"module.{name}") or {}), **change}
         try:
             r = await client.put(f"{url}/settings", json=merged)
@@ -241,6 +246,8 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
             raise HTTPException(r.status_code, r.text)
         await save_setting(f"module.{name}", merged)
         cache.pop(name, None)  # its health may change with the settings
+        if "enabled" in change and this.on_enabled:
+            await this.on_enabled(name, change["enabled"])
         return await values(name, d)
 
     @app.post("/api/modules/{name}/events")
@@ -329,4 +336,5 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
                                                  if p["module"] == name], await about(name)))
         return out
 
-    return Modules(provides, about, instruments, there)
+    this = Modules(provides, about, instruments, there, set_values)
+    return this

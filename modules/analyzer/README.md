@@ -6,11 +6,13 @@ pins: the board's log without a UART adapter, or a sensor that talks UART (a GPS
 Works with FX2-based analyzers (nanoDLA, the 8-channel 24 MHz "Saleae clones"): sigrok loads its open firmware
 (fx2lafw) into them at every connect.
 
-Install:
+Install: Settings › Instruments › Logic analyzer goes through it.
 
-1. The udev rule: `sudo cp modules/analyzer/70-inspector-watt-analyzer.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger`
-2. In `.env`: `COMPOSE_PROFILES=analyzer`, then `./dc up -d`.
-3. Settings → Modules shows whether it found the analyzer.
+1. USB access: `sudo sh setup.sh`, once (`host-setup/setup.sh` in the repository, or the download in Settings ›
+   Instruments). Its rules cover FX2 analyzers.
+2. In `.env`: `COMPOSE_PROFILES=analyzer`, then `docker compose up -d` (in a clone: `./dc up -d`).
+3. The guide shows whether it was found, which pin carries what, and whether each wired pin changes (`GET
+   /api/modules/analyzer/edges`).
 
 The simulator uses sigrok's demo device (`ANALYZER_DRIVER=demo`). It has no UART, so `ANALYZER_DEMO_UART=D7:115200`
 (in `sim.env`) writes a made-up board log, one line a second, onto that channel of what it streams.

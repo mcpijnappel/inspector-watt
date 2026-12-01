@@ -217,11 +217,21 @@ class Flasher:
         self.backends = {b.family: b for b in (backends or [EspBackend(usb), Rp2Backend(usb)])}
         self.jobs: list[FlashJob] = []
         self._lock = threading.Lock()
-        self.sim = usb.port.startswith("sim://")
+
+    @property
+    def sim(self) -> bool:
+        return self.usb.sim
 
     @property
     def busy(self) -> bool:
         return any(not j.done for j in self.jobs)
+
+    def while_idle(self, fn):
+        """Do something that an upload can't run through, with none running and none starting meanwhile."""
+        with self._lock:
+            if self.busy:
+                raise FlashError("an upload is running: wait for it, or cancel it")
+            return fn()
 
     def get(self, job_id: int) -> FlashJob:
         for j in self.jobs:
@@ -455,10 +465,10 @@ class Flasher:
                 if time.monotonic() > deadline:
                     raise FlashError(self.backends[job.req.family].missing)
                 time.sleep(0.1)
-            return self.usb.port
+            return self.usb.path() or self.usb.port
         can_cycle = self._can_cycle(job)
         if self._present(job) and not (power_cycle and can_cycle):
-            return self.usb.port
+            return self.usb.path() or self.usb.port
         power = self.svc.power
         mode = job.req.when_asleep or self.svc.flash_when_asleep
         forever = mode == "always"  # never power-cycle by itself, also not for the retry
@@ -478,7 +488,7 @@ class Flasher:
                     if self._present(job):
                         job.say("The board woke up")
                         time.sleep(0.2)  # let udev finish (permissions) before esptool opens it
-                        return self.usb.port
+                        return self.usb.path() or self.usb.port
                     if job._cancel.is_set():
                         raise FlashCancelled(job._cancel_reason)
                     if job._now.is_set() and can_cycle:
@@ -510,10 +520,10 @@ class Flasher:
         deadline = time.monotonic() + PORT_WAIT_S
         while not self._present(job):
             if time.monotonic() > deadline:
-                raise FlashError(f"the board's USB port ({self.usb.port}) didn't appear: is the USB adapter plugged in?")
+                raise FlashError(f"the board's USB port ({self.usb.shown_port()}) didn't appear: is the USB adapter plugged in?")
             time.sleep(0.05)
         time.sleep(0.2)  # let udev finish (permissions) before esptool opens it
-        return self.usb.port
+        return self.usb.path() or self.usb.port
 
     def _note(self, job: FlashJob, start: int, end: int, ok: bool) -> None:
         if job.session_id is None or not self.sessions:

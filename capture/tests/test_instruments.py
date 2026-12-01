@@ -124,7 +124,8 @@ def test_bench_without_a_ppk2_starts_and_isnt_broken(no_ppk2):
     assert got["ppk2"]["state"] == got["uart"]["state"] == "none" and got["ppk2"]["error"] is None
     assert not [i for i in got.values() if i["state"] == "failing"]
     assert c.app.state.svc.ring._cur is None  # no live buffer in memory
-    assert c.post("/sim/ppk2", json={"on": True}).status_code == 404  # nothing to plug in
+    # one that's plugged in isn't on this bench until it's put there (Settings › Instruments)
+    assert c.post("/sim/ppk2", json={"on": True}).json()["state"] == "none" and c.app.state.svc.ppk2 is None
     time.sleep(0.3)
     assert c.get("/status").json()["buffer"]["end_idx"] > st["buffer"]["end_idx"]  # the timeline runs
 

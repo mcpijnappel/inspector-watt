@@ -59,9 +59,9 @@ Screenshots: the built-in simulator.
 **Hardware**
 
 - A **Nordic Power Profiler Kit II** (PPK2), used as the power supply ("source mode") for the sensor. Without one
-  (`PPK2_PORT=`) you get the logs and buses, live and recorded, with phases and cycle times.
-- A **USB-to-UART adapter** on the sensor's debug serial port (the udev rule expects a CH343; see
-  [Install](#install) for another one).
+  you get the logs and buses, live and recorded, with phases and cycle times.
+- A **USB-to-UART adapter** on the sensor's debug serial port: CH340, CH343, CP210x, FTDI or another one, at 3.3 V.
+  Or the [logic analyzer](modules/analyzer/README.md) reads that pin, or the log comes over the board's own USB.
 - The sensor board (the "device under test"). On this bench: a Seeed XIAO ESP32-C6 powered through its battery
   pins (see [Hardware notes](#hardware-notes)).
 - Optional: the sensor's **own USB port**, through an adapter that **blocks the 5 V** (data lines and ground
@@ -74,18 +74,17 @@ Screenshots: the built-in simulator.
   N150: capture uses about 20 % of one core at 100 kS/s, all services together about 700 MB RAM.
 - A Raspberry Pi 4/5 (4 GB, 64-bit OS, USB SSD) should work but is untested. A Pi 3 or Zero is too small.
 - Disk: a detail recording takes about **0.7–0.8 GB per hour**; a 1-day soak about 0.5 GB.
-- **Docker** with the compose plugin.
+- **Docker** with the compose plugin. Linux only: Docker Desktop on Windows and macOS runs in a virtual
+  machine that doesn't get the USB devices by itself.
 
 ## Install
 
-1. **Get the code** on the machine the PPK2 is plugged into:
-   ```
-   git clone https://github.com/mcpijnappel/inspector-watt.git && cd inspector-watt
-   cp .env.example .env     # optional: settings, see Reference
-   ```
+You need Docker, one compose file and, once, a script that gives your user access to the instruments on USB. The images
+are published for amd64 and arm64. (To change the code, see [Development](#development): that starts with a clone.)
 
-2. **Docker**, if not installed yet:
-   - Debian / Ubuntu: `curl -fsSL https://get.docker.com | sh`
+1. **Docker**, if not installed yet:
+   - Debian / Ubuntu: follow docs.docker.com/engine/install, or use your distribution's packages (`docker.io` and
+     `docker-compose-v2`)
    - Fedora: install `docker-ce` from Docker's repository (docs.docker.com/engine/install/fedora)
    - Bazzite / Fedora Atomic (layered):
      ```
@@ -100,43 +99,51 @@ Screenshots: the built-in simulator.
    sudo systemctl enable --now docker
    sudo usermod -aG docker $USER      # log out and in again
    ```
-   The containers run as user id 1000. If `id -u` shows something else, add `UID=` and `GID=` with your
-   ids to `.env`.
 
-3. **USB access and stable names** (`/dev/ppk2`, `/dev/dut-uart`, `/dev/dut-usb`) with the udev rule:
+2. **The compose file and the setup script**, in a folder of their own on the PC the instruments are plugged into. Both
+   come with the web image, so they fit the version you run:
    ```
-   sudo cp host-setup/70-inspector-watt.rules /etc/udev/rules.d/
-   sudo udevadm control --reload && sudo udevadm trigger
+   mkdir -p inspector-watt/data && cd inspector-watt
+   docker run --rm ghcr.io/mcpijnappel/inspector-watt-web cat /files/compose.yaml > compose.yaml
+   docker run --rm ghcr.io/mcpijnappel/inspector-watt-web cat /files/setup.sh > setup.sh
    ```
-   Replug both devices and check `ls -l /dev/ppk2 /dev/dut-uart`. One you don't have: say so in `.env` with an empty
-   port (`PPK2_PORT=`, `UART_PORT=`, `USB_PORT=`), so it isn't shown as offline.
-   - **Headless machine** (no one logged in at a desktop, e.g. a mini PC on the bench): the rule's
-     `TAG+="uaccess"` only gives access to a desktop login. Replace it on each line with
-     `OWNER="<your user name>"`.
-   - For the sensor's own USB port the rule also tells ModemManager to leave it alone (its probing opens
-     the port), and lets Linux suspend the link whenever the port is closed. Without traffic the firmware
-     sees "not plugged"; otherwise Arduino's USB code counts a merely enumerated port as connected at boot,
-     which keeps the sensor awake ~0.6 s longer per wake.
-   - **Another USB-UART adapter:** look up its ids with
-     `udevadm info /dev/ttyUSB0 | grep -E 'ID_(VENDOR|MODEL)_ID'` and change the `dut-uart` line.
+   Make the `data` folder yourself, as above: the containers run as your user and write in it. They run as user id 1000;
+   if `id -u` or `id -g` shows something else, put `UID=` and `GID=` with your ids in a file `.env` next to `compose.yaml`.
 
-4. **Start** everything, with the published images (amd64 and arm64):
+3. **USB access**, once. Read the script first, it runs as root:
    ```
-   ./dc pull
-   ./dc up -d
+   less setup.sh
+   sudo sh setup.sh
    ```
-   Or build them from this checkout instead: `./dc up -d --build` (a few minutes on a mini PC).
-   Open **http://localhost:8080**. Without the hardware, try the [simulator](#development) first.
+   It writes one udev rule file, says so before it does, and downloads nothing. It knows the PPK2, ESP32 and RP2 boards,
+   FX2 logic analyzers and the common UART adapters. Unplug the instruments and plug them in again after.
+   - `sh setup.sh check` shows what is plugged in and whether you may open it.
+   - Another UART adapter: `sudo sh setup.sh add 0403:6015` (its USB ids, as `check` shows them).
+   - A **headless PC** (nobody logged in at a desktop): it gives access to the user who ran `sudo`, or
+     `--headless=NAME`. On a desktop PC the one who is logged in gets it.
+   - `--dry-run` only says what it would do; `sudo sh setup.sh remove` undoes it.
 
-5. **From a laptop or phone** (optional): set `WEB_BIND=0.0.0.0` in `.env` and run `./dc up -d` again, then
+4. **Start** it:
+   ```
+   docker compose up -d
+   ```
+   Open **http://localhost:8080**. A new install asks *What is on your bench?*, then goes through a guide for each
+   instrument: plug in, access, wiring, a test. Later they are in **Settings › Instruments**.
+
+5. **The logic analyzer** (optional) is a module, a container of its own. Put `COMPOSE_PROFILES=analyzer` in `.env` and
+   run `docker compose up -d` again; its guide in Settings › Instruments does the rest.
+
+6. **From a laptop or phone** (optional): put `WEB_BIND=0.0.0.0` in `.env` and run `docker compose up -d` again, then
    open `http://<this machine>:8080`. By default the web UI only listens on this machine.
 
 > **No login.** Anyone who can reach the web port can switch the sensor's power, flash firmware and read
 > the upload and agent tokens in Settings. The tokens keep agents and scripts in line; they don't keep people
 > out. Only open it up on a network you trust (or use an SSH tunnel).
 
-Use `./dc` instead of `docker compose`: it always runs from the project's real path. (On Bazzite `/home`
-links to `/var/home`; compose sees the two spellings as different projects and restarts containers.)
+Where this README says `./dc` (a small script in the repository), use `docker compose` with the stand-alone file. In a
+clone of the repository use `./dc`: it always runs from the project's real path. (On Bazzite `/home` links to `/var/home`;
+compose sees the two spellings as different projects and restarts containers, so with the stand-alone file always `cd` to
+the same spelling.)
 
 ## Using it
 
@@ -276,8 +283,10 @@ The book icon in the top bar: what every project picks from.
 
 The gear icon in the top bar:
 
-- **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes), record presets; the
-  `.env`-only limits are shown read-only.
+- **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes), record presets.
+- **Instruments:** what is on this bench, one line each, with a guide per instrument: its live state, its port, wiring
+  and a test. Taking one off or giving it another port applies at once, without a restart; not while recording or
+  flashing, and the PPK2 not while it powers the board (or may). The red chip in the top bar leads to the guide.
 - **Firmware upload:** uploads, a token per board, the build setup.
 - **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
@@ -469,7 +478,7 @@ custom_tracker_url = http://<tracker>:8080
 python pst_flash.py build/blink.uf2                                # pico-sdk, or any .uf2
 python pst_flash.py build/rp2040.rp2040.seeed_xiao_rp2040/         # arduino-cli compile --export-binaries
 ```
-The udev rule gives RP boards `/dev/dut-usb` and lets the capture service reach them in BOOTSEL mode
+setup.sh's rules give RP boards `/dev/dut-usb` and let the capture service reach them in BOOTSEL mode
 (`/dev/bus/usb`, mounted into the container): install it again after updating.
 
 ## Operations
@@ -477,11 +486,11 @@ The udev rule gives RP boards `/dev/dut-usb` and lets the capture service reach 
 ### Update
 
 ```
-git pull
-./dc pull
-./dc up -d
+docker compose pull
+docker compose up -d
 ```
-(Built from source: `git pull` and `./dc up -d --build`.) To stay on a version, set `IMAGE_TAG=1.2` in
+When the release notes or a guide say the compose file changed, get it again first (Install, step 2; your `.env` stays).
+In a clone: `git pull`, `./dc pull`, `./dc up -d`. (Built from source: `git pull` and `./dc up -d --build`.) To stay on a version, set `IMAGE_TAG=1.2` in
 `.env`. The api creates the database schema on the first start and applies changes when it starts; back up first
 (below), since a change can drop old data (the serial logs moved to `log_lines`, and the old `uart_lines` table is
 dropped, not converted). Rebuilding `capture` during a recording
@@ -510,15 +519,18 @@ rsync -a data/ /path/to/backup/data/                                       # ful
    ./dc exec -T db pg_restore -U tracker -d tracker --clean --if-exists --no-owner < backup.dump
    ./dc exec -T db psql -U tracker -d tracker -c "SELECT timescaledb_post_restore();"
    ```
-3. Start the rest: `./dc up -d` (or `./dc up -d --build` from source). Check the device paths
-   (`ls -l /dev/ppk2 /dev/dut-uart`) and Settings → System health.
+3. Start the rest: `./dc up -d` (or `./dc up -d --build` from source). Check
+   Settings › Instruments (an adapter that's kept by its USB socket has to be picked again) and System health.
 
 ### Troubleshooting
 
 | Problem | What to check |
 |---|---|
-| PPK2 or UART "not connected" | `ls -l /dev/ppk2 /dev/dut-uart`. Missing: replug, check the udev rule (and the adapter's ids). After a replug the stream resumes by itself. |
-| "Permission denied" on the port | Headless machine: use `OWNER=` in the udev rule (see Install). User id not 1000: set `UID`/`GID` in `.env`. |
+| PPK2 or UART "not connected" | Its guide in Settings › Instruments says which step fails: not found, no access, or no data. `sh setup.sh check` on the PC shows the same from outside. After a replug the stream resumes by itself. |
+| "Permission denied" on the port | Run `sudo sh setup.sh` (headless PC: with `--headless`), then replug. User id not 1000: set `UID`/`GID` in `.env`. |
+| A ttyUSB adapter (FTDI, CP210x, CH340) "may not be opened by the container" | Your compose file is from before ttyUSB was allowed (major 188): get the new one and run `docker compose up -d`. |
+| A CH340 or CP210x adapter doesn't show up at all | `brltty` (for braille displays) takes some of them: remove it if you don't use one. |
+| "bind source path does not exist: …/data" | Make the folder next to `compose.yaml`: `mkdir data`. |
 | Lost samples or gaps | Settings → System health. Plug the PPK2 straight into the computer (no hub, short cable) and keep heavy work off that machine. |
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
 | Detail recording stops writing files | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
@@ -526,11 +538,19 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 | Upload says "upload token missing or wrong" | Each board has its own token (Settings → Firmware upload): `custom_tracker_token`, `--token` or `PST_FLASH_TOKEN` must be one of them, of a revision that isn't retired. |
 | Upload says "this upload is for esp32c3, but …'s chip is ESP32-C6" | The token belongs to another board than the build: use that board's env, or its token. |
 | OTA upload stops at "Waiting for device..." | The tracker couldn't connect back to the uploading machine: allow incoming TCP from the tracker there (the port espota picks is random; `upload_flags = --host_port=...` fixes it). |
-| Flash fails: "USB port didn't appear" | `ls -l /dev/dut-usb` while the sensor is awake: install the udev rule again (it has a `dut-usb` line now), check the adapter's cable. |
-| Firmware thinks USB is connected with the console closed | Something else opens the port: usually ModemManager, which the udev rule stops. |
+| Flash fails: "USB port didn't appear" | Settings › Instruments › Board USB, while the sensor is awake: is it found, and may it be opened? Check the adapter's cable. |
+| Firmware thinks USB is connected with the console closed | Something else opens the port: usually ModemManager, which setup.sh's rules stop. |
 | Agent on another machine gets "401" | Switch on Settings → Agents → *Other machines on the network* and use the token shown there. |
 
 ## Development
+
+**From a clone:**
+```
+git clone https://github.com/mcpijnappel/inspector-watt.git && cd inspector-watt
+cp .env.example .env               # optional: settings, see Reference
+sudo sh host-setup/setup.sh        # USB access, once
+./dc pull && ./dc up -d            # the published images, or build them here: ./dc up -d --build
+```
 
 **Simulator stack:** simulated PPK2 and sensor, separate ports and data, can run next to the real one:
 ```
@@ -550,8 +570,15 @@ docker build --target test -t pst-capture-test capture && docker run --rm pst-ca
 docker build --target test -t pst-api-test api && docker run --rm pst-api-test
 docker build --target test -t pst-mcp-test mcp-server && docker run --rm pst-mcp-test
 docker run --rm -v "$PWD/tools":/t:ro,z -w /t python:3.13-slim python -m unittest discover -s /t
+docker run --rm -e THROWAWAY=1 -v "$PWD/host-setup":/h:ro,z python:3.13-slim python -m unittest discover -s /h
+python3 host-setup/standalone.py --check
 (cd frontend && docker run --rm -v "$PWD":/app:z -w /app node:22-alpine sh -c "npm run check && npm test")
 ```
+
+**The stand-alone install.** `host-setup/compose.standalone.yaml` is made from `compose.yaml` and the modules' compose
+files: after a change to one, run `python3 host-setup/standalone.py` (CI checks it). It and `host-setup/setup.sh` go into
+the web image, as downloads (`/downloads/compose.yaml`, `/downloads/setup.sh`) and for the install (`/files/`), so a push
+to `main` publishes them with the images; there is nothing else to upload.
 
 ## Reference
 
@@ -577,7 +604,16 @@ manifest, and `GET /api/instruments` lists them all. What is provided fills the 
 instrument the bench doesn't have isn't an error: its `state` is `none`. `failing` is only for one that's set up and not
 working.
 
-**A bench without a PPK2** (`PPK2_PORT=` in `.env`): the serial logs and the analyzer's messages are there, live and in
+**What is on the bench, and its ports** (Settings › Instruments, `GET /api/setup`). `.env` (`PPK2_PORT`, `UART_PORT`,
+`USB_PORT`) is the starting value; what's set in the web UI wins, per instrument, and applies without a restart. It's kept
+in the setting `instruments` and by capture in `data/instruments.json` (capture starts before it can ask). A port that's
+picked is kept by its adapter's USB ids and serial number (`usb:0403:6001:A50285BI:00`), so it survives a replug and
+another adapter isn't taken for it; an adapter without a serial number of its own is kept by its USB socket. The PPK2 and
+the board's USB can also be recognised by their ids (`auto`). Capture lists what's plugged in from `/sys`, and asks whether
+it may open a port without opening it (`capture/src/capture/ports.py`). Only ports that were found can be set, never a path.
+Which ids are known is in `ports.py` and `setup.sh` (`host-setup/standalone.py --check` compares them).
+
+**A bench without a PPK2** (taken off in Settings › Instruments, or `PPK2_PORT=` in `.env`): the serial logs and the analyzer's messages are there, live and in
 recordings, on the same timeline. There is no current, and nothing switches the board's power (so no idle power-off and no
 power-cycle for an upload: press reset).
 
@@ -627,7 +663,7 @@ board's USB, but only on a bench without a current meter (an open USB keeps the 
 by itself while the current is measured). Otherwise there's none until you pick one. Capture is told when that changes
 (an instrument was set up, a pin was wired), but not while a recording runs.
 
-**Without a UART adapter** (saves a USB port): leave `UART_PORT` empty, wire the board's TX (and GND) to a logic
+**Without a UART adapter** (saves a USB port): take it off the bench (Settings › Instruments), wire the board's TX (and GND) to a logic
 analyzer channel, and pick it as *UART (board's TX)* in Settings → Modules → Logic analyzer → Wiring. It's the main log
 then, unless the project's stream uses say otherwise: `PUT /api/projects/{id}` with `"streams": {"analyzer:uart0": {"use": "main"}}`
 (a revision or controller can override it). It runs at the project's log speed. Its lines are the live log and the session's log like the adapter's were: phases,
@@ -643,7 +679,7 @@ each project's log speed in its Hardware tab.
 
 | Setting | Default | What |
 |---|---|---|
-| `PPK2_PORT`, `UART_PORT`, `USB_PORT` | `/host-dev/ppk2`, `/host-dev/dut-uart`, `/host-dev/dut-usb` | device paths (`sim://` = simulator); empty (e.g. `PPK2_PORT=`): not on this bench |
+| `PPK2_PORT`, `UART_PORT`, `USB_PORT` | `/host-dev/ppk2`, `/host-dev/dut-uart`, `/host-dev/dut-usb` | device paths to start with (`sim://` = simulator); empty (e.g. `PPK2_PORT=`): not on this bench. Settings › Instruments changes them without a restart |
 | `RING_SECONDS` | 300 | live buffer, about 0.5 MB RAM per second |
 | `DATA_DIR` | `./data` | full-rate files |
 | `WEB_PORT`, `WEB_BIND` | 8080, 127.0.0.1 | web UI; `0.0.0.0` = the whole network |
@@ -672,6 +708,7 @@ each project's log speed in its Hardware tab.
 | `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
 | `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller the numbers of its last session with current (`newer`: a later one without; battery life: the revision's battery unless given), and which parts answered |
 | `GET /api/instruments` | every instrument, capture's and the modules': `id`, `label`, `module`, `on_bench`, `state` (ok, idle, failing, none), `detail`, `error`, `port`, `provides` |
+| `GET /api/setup`, `PUT /api/setup/{id}` `{"on_bench", "port"}`, `PUT …/{id}/steps`, `POST /api/setup/first-start` | Settings › Instruments: each instrument's port, guide steps and the ports plugged in; changes only from the web UI |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
 | `GET /api/streams` | what each serial source is for with the bench board (set on its project: `streams`, a UART's `baud`) |
 | `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |
@@ -698,6 +735,8 @@ Without a current meter only `name`, `notes` and `max_duration_s` apply (with on
 |---|---|---|
 | GET | `/status` | `instruments`, `meter` (null: no current meter; stream stats: rate, lost samples, CPU load, clock drift), `power` (`by`, `can_switch`, `can_set`, `on`, `voltage_mv`, `voltage_from`, the limit), `sources`, buffer, `timeline` (which clock runs it, since which index) |
 | GET | `/instruments` | the instruments capture knows: the PPK2, the UART adapter, the board's USB (on this bench or not) |
+| GET | `/setup` | which instruments this bench has, their port settings, and the USB ports plugged in (with whether they may be opened) |
+| PUT | `/setup/{id}` `{"on": true, "port": "usb:…"}` | set one (by the api only); refused while recording, flashing, or while the PPK2 powers the board |
 | POST | `/power` `{"voltage_mv": 3700, "on": true}` | the board's power: set the voltage, switch it, or both (the voltage first; it must be set before the first on) |
 | PUT | `/bench` `{"id", "name", "max_mv"}` | the board on the bench and its voltage limit (set by the api) |
 | POST | `/meter/stream` `{"on": true}` | start/stop measuring (a recording goes on, with a gap) |
@@ -714,7 +753,7 @@ Without a current meter only `name`, `notes` and `max_duration_s` apply (with on
 | GET | `/usb` | the sensor's own USB port: present (awake), open, boot menu |
 | POST | `/usb/open` `{"on": true}` | open/close the USB console (open = the firmware sees USB: no deep sleep) |
 | POST | `/usb/key` `{"key": "n"}` | one key for a menu |
-| POST | `/sim/ppk2`, `/sim/usb` `{"on": false}` | simulator only: unplug the PPK2, or the board's USB |
+| POST | `/sim/ppk2`, `/sim/usb` `{"on": false}`, `/sim/ports` `{"node": "ttyUSB0", "plugged", "access"}` | simulator only: unplug the PPK2, the board's USB, or an adapter, or take the access away |
 | POST | `/flash` | flash images (only through the api's `/api/flash`, which checks the token): `{family: "esp32", chip?, images: [{offset?, data_b64}], app_only?, flash_mode?, ...}` |
 | GET | `/flash`, `/flash/{id}?after=`, `/flash/jobs` | the last or a given flash job (log from line `after`), or the last few without logs |
 | POST | `/flash/{id}/answer` `{"choice": "keep"}` | keep / stop / after / cancel when a recording is running |
@@ -746,8 +785,8 @@ Without a current meter only `name`, `notes` and `max_duration_s` apply (with on
   the app last set (kept in `data/power.json` for a restart of the capture service).
 - The PPK2 port is opened with DTR kept high on close (HUPCL off): dropping DTR after the port had been
   open a while sometimes switched the PPK2 output off, rebooting the sensor on every restart.
-- The capture container mounts the host's `/dev` read-only and may open USB serial devices (major 166)
-  only, so `/dev/ppk2` keeps working after a replug without restarting the container.
+- The capture container mounts the host's `/dev` read-only and may open USB serial ports (major 166 ttyACM, 188
+  ttyUSB) and raw USB devices (189, for picotool) only, of those the ones the host's udev rules give its user, so `/dev/ppk2` keeps working after a replug without restarting the container.
 
 ## License
 

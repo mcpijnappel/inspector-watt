@@ -113,8 +113,8 @@ class SessionManager:
         self._recovered = False  # a session that was running when capture stopped goes on, or there was none
         self._last_spool_check = 0.0
         self.spool_dir = data_dir / "spool"
-        svc.meter.on_resume = self._on_meter_resume
-        svc.power.outlook = self._outlook
+        svc.on_jobs_changed = self._attach
+        self._attach()
         svc.timeline.on_handover = self._on_handover
         svc.timeline.on_gap = self._on_gap
         self._created = time.monotonic()
@@ -122,6 +122,20 @@ class SessionManager:
         self._feed_seq = 0
         self._ended: Ended | None = None
         self._late: list[tuple[int, dict]] = []  # (session id, event) for the recording that just stopped
+
+    def _attach(self) -> None:
+        """To the bench's current meter and power (at the start, and when they're another's: Settings › Instruments)."""
+        self.svc.meter.on_resume = self._on_meter_resume
+        self.svc.power.outlook = self._outlook
+
+    def while_idle(self, fn):
+        """Do something that a recording can't run through, with none running and none starting meanwhile."""
+        with self._lock:
+            if self.active:
+                raise SessionError("a session is recording: stop it first")
+            if not self._recovered:
+                raise SessionError("capture has just started: a moment")
+            return fn()
 
     def settings(self) -> dict:
         return {"min_free_gb": round(self.min_free_bytes / 2**30, 2), "raw_mantissa_bits": self.mantissa_bits}

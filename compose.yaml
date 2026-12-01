@@ -55,15 +55,17 @@ services:
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     # The whole host /dev is mounted (not just the device nodes), so the udev symlinks /dev/ppk2 and
-    # /dev/dut-uart keep working after a replug renumbers ttyACM*. The cgroup rules allow only USB CDC ACM
-    # serial devices (major 166) and raw USB devices (major 189: picotool flashing an RP2040/RP2350 in its
-    # boot loader; libusb looks for them under /dev/bus/usb, so that's mounted where it looks).
+    # /dev/dut-uart keep working after a replug renumbers ttyACM*. The cgroup rules allow only USB serial ports
+    # (major 166: ttyACM*; major 188: ttyUSB*, the FTDI, CP210x and CH340 adapters) and raw USB devices (major 189:
+    # picotool flashing an RP2040/RP2350 in its boot loader; libusb looks for them under /dev/bus/usb, so that's
+    # mounted where it looks). Which of them it may really open is up to the host's udev rules (host-setup/setup.sh).
     volumes:
       - /dev:/host-dev:ro
       - /dev/bus/usb:/dev/bus/usb:ro
       - ${DATA_DIR:-./data}:/data:z
     device_cgroup_rules:
       - "c 166:* rmw"
+      - "c 188:* rw"
       - "c 189:* rmw"
     security_opt:
       - label=disable  # SELinux: let the container open the host's tty devices
@@ -131,6 +133,7 @@ services:
       context: ./frontend
       additional_contexts:
         tools: ./tools  # pst_flash.py, the upload client, offered as a download (Settings → Firmware upload)
+        hostsetup: ./host-setup  # setup.sh and the stand-alone compose file (Settings → Instruments)
     restart: unless-stopped
     cgroup_parent: ${CGROUP_PREFIX:-pst}-web.slice
     depends_on:

@@ -169,7 +169,7 @@ class FakeSessions:
 
 def flasher_with(sessions):
     svc = types.SimpleNamespace(ring=types.SimpleNamespace(end=100), power=Power(4200))
-    usb = types.SimpleNamespace(port="sim://", present=lambda: True, hold=lambda: None, release=lambda: None,
+    usb = types.SimpleNamespace(port="sim://", sim=True, path=lambda: "sim://", shown_port=lambda: "sim://", present=lambda: True, hold=lambda: None, release=lambda: None,
                                 sim_factory=types.SimpleNamespace(flashed=0, wake=lambda: None, mac="9c:9e:6e:00:00:01",
                                                                   flash={}))
     return Flasher(svc, usb, sessions)
@@ -421,7 +421,7 @@ def test_esp_image_helpers():
     # Arduino builds: the description is the precompiled framework's, so it says nothing about the sketch
     req = FlashRequest([Image(None, app_image(project="arduino-lib-builder", version="8cabf2c"))],
                        options={"app_only": True}, meta={})
-    EspBackend(types.SimpleNamespace(port="sim://")).check(req)
+    EspBackend(types.SimpleNamespace(port="sim://", sim=True, path=lambda: "sim://", shown_port=lambda: "sim://")).check(req)
     assert "version" not in req.meta and req.chip == "esp32c6"
     # a merged image (esptool merge-bin): bootloader at 0, partition table at 0x8000, app at 0x10000
     merged = bytearray(b"\xff" * 0x13000)

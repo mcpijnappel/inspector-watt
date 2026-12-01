@@ -84,7 +84,7 @@ def test_bench_streams(monkeypatch):
     async def capture_get(path, **params):
         if path != "/instruments":
             return []
-        return [{"id": sid, "on_bench": True, "provides": [{"kind": "serial", "id": sid, "label": sid}]} for sid in ("uart", "usb")]
+        return [{"id": sid, "on_bench": True, "port": "x", "provides": [{"kind": "serial", "id": sid, "label": sid}]} for sid in ("uart", "usb")]
 
     monkeypatch.setattr(main, "defaults", {"known": main.stream_uses.DEFAULT, "pushed": None, "task": None})
     for name, fn in [("recording", recording), ("active_bench", active_bench), ("bench_of", bench_of),

@@ -20,6 +20,7 @@ import os
 import re
 import threading
 import time
+from typing import Callable
 
 import serial
 
@@ -76,9 +77,12 @@ class MenuParser:
 
 
 class UsbManager(Source):
-    def __init__(self, port: str, sim_factory=None, timeline: Timeline | None = None, use: str = "off"):
+    def __init__(self, port: str, sim_factory=None, timeline: Timeline | None = None, use: str = "off",
+                 path: Callable[[str], str | None] = lambda port: port or None):
         super().__init__("usb", "USB", use, log_size=5000)
-        self.port = port
+        self.port = port  # a port setting (ports.py), "" = none; it can change while this runs (set_port)
+        self.path_of = path  # (port setting) -> what to open now, None: not plugged in
+        self._moved = False
         self.sim_factory = sim_factory  # () -> a fake serial port, for "sim://"
         self.timeline = timeline  # None: lines without a stream index
         self.menu = MenuParser()
@@ -104,14 +108,37 @@ class UsbManager(Source):
 
     def present(self) -> bool:
         """The port exists: the board is powered and awake (it disappears in deep sleep)."""
-        if self.port.startswith("sim://"):
+        path = self.path()
+        if path is None:
+            return False
+        if path.startswith("sim://"):
             return self.sim_factory is not None and self.sim_factory.present
-        return os.path.exists(self.port)
+        return os.path.exists(path)
+
+    @property
+    def sim(self) -> bool:
+        return self.sim_factory is not None
+
+    def path(self) -> str | None:
+        """What the port setting means now (None: the port isn't there)."""
+        return self.path_of(self.port) if self.port else None
+
+    def shown_port(self) -> str:
+        return (self.path() or self.port) if self.port else ""
+
+    def set_port(self, port: str) -> None:
+        """Another port, or none (""): closed, and the new one opened when it's wanted."""
+        self.port = port
+        self.wanted = False
+        self._moved = True
 
     def _open(self):
-        if self.port.startswith("sim://"):
+        path = self.path()
+        if path is None:
+            raise OSError("not plugged in")
+        if path.startswith("sim://"):
             return self.sim_factory.open()
-        return serial.Serial(self.port, BAUD, timeout=READ_TIMEOUT_S, exclusive=True)
+        return serial.Serial(path, BAUD, timeout=READ_TIMEOUT_S, exclusive=True)
 
     def _close(self) -> None:
         with self._lock:
@@ -138,6 +165,10 @@ class UsbManager(Source):
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            if self._moved:
+                self._moved = False
+                self._close()
+                self.error = None
             if self._ser is None:
                 if not self.keep_open or self.held or not self.present():
                     self._stop.wait(POLL_S)
@@ -200,7 +231,7 @@ class UsbManager(Source):
 
     def state(self) -> dict:
         return {
-            "port": self.port,
+            "port": self.shown_port(),
             "present": self.present(),
             "wanted": self.wanted,
             "connected": self.connected,
@@ -224,4 +255,4 @@ class UsbManager(Source):
             state, detail = OK, "open"  # its lines are used as a log
         else:
             state, detail = IDLE, "closed" if present else "asleep"
-        return entry(self.id, "Board USB", self.port, PROVIDES, state, detail, self.error if state == FAILING else None)
+        return entry(self.id, "Board USB", self.shown_port(), PROVIDES, state, detail, self.error if state == FAILING else None)

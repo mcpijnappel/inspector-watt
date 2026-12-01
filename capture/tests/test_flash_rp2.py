@@ -61,7 +61,7 @@ def backend(**sim):
     dev = SimUsbDevice()
     for k, v in sim.items():
         setattr(dev, k, v)
-    usb = types.SimpleNamespace(port="sim://", present=lambda: dev.present, sim_factory=dev)
+    usb = types.SimpleNamespace(port="sim://", sim=True, path=lambda: "sim://", shown_port=lambda: "sim://", present=lambda: dev.present, sim_factory=dev)
     return Rp2Backend(usb), dev
 
 
@@ -190,7 +190,7 @@ def test_usb_powered_board_leaves_the_recording_alone():
     sessions = types.SimpleNamespace(active=types.SimpleNamespace(id=7, name="soak"), stop_session=None,
                                      note_event=lambda *a, **k: pytest.fail("no flash mark for a USB-powered board"))
     dev = SimUsbDevice()
-    usb = types.SimpleNamespace(port="sim://", present=lambda: dev.present, hold=lambda: None, release=lambda: None,
+    usb = types.SimpleNamespace(port="sim://", sim=True, path=lambda: "sim://", shown_port=lambda: "sim://", present=lambda: dev.present, hold=lambda: None, release=lambda: None,
                                 sim_factory=dev)
     f = Flasher(types.SimpleNamespace(ring=types.SimpleNamespace(end=100), power=Power(4200)), usb, sessions)
     job = f.submit(FlashRequest([Image(None, uf2(b"q" * 300))], family="rp2"))

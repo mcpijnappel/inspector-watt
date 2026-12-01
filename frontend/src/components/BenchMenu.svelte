@@ -129,7 +129,7 @@
     </div>
     {#if p && !p.can_switch}
       {#if bench.now}<div class="mrow"><span class="grow">Powered over USB</span></div>{/if}
-      {#if live.noMeter}<p class="hint pad nometer">No current meter on this bench. <a href="#/settings/measurement?show=ports" onclick={onclose}>Set up instruments</a></p>{/if}
+      {#if live.noMeter}<p class="hint pad nometer">No current meter on this bench. <a href="#/settings/instruments" onclick={onclose}>Set up instruments</a></p>{/if}
     {:else if p}
       {#if confirmOff}
         <div class="confirm">
@@ -165,7 +165,7 @@
         <span class="grow">{i.name}</span>
         <span class="mono state" class:bad={i.tone === 'bad'}>{i.text}</span>
       </div>
-      {#if i.tone === 'bad' && i.detail}<p class="why">{i.detail}</p>{/if}
+      {#if i.tone === 'bad'}<p class="why">{i.detail ? `${i.detail} · ` : ''}<a href="#/settings/instruments/{i.id}" onclick={onclose}>Open its guide</a></p>{/if}
       {#if i.id === 'usb' && u}
         <div class="sub">
           {#if !u.wanted && u.use !== 'off'}
