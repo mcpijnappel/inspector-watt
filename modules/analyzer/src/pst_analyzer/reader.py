@@ -12,13 +12,21 @@ for and its speed (the api's resolve_streams(), asked every few seconds: GET /ap
 
 Every few hundred ms it decodes what came into the ring since last time (uart.py keeps bytes and partial lines across
 these chunks). A line's time is its first start bit, on this machine's clock (the stream's Timing); capture puts it
-on the PPK2 timeline. When the api isn't there, what couldn't be sent waits (up to MAX_PENDING) and goes next time.
+on the timeline. When the api isn't there, what couldn't be sent waits (up to MAX_PENDING) and goes next time. Lines are
+numbered per run of the module, so capture doesn't add them twice when only its answer got lost.
+
+Lines that are lost are said so (a log, not a bus: that has bus_window): the stream stopped (the analyzer dropped off
+USB), decoding fell behind the ring, too many were waiting. That is a gap among the lines, from where it was decoded
+up to to where it goes on; while it lasts, `away`. Not when it's switched off, unwired or given another use or speed.
+The module can't say so when it's the one that was away: every few seconds it says how far it has read (`reading`), so
+capture knows what a restart of it missed.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+import uuid
 
 import httpx
 
@@ -30,6 +38,7 @@ SOURCE = "uart0"  # its id in the module's provides; capture's source is "analyz
 POLL_S = 0.25  # decode this often: the live log's delay
 USE_EVERY_S = 2.0  # ask the api what the stream is for this often
 MAX_CHUNK_S = 1.0  # decode at most this much at once (after a stall: catch up in steps)
+BEAT_S = 2.0  # say how far it has read at least this often (a log)
 MAX_PENDING = 5000  # lines / frames kept while the api isn't there
 POST_BATCH = 1000
 DEFAULT_BAUD = 115200
@@ -67,6 +76,13 @@ class UartReader:
         self._pending_use: str | None = None
         self.counts = {"lines": 0, "frames": 0, "dropped": 0}
         self.last_t: float | None = None  # unix time of the newest line or frame
+        self.run = uuid.uuid4().hex  # this run of the module, and the number of the first line that's waiting
+        self._first = 0
+        self.upto: float | None = None  # decoded up to this unix time (None: it wasn't being read before)
+        self._away: dict | None = None  # {since, reason} while the stream is away
+        self._told: dict | None = None  # and what capture was told
+        self._since: float | None = None  # it's being read since this unix time (None: not read, on purpose)
+        self._beat: float | None = None  # when capture was told last how far it's read (None: that it isn't)
 
     # what the tracker says ----------------------------------------------------------------------------------
     @property
@@ -101,21 +117,44 @@ class UartReader:
         self.ask()
         self._send()
         s = self.a.streamer
-        if self.pin == "off" or self.use == "off" or not self.a.values.get("enabled", True) or s is None or not s.running:
+        if self.pin == "off" or self.use == "off" or not self.a.values.get("enabled", True):
+            self._stop()
+            self.error = self.upto = self._away = self._since = None
+            self._send()
+            return
+        wiring = (self.pin, self.baud, self.use)
+        if self._key is not None and wiring != self._wiring:
+            self._stop()
+            self.upto = self._away = self._since = None  # another use, on purpose
+        if s is None or not s.running:
+            if self._key is not None:
+                self._queue(self.framer.cut(), self._timing)
             self._stop()
             self.error = None
+            if self.upto is not None and self._away is None and self.use in STORED:
+                why = s.error if s is not None else self.a.error
+                self._away = {"since": self.upto, "reason": ("the analyzer stopped streaming" + (f" ({why})" if why else ""))[:300]}
+                self._send()
             return
         key = (id(s), getattr(s, "restarts", 0), s.rate, self.pin, self.baud, self.use)
         if key != self._key:
+            if self._key is not None:  # it was streaming again before we looked: the rest of the old run is gone
+                self._queue(self.framer.cut(), self._timing)
             try:
                 self.decoder = uart.Decoder(s.rate, self.baud, int(self.pin[1:]))
             except uart.UartError as e:
                 self._stop()
                 self.error = str(e)
+                self.upto = self._away = self._since = None  # it can't be read at this speed: nothing of it is lost
                 return
             self.framer = uart.Framer.for_bus(s.rate, self.baud) if self.use == "bus" else uart.Framer.for_log(s.rate)
-            self.decoder.reset(s.ring.end)  # from now on (a new stream or speed: what came before isn't ours)
-            self._key, self.error = key, None
+            # a new use or speed: from now on (what came before isn't ours). The stream is back: all of it.
+            self.decoder.reset(s.ring.end if self.upto is None else s.ring.start)
+            self._key, self.error, self._wiring, self._timing = key, None, wiring, s.timing
+            self._lost(s.timing.wall(self.decoder.end), (self._away or {}).get("reason") or "the analyzer's stream was interrupted")
+            self._away = None
+            if self._since is None:
+                self._since = self.upto
             log.info("UART on %s at %d baud: %s", self.pin, self.baud, self.use)
         d, fr = self.decoder, self.framer
         end = s.ring.end
@@ -125,46 +164,76 @@ class UartReader:
             if not data:
                 break
             if first > d.end:
-                fr.clear()  # the ring overran us: a partial line before the gap is gone
-            self._queue(fr.feed(d.feed(first, data), d.pos), s)
+                self._queue(fr.cut(), s.timing)  # the ring overran us: the rest of that line is gone
+                self._lost(s.timing.wall(first), "decoding the analyzer's UART fell behind")
+            self._queue(fr.feed(d.feed(first, data), d.pos), s.timing)
+            # an unfinished line waits for the next chunk: up to its first byte everything is here
+            self.upto = s.timing.wall(fr.start if fr.pending else d.pos)
         self._send()
 
-    def _queue(self, frames: list[uart.Frame], s) -> None:
+    def _lost(self, until: float | None, why: str) -> None:
+        """What came from where it was decoded up to until `until` (unix times) is lost: a gap among the lines."""
+        since, self.upto = self.upto, until
+        if since is not None and until is not None and until > since and self.use in STORED:
+            log.warning("UART: %.2f s lost: %s", until - since, why)
+            self._add([{"t": since, "end_t": until, "gap": why}])
+
+    def _queue(self, frames: list[uart.Frame], timing) -> None:
         if not frames:
             return
-        wall = s.timing.wall
+        wall = timing.wall
+        self.upto = wall(frames[-1].end)
         if self.use == "bus":
             items = [frame_event(f, wall) for f in frames]
         else:
             items = [{"t": wall(f.start), "text": uart.line_text(f.data)} for f in frames]
-        items = [i for i in items if i["t"] is not None]
+        self._add([i for i in items if i["t"] is not None])
+
+    def _add(self, items: list[dict]) -> None:
         if self._pending_use != self.use:
+            self._first += len(self._pending)
             self._pending = []  # what was left for another use isn't wanted now
             self._pending_use = self.use
         self._pending.extend(items)
         if len(self._pending) > MAX_PENDING:
-            self.counts["dropped"] += len(self._pending) - MAX_PENDING
-            self._pending = self._pending[-MAX_PENDING:]
+            n = len(self._pending) - MAX_PENDING + 1
+            gone, self._pending = self._pending[:n], self._pending[n:]
+            self.counts["dropped"] += n - bool(gone[0].get("gap"))
+            self._first += n - 1
+            # (a gap they begin with goes on: it's one stretch)
+            self._pending.insert(0, {"t": gone[0]["t"], "end_t": self._pending[0]["t"],
+                                     "gap": "the tracker couldn't be reached for too long"})
         if items:
             self.last_t = items[-1]["t"]
 
+    def _due(self) -> bool:
+        """Something to tell besides lines: it's away or back, how far it has read, or that it isn't read any more."""
+        if self._since is None:
+            return self._beat is not None
+        return self.use in STORED and (self._away != self._told or self._beat is None or time.monotonic() - self._beat >= BEAT_S)
+
     def _send(self) -> None:
-        while self._pending:
-            batch = self._pending[:POST_BATCH]
-            if self._pending_use == "bus":
+        while self._pending or self._due():
+            batch, away = self._pending[:POST_BATCH], self._away
+            since, all_of_it = self._since, len(batch) == len(self._pending)
+            if self._pending_use == "bus" and batch:
                 if self.a.post_events(batch, live=True, record=True) is None:
                     return
                 self.counts["frames"] += len(batch)
             else:
                 try:
                     r = self.post(f"{self.a.api_url}/api/modules/analyzer/lines",
-                                  json={"source": SOURCE, "lines": batch}, timeout=10)
+                                  json={"source": SOURCE, "lines": batch, "run": self.run, "first": self._first,
+                                        "away": away, "reading": None if since is None else
+                                        {"since": since, "upto": self.upto if all_of_it else None}}, timeout=10)
                     r.raise_for_status()
+                    self._told, self._beat = away, None if since is None else time.monotonic()
                 except httpx.HTTPError as e:
                     log.warning("UART lines not delivered: %s", e)
                     return
-                self.counts["lines"] += len(batch)
+                self.counts["lines"] += sum("gap" not in i for i in batch)
             del self._pending[:len(batch)]
+            self._first += len(batch)
 
     # what it tells the tracker ------------------------------------------------------------------------------
     def brief(self) -> str:

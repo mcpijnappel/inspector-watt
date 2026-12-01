@@ -4,6 +4,7 @@
   // chip; click a chip (its lane name, or its name in the key under the lanes) to pin it: it keeps its own lane while
   // the bus is closed. Hover a tick: what it was, and its moment shades in the chart. Decoded stretches of a
   // recording show as a light wash, ones the analyzer missed as hatching. Compare draws A's row over B's.
+  import { hatch } from '../lib/hatch';
   import { theme } from '../lib/theme.svelte';
   import { rows as toRows, type ChartScale, type Lane, type LaneMark, type LaneWindow, type Row } from '../lib/lanes';
 
@@ -65,11 +66,7 @@
       const a = Math.max(s.left, px(win.a, s)), b = Math.min(right, px(win.b, s));
       if (b <= a) continue;
       if (win.missed) {
-        ctx.save();
-        ctx.beginPath(); ctx.rect(a, 0, b - a, height); ctx.clip();
-        ctx.strokeStyle = css('--rec'); ctx.globalAlpha = 0.35; ctx.lineWidth = 1;
-        for (let x = a - height; x < b; x += 6) { ctx.beginPath(); ctx.moveTo(x, height); ctx.lineTo(x + height, 0); ctx.stroke(); }
-        ctx.restore();
+        hatch(ctx, a, 0, b - a, height, css('--rec'), 1.2, 0.35);
       } else {
         ctx.fillStyle = css('--sel');
         ctx.fillRect(a, 0, b - a, height);
@@ -163,7 +160,7 @@
         <button type="button" class="chip" class:pinned={pinned.includes(l.chip)} title="{l.title}: {pinned.includes(l.chip) ? 'unpin (back into the bus lane)' : 'pin: its own lane'}"
           onclick={() => togglePin(l.chip)}><i class="sq" style:background={l.color}></i>{l.label}</button>
       {/each}
-      {#if windows.some((x) => x.missed)}<span><i class="hatch"></i>not decoded</span>{/if}
+      {#if windows.some((x) => x.missed)}<span><i class="hatch"></i>not decoded or not stored</span>{/if}
       <span class="faint">click I2C / SPI to open its chips · click a chip to give it its own lane</span>
     </div>
   </div>

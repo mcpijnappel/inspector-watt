@@ -46,7 +46,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build --target test -t test-migrations api
-      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres test-migrations pytest -q tests/test_migrations.py tests/test_scratch.py tests/test_batteries.py tests/test_project_rules.py tests/test_no_current.py
+      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres test-migrations pytest -q tests/test_migrations.py tests/test_scratch.py tests/test_batteries.py tests/test_project_rules.py tests/test_no_current.py tests/test_removal.py
+      # what capture writes, with the api's schema
+      - run: docker build --target test -t test-store capture
+      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres -e MIGRATIONS=/migrations -v "$PWD/api/src/api/migrations:/migrations:ro" test-store pytest -q tests/test_store_db.py
 
   # tools/pst_flash.py runs on the user's machine: test it on the oldest and newest Python it supports. So does
   # host-setup/setup.sh (as root, in a container). The stand-alone compose file is made from compose.yaml.

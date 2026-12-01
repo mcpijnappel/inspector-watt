@@ -17,9 +17,11 @@ class LogLine:
     at: float  # host time (hostclock.now) of the line's first byte
     sample_idx: int | None  # timeline index at that moment (None: a source without a timeline)
     text: str
+    gap: dict | None = None  # not a line: from sample_idx to gap["end_idx"] lines were lost, gap["reason"] says why
 
     def to_dict(self) -> dict:
-        return {"source": self.source, "seq": self.seq, "wall": self.wall, "sample_idx": self.sample_idx, "text": self.text}
+        return {"source": self.source, "seq": self.seq, "wall": self.wall, "sample_idx": self.sample_idx, "text": self.text,
+                **({"gap": self.gap} if self.gap else {})}
 
 
 class LineSplitter:
@@ -60,6 +62,12 @@ class LineSplitter:
             return [line]
         return []
 
+    def flush(self) -> list[tuple[float, float, bytes]]:
+        """What came in of a line that won't go on (the port is gone)."""
+        out = [(*self._t_first, bytes(self._buf))] if self._buf else []
+        self._buf.clear()
+        return out
+
 
 def decode_line(raw: bytes) -> str:
     return raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -85,18 +93,30 @@ class LineLog:
             self._next_seq += 1
             return line
 
+    def add_gap(self, wall: float, at: float, start_idx: int, end_idx: int, reason: str) -> None:
+        """Lines of this stretch were lost (the source was away): an entry of its own, where the stretch begins."""
+        with self._lock:
+            text = f"[{(end_idx - start_idx) * 1e-5:.2f} s of the log are missing: {reason}]"
+            self._lines.append(LogLine(self.source, self._next_seq, wall, at, start_idx, text, {"end_idx": end_idx, "reason": reason}))
+            self._next_seq += 1
+
+    def gaps_in(self, start: int, end: int) -> list[LogLine]:
+        """The gaps that overlap timeline indices [start, end)."""
+        with self._lock:
+            return [ln for ln in self._lines if ln.gap and ln.sample_idx < end and ln.gap["end_idx"] > start]
+
     def seq_before(self, sample_idx: int) -> int:
         """Sequence number of the last line that arrived before timeline index `sample_idx`."""
         with self._lock:
             for line in reversed(self._lines):
-                if line.sample_idx is not None and line.sample_idx < sample_idx:
+                if not line.gap and line.sample_idx is not None and line.sample_idx < sample_idx:
                     return line.seq
             return (self._lines[0].seq - 1) if self._lines else self._next_seq - 1
 
     def any_in(self, start: int, end: int) -> bool:
         """A line that came in during timeline indices [start, end)?"""
         with self._lock:
-            return any(ln.sample_idx is not None and start <= ln.sample_idx < end for ln in self._lines)
+            return any(not ln.gap and ln.sample_idx is not None and start <= ln.sample_idx < end for ln in self._lines)
 
     def after(self, seq: int, limit: int = 1000) -> list[LogLine]:
         with self._lock:

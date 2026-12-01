@@ -4,6 +4,7 @@
   import { fmtRel, fmtSpanMs } from '../lib/format';
   import type { ChartScale } from '../lib/lanes';
   import type { Range } from '../lib/live.svelte';
+  import { hatch } from '../lib/hatch';
   import { theme } from '../lib/theme.svelte';
   import type { ChartBand, ChartCursor, StripRow } from '../lib/types';
 
@@ -118,6 +119,10 @@
         ctx.fillStyle = b.color;
         // a hair between two phases, so neighbours of one colour stay apart
         ctx.fillRect(s[0], y + 5, Math.max(1, s[1] - s[0] - (s[1] - s[0] > 4 ? 1 : 0)), rowH - 11);
+      }
+      for (const g of r.gaps ?? []) {
+        const s = clip(g.a, Math.max(g.b, g.a + ((view.b - view.a) * 3) / plotW));
+        if (s) hatch(ctx, s[0], y + 4, s[1] - s[0], rowH - 9, css('--rec'));
       }
       ctx.fillStyle = css('--accent');
       let last = -Infinity;

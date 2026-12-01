@@ -126,13 +126,30 @@ class ModuleEventIn(BaseModel):
 
 class ModuleLineIn(BaseModel):
     t: float  # unix time (this machine's clock) of the line's first byte
-    text: str = Field(max_length=4096)
+    text: str = Field("", max_length=4096)
+    gap: str | None = Field(None, min_length=1, max_length=300)  # not a line: what came from t to end_t is lost, and why
+    end_t: float | None = None
+
+
+class ReadingIn(BaseModel):
+    since: float  # unix times
+    upto: float | None = None
+
+
+class AwayIn(BaseModel):
+    since: float  # unix time
+    reason: str = Field(min_length=1, max_length=300)
 
 
 class ModuleLinesIn(BaseModel):
     source: str = Field(min_length=3, max_length=60, pattern=r"^[a-z0-9_-]+:[a-z0-9_-]+$")  # "analyzer:uart0"
     label: str | None = Field(None, max_length=60)  # what the module calls it (its manifest)
     lines: list[ModuleLineIn] = Field(max_length=2000)
+    # the module's run and the number of the first line in it: lines sent again aren't added twice
+    run: str | None = Field(None, max_length=40)
+    first: int = Field(0, ge=0)
+    away: AwayIn | None = None  # it can't read the source now
+    reading: ReadingIn | None = None  # since when this run of it reads the source and how far it got; None: it doesn't
 
 
 class StreamIn(BaseModel):
@@ -413,7 +430,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         """Lines a module decoded (the analyzer's UART pin): into its source's log, on the timeline. Stored with
         a recording when the source's use is main or extra."""
         src = device_call(svc.external, body.source, body.label)
-        return src.push([ln.model_dump() for ln in body.lines])
+        return src.push([ln.model_dump() for ln in body.lines], body.run, body.first,
+                        body.away and body.away.model_dump(), body.reading and body.reading.model_dump())
 
     # serial sources: the UART adapter, the board's USB, modules' (sources.py) ------------------------------
     def source(sid: str):

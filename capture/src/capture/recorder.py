@@ -29,6 +29,7 @@ from typing import Callable
 import numpy as np
 
 from .clockpoints import ClockPoints
+from .modules import is_bus_message
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
 from .rawstore import write_segment
 from .ringbuffer import RingBuffer
@@ -39,6 +40,10 @@ log = logging.getLogger(__name__)
 BIN = 1000  # samples per 10 ms bucket
 SEGMENT = 60 * SAMPLE_RATE_HZ  # max raw file length (1 min)
 MAX_BINS_PER_TICK = 6000  # 60 s; limits the work per tick when catching up
+# Bus messages that weren't stored are marked by the stretch (bus_window) their module sends after them; a module that
+# sends none (the UART as a bus) gets one of its own after this long, or when it's this long.
+UNSTORED_WAIT_S = 20.0
+UNSTORED_MAX_S = 60.0
 
 
 @dataclass
@@ -179,6 +184,8 @@ class SessionRecorder:
         self.state = RecorderState()
         self.stop_at: int | None = None  # set when saving a fixed range from the buffer
         self._wake: _Wake | None = None
+        self._unstored: dict[tuple[str, str], list[int]] = {}  # (module, kind) -> the stream indexes not stored since
+        self._bus_low = False  # the disk is (almost) full: bus messages aren't stored
         self._notes: list[dict] = []
         self._notes_lock = threading.Lock()
         self._hold_bins = max(1, round(cfg.hold_s * SAMPLE_RATE_HZ / BIN))
@@ -253,7 +260,7 @@ class SessionRecorder:
         if not self.current:
             limit = ring.end if self.stop_at is None else min(ring.end, self.stop_at)
             self.cursor += max(0, limit - self.cursor) // BIN * BIN
-            return self._finish_tick(batch)
+            return self._finish_tick(batch, final)
 
         if self.cursor < ring.start:  # fell behind the ring buffer (or a very long dropout)
             new = ring.start + (-(ring.start - self.s0)) % BIN
@@ -286,20 +293,80 @@ class SessionRecorder:
             self._open_gap(batch)
 
         self._write_raw(batch, final)
-        return self._finish_tick(batch)
+        return self._finish_tick(batch, final)
 
-    def _finish_tick(self, batch: dict) -> dict:
+    def _finish_tick(self, batch: dict, final: bool = False) -> dict:
         """What every recording has, with or without current: lines, events from outside, progress, the clock."""
         self._collect_lines(batch)
-        with self._notes_lock:
-            notes, self._notes = self._notes, []
-        for n in notes:
-            batch["events"].append(self._event(n["kind"], n["start"], n["end"], data=n["data"], module=n.get("module")))
+        if final:
+            self._last_log_gaps(batch)
+        self._take_notes(batch, final)
         batch["progress"] = (self.processed_samples, self.charge_c if self.current else None, self.measured_s)
         if self._clock_changed:
             self._clock_changed = False
             batch["clock"] = [list(p) for p in self.clock.points]
         return batch
+
+    def late(self, final: bool = False) -> dict:
+        """Events that came in after the recording stopped (a module decodes its last part a moment later)."""
+        batch = new_batch()
+        self._take_notes(batch, final)
+        return batch
+
+    def _take_notes(self, batch: dict, final: bool) -> None:
+        """The events from outside. Bus messages aren't stored while the disk is (almost) full, like raw data: the
+        stretch they're in is marked as missed instead, with the reason."""
+        with self._notes_lock:
+            notes, self._notes = self._notes, []
+        if any(is_bus_message(n) for n in notes):
+            free = shutil.disk_usage(self.data_dir).free
+            if free < self.min_free_bytes and not self._bus_low:
+                first = next(n for n in notes if is_bus_message(n))
+                batch["events"].append(self._event("low_disk", first["start"], None, data={"skipped": "bus messages"}))
+                log.error("session %d: disk almost full, bus messages are no longer stored", self.session_id)
+            self._bus_low = free < self.min_free_bytes
+        for n in notes:
+            data = n["data"]
+            if self._bus_low and is_bus_message(n):
+                span = self._unstored.setdefault((n["module"], n["kind"]), [n["start"], n["start"]])
+                span[1] = max(span[1], n["end"] or n["start"])
+                continue
+            if n["kind"] == "bus_window" and n["module"] and n["end"] is not None:
+                lost = [k for k, (a, _) in self._unstored.items() if k[0] == n["module"] and n["start"] <= a < n["end"]]
+                if lost:
+                    data = self._not_stored(data)
+                    for k in lost:
+                        del self._unstored[k]
+            batch["events"].append(self._event(n["kind"], n["start"], n["end"], data=data, module=n.get("module")))
+        for (module, kind), (a, b) in list(self._unstored.items()):
+            if final or (self.cursor - b) * SAMPLE_PERIOD_S > UNSTORED_WAIT_S or (b - a) * SAMPLE_PERIOD_S > UNSTORED_MAX_S:
+                batch["events"].append(self._event("bus_window", a, b, data=self._not_stored(), module=module))
+                del self._unstored[module, kind]
+
+    def _not_stored(self, data: dict | None = None) -> dict:
+        why = f"less than {self.min_free_bytes / 2**30:g} GB was free on the disk"
+        return {**(data or {}), "label": f"bus not stored: {why}", "messages": 0, "missed": why, "not_stored": True}
+
+    def _log_gap(self, batch: dict, src: Source, start: int, end: int, reason: str) -> None:
+        """A stretch of a source's log that's lost, as far as it's in this recording."""
+        start = max(start, self.first)
+        if self.stop_at is not None:
+            end = min(end, self.stop_at)
+        if end > start:
+            batch["events"].append(self._event("log_gap", start, end, data={"source": src.id, "label": src.label, "reason": reason}))
+
+    def _last_log_gaps(self, batch: dict) -> None:
+        """The recording ends (here): a source that's away is until here. And a piece of the live buffer has the gaps
+        that reach into it."""
+        for src in list(self.sources.values()):
+            if src.use not in STORED_USES:
+                continue
+            if self.stop_at is not None:
+                for ln in src.log.gaps_in(self.first, self.stop_at):
+                    self._log_gap(batch, src, ln.sample_idx, ln.gap["end_idx"], ln.gap["reason"])
+            away = src.away
+            if away:
+                self._log_gap(batch, src, away[0], self.cursor, away[3])
 
     def _open_gap(self, batch: dict) -> None:
         """The recording ends (here) while the meter gives no samples: its gap ends here too."""
@@ -315,6 +382,8 @@ class SessionRecorder:
         batch = self.tick()
         self._end_wake(batch, self.cursor, truncated=True)
         self._open_gap(batch)
+        self._last_log_gaps(batch)
+        self._take_notes(batch, final=True)
         self._write_raw(batch, final=True)
         return batch
 
@@ -414,6 +483,10 @@ class SessionRecorder:
             if self.stop_at is not None:  # fixed range: only the lines that belong to it
                 lines = [ln for ln in lines if ln.sample_idx is not None and self.s0 <= ln.sample_idx < self.stop_at]
             for ln in lines:
+                if ln.gap:
+                    if self.stop_at is None:  # (a fixed range: _last_log_gaps)
+                        self._log_gap(batch, src, ln.sample_idx, ln.gap["end_idx"], ln.gap["reason"])
+                    continue
                 wall = datetime.fromtimestamp(ln.wall, timezone.utc)
                 if ln.sample_idx is not None:
                     si = ln.sample_idx - self.s0

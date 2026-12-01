@@ -318,6 +318,8 @@ class Analyzer:
                 "description": "Decodes I2C, SPI and a UART on the board's pins next to the current (sigrok).",
                 "health": self.health(), "settings": SETTINGS, "events": EVENTS, "provides": self.provides(),
                 "tools": TOOLS,
+                # its settings (the wiring) aren't known yet, so neither is what it provides
+                **({} if self.settings_loaded else {"starting": True}),
                 "instances": [{"id": "1", "backend": "sigrok", "driver": self.driver, "device": d} for d in self.devices[:1]]}
 
 

@@ -381,3 +381,21 @@ def test_a_recording_without_current_is_decoded_whole(monkeypatch):
     a, f, sent = follower(sig, monkeypatch, record="off")
     f.step(rec(current=False))
     assert sent == [] and f.session is None
+
+
+def test_what_came_before_the_stream_stopped_isnt_decoded_as_new(monkeypatch):
+    """The ring keeps the samples of the run before; their times went with it, and they'd be decoded again at wrong ones."""
+    sig = i2c(SHT40_READ, idle=100_000) + IDLE
+    import pst_analyzer.follow as fw
+    monkeypatch.setattr(fw, "PIECE_S", 0.07)
+    a, f, sent = follower(sig, monkeypatch, record="all")
+    f.step(rec())
+    assert len([i for i in sent if i["kind"] == "i2c"]) == 2
+    s = a.streamer
+    sent.clear()
+    s.timing, s.ring.base = Timing(1_000_000), s.ring.end  # the stream is back 5 s later (Streamer._run)
+    s.ring.end += 1
+    s.timing.observe(1005.0, s.ring.end)
+    f.step(rec(processed_t=1005.6))
+    assert [i["kind"] for i in sent] == ["bus_window"] and "left" in sent[0]["data"]["missed"]
+    assert sent[0]["t"] == pytest.approx(1000.35, abs=0.08) and sent[0]["end_t"] == pytest.approx(1005.0, abs=1e-3)

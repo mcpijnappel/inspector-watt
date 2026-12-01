@@ -247,14 +247,15 @@ async def search_log(
 @mcp.tool()
 async def list_events(
     session_id: SessionId,
-    kind: Annotated[str | None, Field(description="e.g. wake, gap, reset, flash, power_on, power_off, dut_restore, dut_not_restored, battery, battery_end")] = None,
+    kind: Annotated[str | None, Field(description="e.g. wake, gap, reset, flash, power_on, power_off, dut_restore, dut_not_restored, log_gap, low_disk, battery, battery_end")] = None,
     start_s: StartS = None, end_s: EndS = None,
     limit: Annotated[int, Field(ge=1, le=2000)] = 100,
 ) -> dict:
     """Events recorded during a session: wakes (current above the wake threshold), data gaps, unexpected board
     resets (from the serial log: brownout, watchdog, crash, software reset, power lost; with the log line before
     it), firmware flashes by the tracker (data: project, version, git, host, result; resets during them are
-    expected), battery-emulation voltage steps, board power changes, ..."""
+    expected), battery-emulation voltage steps, board power changes, stretches where lines of a log were lost because
+    its source was away (log_gap; data: source, label, reason), ..."""
     ev = await api.get(f"/api/sessions/{session_id}/events", kind=kind, start_s=start_s, end_s=end_s, limit=limit + 1)
     return {"events": ev[:limit], "more": len(ev) > limit}
 
@@ -787,7 +788,7 @@ async def session_bus(
     I2C switch, uart), kind (reg = register read, set = register write, cmd = command and its answer, probe, read,
     write, spi, uart), the register or command name and readings from the sensor library, and the bytes (a UART
     frame: text, or hex). The same message repeated in a row is one entry with times, every_ms and the last
-    reading. decoded.missed: stretches the analyzer couldn't decode (and why)."""
+    reading. decoded.missed: stretches the analyzer couldn't decode, or that weren't stored (and why)."""
     if cycle is not None:
         c = await api.get(f"/api/sessions/{session_id}/cycles", type=cycle_type, index=cycle)
         start_s, end_s = c["start_s"], c["end_s"]

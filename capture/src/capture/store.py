@@ -10,9 +10,12 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .modules import is_bus_message
 from .signals import has_current
 
 log = logging.getLogger(__name__)
+
+COPY_ROWS = 20_000  # bus messages per COPY: each stays well within the statement timeout
 
 
 class StoreUnavailable(RuntimeError):
@@ -97,10 +100,14 @@ class Store:
         self._run(lambda c: c.execute("DELETE FROM raw_segments WHERE id = ANY(%s)", (ids,)))
 
     # recorder output -------------------------------------------------------------------------------------
-    def write_batch(self, session_id: int, batch: dict) -> None:
-        """Write everything the recorder produced in one transaction (all or nothing, so retries are safe)."""
+    def write_batch(self, session_id: int, batch: dict) -> bool:
+        """Write everything the recorder produced in one transaction (all or nothing, so retries are safe). False: the
+        session was deleted meanwhile, nothing is written."""
         def q(c: psycopg.Connection):
             with c.transaction(), c.cursor() as cur:
+                # Locked until this is written, so it can't be deleted in between (its rows would stay behind).
+                if cur.execute("SELECT 1 FROM sessions WHERE id = %s FOR KEY SHARE", (session_id,)).fetchone() is None:
+                    return False
                 if batch["rollups"]:
                     cur.executemany(
                         "INSERT INTO rollup_10ms (session_id, ts, i_min, i_max, i_sum, n, logic) "
@@ -109,12 +116,27 @@ class Store:
                     cur.executemany(
                         "INSERT INTO log_lines (session_id, source, ts, sample_idx, wall, text) "
                         "VALUES (%s, %s, %s, %s, %s, %s)", batch["lines"])
+                bus = [ev for ev in batch["events"] if is_bus_message(ev)]
                 for ev in batch["events"]:
+                    if is_bus_message(ev):
+                        continue
                     cur.execute(
                         "INSERT INTO events (session_id, kind, start_idx, end_idx, ts, end_ts, peak_a, mean_a, "
                         "charge_c, data, module) VALUES (%(session_id)s, %(kind)s, %(start_idx)s, %(end_idx)s, %(ts)s, "
                         "%(end_ts)s, %(peak_a)s, %(mean_a)s, %(charge_c)s, %(data)s, %(module)s)",
                         {**ev, "session_id": session_id, "data": Jsonb(ev.get("data", {})), "module": ev.get("module")})
+                for i in range(0, len(bus), COPY_ROWS):
+                    with cur.copy("COPY bus_messages (session_id, ts, module, kind, start_idx, end_idx, data) FROM STDIN") as copy:
+                        copy.set_types(["int8", "timestamptz", "text", "text", "int8", "int8", "jsonb"])
+                        for ev in bus[i:i + COPY_ROWS]:
+                            copy.write_row((session_id, ev["ts"], ev["module"], ev["kind"], ev["start_idx"], ev["end_idx"],
+                                            Jsonb(ev["data"])))
+                counts = count_events(batch["events"])
+                if counts:
+                    cur.executemany(
+                        "INSERT INTO event_counts AS c (session_id, module, kind, n, missed) VALUES (%s, %s, %s, %s, %s) "
+                        "ON CONFLICT (session_id, module, kind) DO UPDATE SET n = c.n + excluded.n, missed = c.missed + excluded.missed",
+                        [(session_id, module, kind, n, missed) for (module, kind), (n, missed) in counts.items()])
                 for seg in batch["segments"]:
                     cur.execute(
                         "INSERT INTO raw_segments (session_id, kind, start_idx, n_samples, path, bytes) "
@@ -126,4 +148,15 @@ class Store:
                                 "WHERE id = %s", (n_samples, charge, measured[0] if measured else None, session_id))
                 if batch.get("clock") is not None:
                     cur.execute("UPDATE sessions SET clock_points = %s WHERE id = %s", (Jsonb(batch["clock"]), session_id))
-        self._run(q)
+                return True
+        return self._run(q)
+
+
+def count_events(events: list[dict]) -> dict[tuple[str, str], list[int]]:
+    """{(module, kind): [how many, of them missed stretches]}, as event_counts keeps them."""
+    out: dict[tuple[str, str], list[int]] = {}
+    for ev in events:
+        n = out.setdefault(((ev.get("module") or "").split(":")[0], ev["kind"]), [0, 0])
+        n[0] += 1
+        n[1] += ev["kind"] == "bus_window" and "missed" in (ev.get("data") or {})
+    return out

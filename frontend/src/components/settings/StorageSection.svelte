@@ -20,6 +20,13 @@
     }
   }
   $effect(() => void load());
+  // while deleted sessions are being removed: until that line can go
+  const removing = $derived((st?.removing ?? 0) > 0);
+  $effect(() => {
+    if (!removing) return;
+    const t = setInterval(() => void api.storage().then((x) => (st = x)).catch(() => {}), 3000);
+    return () => clearInterval(t);
+  });
   const minChanged = $derived(st != null && parseFloat(minGb.replace(',', '.')) !== st.min_free_gb);
   async function saveMin(e: SubmitEvent) {
     e.preventDefault();
@@ -53,21 +60,22 @@
       <div class="nums">
         <div><div class="label">Free</div><div class="big mono">{fmtBytes(d.free_bytes)}</div><div class="sub">of {fmtBytes(d.total_bytes)}</div></div>
         <div><div class="label">Raw data</div><div class="big mono">{fmtBytes(st.raw_bytes)}</div><div class="sub">Parquet files</div></div>
-        <div><div class="label">Database</div><div class="big mono">{st.database_bytes != null ? fmtBytes(st.database_bytes) : '–'}</div><div class="sub">summaries, logs, events</div></div>
+        <div><div class="label">Database</div><div class="big mono">{st.database_bytes != null ? fmtBytes(st.database_bytes) : '–'}</div><div class="sub">summaries, logs, events, bus messages</div></div>
       </div>
       <div class="bar" role="img" aria-label="Disk: {fmtBytes(d.used_bytes)} used of {fmtBytes(d.total_bytes)}">
         <span class="used" style:width="{pct(d.used_bytes - st.raw_bytes, d.total_bytes)}%"></span>
         <span class="raw" style:width="{pct(st.raw_bytes, d.total_bytes)}%"></span>
-        {#if minFree}<i class="limit" style:left="{100 - pct(minFree, d.total_bytes)}%" title="Raw writing stops below {st.min_free_gb} GB free"></i>{/if}
+        {#if minFree}<i class="limit" style:left="{100 - pct(minFree, d.total_bytes)}%" title="Raw data and bus messages stop below {st.min_free_gb} GB free"></i>{/if}
       </div>
       <div class="legend small">
         <span><i class="sw used"></i>other files</span><span><i class="sw raw"></i>raw data</span>
-        {#if minFree}<span><i class="sw limit"></i>raw writing stops below {st.min_free_gb} GB free (Keep free, below)</span>{/if}
+        {#if minFree}<span><i class="sw limit"></i>raw data and bus messages stop below {st.min_free_gb} GB free (Keep free, below)</span>{/if}
       </div>
+      {#if st.removing}<p class="muted small" role="status">Removing the data of {st.removing} deleted session{st.removing === 1 ? '' : 's'}. The space is free when that is done.</p>{/if}
       <p class="faint small">Detail keeps every sample (about 0.7 GB per busy hour); soak keeps 10 ms summaries plus raw data around wakes.</p>
       <form class="keep" onsubmit={saveMin}>
         <div class="txt"><strong>Keep free</strong>
-          <span class="muted small">Recordings stop writing raw data below this much free disk (their summaries and logs go on).{saved ? ' Saved.' : ''}</span></div>
+          <span class="muted small">Recordings stop writing raw data and bus messages below this much free disk (their summaries and logs go on).{saved ? ' Saved.' : ''}</span></div>
         <span class="input-unit"><input type="text" inputmode="decimal" bind:value={minGb} oninput={() => (saved = false)} aria-label="Keep this many GB free" size="5" /><span class="muted">GB</span></span>
         <button class="btn small" type="submit" disabled={!minChanged}>Save</button>
       </form>

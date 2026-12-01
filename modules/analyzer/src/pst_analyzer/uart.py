@@ -151,9 +151,18 @@ class Framer:
     def clear(self) -> None:
         self._buf.clear()
 
+    def cut(self) -> list[Frame]:
+        """What's read of an unfinished one: the rest won't come (the stream stopped)."""
+        return [self._take()] if self._buf else []
+
     @property
     def pending(self) -> int:
         return len(self._buf)
+
+    @property
+    def start(self) -> int:
+        """Sample of the first byte of the unfinished one."""
+        return self._start
 
     def _take(self) -> Frame:
         f = Frame(self._start, self._end, bytes(self._buf))

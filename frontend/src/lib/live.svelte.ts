@@ -16,13 +16,14 @@ const POINTS = 1500; // bins across the visible window
 const MAX_LINES = 2000;
 export const BUFFER_S = 300;
 
-export type LiveLine = LogLine & { x: number | null };
+export type LiveLine = Omit<LogLine, 'gap'> & { x: number | null; gap?: { end: number; reason: string } };
 export type Range = { a: number; b: number }; // stream seconds
 
 type CurrentMsg = { type: 'current'; generation: number; start: number; bin_samples: number; min: (number | null)[]; max: (number | null)[]; mean: (number | null)[] };
 type LinesMsg = { type: 'lines'; source: string; lines: LogLine[] };
 type StatusMsg = { type: 'status'; flash?: Status['flash'] } & Pick<Status, 'instruments' | 'meter' | 'power' | 'sources' | 'main_log'>;
 const NO_LINES: LiveLine[] = [];
+const toLive = ({ gap, ...l }: LogLine): LiveLine => ({ ...l, ...(gap ? { gap: { end: gap.end_idx * PERIOD, reason: gap.reason } } : {}), x: l.sample_idx == null ? null : l.sample_idx * PERIOD });
 
 const idx = (s: number) => Math.round(s / PERIOD);
 
@@ -338,7 +339,7 @@ class LiveStore {
     // the WebSocket may have brought newer lines meanwhile: these go in front of them
     const have = this.logs[source] ?? NO_LINES;
     const first = have[0]?.seq ?? Infinity;
-    const older = lines.filter((l) => l.seq < first).map((l) => ({ ...l, x: l.sample_idx == null ? null : l.sample_idx * PERIOD }));
+    const older = lines.filter((l) => l.seq < first).map(toLive);
     if (!have.length) return this.addLines(source, lines);
     const all = older.concat(have);
     this.logs = { ...this.logs, [source]: all.length > MAX_LINES ? all.slice(all.length - MAX_LINES) : all };
@@ -408,7 +409,7 @@ class LiveStore {
     const fresh = lines.filter((l) => l.seq > seen);
     if (!fresh.length) return;
     this.seqs[source] = fresh[fresh.length - 1].seq;
-    const add = fresh.map((l) => ({ ...l, x: l.sample_idx == null ? null : l.sample_idx * PERIOD }));
+    const add = fresh.map(toLive);
     const all = (this.logs[source] ?? NO_LINES).concat(add);
     this.logs = { ...this.logs, [source]: all.length > MAX_LINES ? all.slice(all.length - MAX_LINES) : all };
   }

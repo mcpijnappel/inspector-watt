@@ -17,6 +17,7 @@
   import { liveCycles } from '../lib/livecycles.svelte';
   import { otherColor } from '../lib/palette';
   import { hasCurrent, lateMeter, recordsNoCurrent } from '../lib/signals';
+  import { gapSpans } from '../lib/loggaps';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
   import { usb } from '../lib/usb.svelte';
   import type { ChartBand, ChartCursor, StripRow } from '../lib/types';
@@ -91,12 +92,13 @@
     const running = f.end_idx == null;
     return [{ a: f.start_idx * PERIOD, b: (f.end_idx ?? end) * PERIOD, label: running ? 'flashing…' : `flash ${f.meta.version ?? ''}`.trim() }];
   });
+  const gaps = $derived(gapSpans(live.lines));
   const markers = $derived.by(() => {
     void live.version;
     const x0 = live.x[0] ?? Infinity;
     const x1 = live.x[live.x.length - 1] ?? -Infinity;
     const out: number[] = [];
-    for (const l of live.lines) if (l.x != null && l.x >= x0 && l.x <= x1) out.push(l.x);
+    for (const l of live.lines) if (!l.gap && l.x != null && l.x >= x0 && l.x <= x1) out.push(l.x);
     return out;
   });
 
@@ -118,9 +120,9 @@
         if (b > v.a && a < v.b) spans.push({ a, b, color: lc!.rules[rule]?.color ?? otherColor(), label: lc!.rules[rule]?.name });
       });
     }
-    const ticksOf = (lines: LiveLine[]) => lines.filter((l) => l.x != null && l.x >= v.a && l.x <= v.b).map((l) => l.x as number);
-    return [...(lc?.rules.length ? [{ label: 'phases', spans }] : []), { label: 'log', ticks: markers },
-      ...otherLogs.filter((s) => s.use === 'extra').map((s) => ({ label: s.label, ticks: ticksOf(live.logs[s.id] ?? []) }))];
+    const ticksOf = (lines: LiveLine[]) => lines.filter((l) => !l.gap && l.x != null && l.x >= v.a && l.x <= v.b).map((l) => l.x as number);
+    return [...(lc?.rules.length ? [{ label: 'phases', spans }] : []), { label: 'log', ticks: markers, gaps },
+      ...otherLogs.filter((s) => s.use === 'extra').map((s) => ({ label: s.label, ticks: ticksOf(live.logs[s.id] ?? []), gaps: gapSpans(live.logs[s.id] ?? []) }))];
   });
   const cyclesInView = $derived(lc?.profile ? lc.cycles.filter((c) => c.end_t > stripView.a && c.t < stripView.b).length : null);
   const linesIn = (a: number, b: number) => live.lines.filter((l) => l.x != null && l.x >= a && l.x < b).length;
@@ -185,6 +187,10 @@
   // The tab actually shown: a saved tab falls back to the main log when its source isn't there (or is the main log).
   const shownTab = $derived(usb.tab === 'usb' && st?.sources.usb ? 'usb' : otherLogs.some((s) => s.id === usb.tab) ? usb.tab : 'main');
   const shownSrc = $derived(shownTab === 'main' || shownTab === 'usb' ? mainSrc : st?.sources[shownTab]);
+  function pickLine(l: LiveLine) {
+    if (l.gap && l.x != null) void live.select({ a: l.x, b: l.gap.end });
+    else selected = selected?.seq === l.seq && selected.source === l.source ? null : l;
+  }
   const shownLines = $derived(shownTab === 'main' || shownTab === 'usb' ? live.lines : live.logs[shownTab] ?? []);
   $effect(() => { if (shownTab !== 'main' && shownTab !== 'usb') void live.fill(shownTab); });
   const manyTabs = $derived(!!st?.sources.usb || otherLogs.length > 0);
@@ -331,7 +337,7 @@
       {#if live.message}<div class="info">{live.message}</div>{/if}
 
       <div class="chartwrap">
-        <CurrentChart x={live.x} mn={live.mn} mx={live.mx} avg={live.avg} version={live.version} {log} {markers} {cursor} {showBand} {showAvg} highlights={[...flashHighlights, ...busHighlight]}
+        <CurrentChart x={live.x} mn={live.mn} mx={live.mx} avg={live.avg} version={live.version} {log} {markers} {gaps} {cursor} {showBand} {showAvg} highlights={[...flashHighlights, ...busHighlight]}
           selection={live.selection} onselect={(r) => live.select(r)} endLabel={live.paused ? 'end' : 'now'} height={400}
           label="Current over time" onscale={(sc) => (scale = sc)} />
         {#if lanes.length}<ChipLanes {lanes} {scale} lit={busLit} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in this window" />{/if}
@@ -352,7 +358,7 @@
       {#if shownTab === 'usb'}
         <UsbConsole head={logTabs} />
       {:else}
-      <LogPanel lines={shownLines} selected={selected && selected.source === shownLines[0]?.source ? selected.seq : null} onselect={(l) => (selected = selected?.seq === l.seq && selected.source === l.source ? null : l)}
+      <LogPanel lines={shownLines} selected={selected && selected.source === shownLines[0]?.source ? selected.seq : null} onselect={pickLine}
         timeOf={(l) => fmtClock(l.wall)} follow={!live.paused} status={statusOf(shownSrc, shownLines.length)} head={manyTabs ? logTabs : undefined}
         empty={shownTab === 'main' ? 'No serial data yet' : 'No lines from this source yet'} />
       {/if}

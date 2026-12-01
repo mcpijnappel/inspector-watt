@@ -15,9 +15,10 @@
   import PhaseTable from '../components/PhaseTable.svelte';
   import RulesEditor from '../components/RulesEditor.svelte';
   import WhatIf from '../components/WhatIf.svelte';
-  import { api, moduleBadges, type BatteryForm, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
+  import { api, moduleBadges, type BatteryForm, type BusWindow, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
   import TimelineStrip from '../components/TimelineStrip.svelte';
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
+  import { gapSpans, withGaps } from '../lib/loggaps';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import { hasCurrent } from '../lib/signals';
@@ -63,11 +64,12 @@
   let linesCapped = $state(false);
   let selected = $state<LiveLine | null>(null);
   let events = $state<SessionEvent[]>([]);
+  let logGaps = $state.raw<SessionEvent[]>([]);
   let eventTab = $state<'wake' | 'other'>('wake');
 
   // the logic analyzer's messages stored with the session, for what the chart shows
   let busEvents = $state.raw<BusEvent[]>([]);
-  let busWindows = $state.raw<{ start_idx: number; end_idx: number | null; messages: number; missed?: string }[]>([]);
+  let busWindows = $state.raw<BusWindow[]>([]);
   let busMore = $state(false);
   let busChips = $state<Chips>({});
   let busShade = $state<{ a: number; b: number; label: string } | null>(null);
@@ -160,6 +162,8 @@
     const done = busWindows.filter((w) => !w.missed).length, missed = busWindows.length - done;
     return `stored with the recording${busWindows.length ? ` · ${done} stretch${done === 1 ? '' : 'es'} decoded here${missed ? `, ${missed} missed` : ''}` : ''}`;
   });
+  const noBusText = (w: BusWindow) => (w.not_stored ? `No bus messages here. This part wasn't stored: ${w.missed}${w.missed?.includes('disk') ? ' (Settings › Storage)' : ''}.`
+    : `No bus messages here. The analyzer couldn't decode this part: ${w.missed}.`);
   const busSource = $derived<BusSource>({
     events: busEvents,
     chips: busChips,
@@ -168,7 +172,7 @@
     status: decodedText,
     summary: `${busEvents.length}${busMore ? '+ (the first ones: zoom in for all)' : ''} messages in view`,
     empty: busWindows.some((w) => w.missed)
-      ? `No bus messages here. The analyzer couldn't decode this part: ${busWindows.find((w) => w.missed)?.missed}.`
+      ? noBusText(busWindows.find((w) => w.missed)!)
       : busWindows.length ? 'No bus traffic in this part of the recording (the analyzer decoded it, the bus was quiet).'
         : !cur ? 'Nothing decoded in this part of the recording.' : 'Nothing decoded in this part of the recording (only around wakes, see Settings → Modules: Decode in recordings).',
     board: s ? boardOf(s) ?? undefined : undefined,
@@ -190,7 +194,7 @@
   const wholeView = $derived(view.a <= 1e-3 && view.b >= duration - 1e-3);
   const wakes = $derived(events.filter((e) => e.kind === 'wake'));
   // Resets come grouped from the session (one row per group), not one row each.
-  const others = $derived(events.filter((e) => e.kind !== 'wake' && e.kind !== 'reset'));
+  const others = $derived([...events.filter((e) => e.kind !== 'wake' && e.kind !== 'reset' && e.kind !== 'log_gap'), ...logGaps]);
   const resets = $derived(s?.resets ?? { count: 0, groups: [] });
   const resetTimes = $derived(resets.groups.flatMap((g) => g.times));
   /** Which reset of each group a click on its row shows next. */
@@ -233,6 +237,13 @@
   });
   const voltage = $derived(!cur ? '' : typeof s?.config.voltage_mv === 'number' ? `${((s.config.voltage_mv as number) / 1000).toFixed(2)} V` : 'voltage not set by this session');
 
+  async function loadEvents() {
+    // the log's gaps on their own: a long recording has more wakes than one answer holds
+    const [e, g] = await Promise.all([api.events(id).catch(() => null), s?.events.log_gap ? api.events(id, 'log_gap').catch(() => null) : []]);
+    if (e) events = e;
+    if (g) logGaps = g;
+  }
+
   async function loadSession(first = false) {
     try {
       const prevDur = s?.duration_s ?? 0;
@@ -248,7 +259,7 @@
         void loadView();
         void loadOverview();
         if (hasCurrent(s)) api.sessionStats(id).then((t) => (total = t)).catch(() => {});
-        api.events(id).then((e) => (events = e)).catch(() => {});
+        void loadEvents();
         void loadPhases();
       } else if (s.status === 'running') {
         if (Date.now() - lastPhaseLoad > 15000) void loadPhases();
@@ -259,7 +270,7 @@
         }
         void loadOverview();
         api.sessionStats(id).then((t) => (total = t)).catch(() => {});
-        api.events(id).then((e) => (events = e)).catch(() => {});
+        void loadEvents();
       }
     } catch (e) {
       error = (e as Error).message;
@@ -385,6 +396,18 @@
   }
 
   const markers = $derived(lines.map((l) => l.x).filter((x): x is number => x != null));
+  // where lines of the log on this page (the main one) were lost, among the lines in view
+  const gapRows = $derived.by<LiveLine[]>(() => {
+    const until = linesCapped ? (lines.at(-1)?.x ?? view.b) : view.b;
+    return logGaps.filter((e) => e.data.source === s?.config.main_log && e.end_t != null && e.end_t > view.a && e.t < until)
+      .map((e, i) => ({ source: String(e.data.source), seq: -1 - i, wall: 0, sample_idx: null, text: '', x: e.t, gap: { end: e.end_t!, reason: str(e.data.reason) } }));
+  });
+  const shownLines = $derived(withGaps(lines, gapRows));
+  const gaps = $derived(gapSpans(gapRows));
+  function pickLine(l: LiveLine) {
+    if (l.gap && l.x != null) void select({ a: Math.max(0, l.x), b: Math.min(duration, l.gap.end) });
+    else selected = selected?.seq === l.seq ? null : l;
+  }
 
   // phases -----------------------------------------------------------------------------------------------------
   const rules = $derived(phasesRes?.profile?.rules ?? []);
@@ -421,7 +444,7 @@
     for (const c of inView) for (const p of c.phases) if (p[2] > view.a && p[1] < view.b) out.push({ a: p[1], b: p[2], color: rules[p[0]]?.color ?? otherColor(), label: rules[p[0]]?.name });
     return out;
   });
-  const stripRows = $derived<StripRow[]>([...(cycles.length ? [{ label: 'phases', spans: bands }] : []), { label: 'log', ticks: markers }]);
+  const stripRows = $derived<StripRow[]>([...(cycles.length ? [{ label: 'phases', spans: bands }] : []), { label: 'log', ticks: markers, gaps }]);
   // Overview: one thin strip for all cycles, unless that gets too crowded to read.
   const overviewCrowded = $derived(cycles.length > 300);
   const showOverviewPhases = $derived(overviewPhases ?? !overviewCrowded);
@@ -716,7 +739,7 @@
           </div>
         {/if}
         <div class="chartwrap">
-          {#if cur}<CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
+          {#if cur}<CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} {gaps} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
             onselect={select} height={420} xLabel={(v) => fmtSessionTime(v, span)} label="Current in the selected time range" onscale={(sc) => (scale = sc)} />
           {:else}<TimelineStrip rows={stripRows} view={{ a: view.a, b: Math.max(view.b, view.a + 0.001) }} {version} {selection} onselect={select} alerts={resetTimes}
             highlights={[...flashHighlights, ...busHighlights]} {cursor} xLabel={(v) => fmtSessionTime(v, span)} label="Phases and log lines in the selected time range" onscale={(sc) => (scale = sc)} rowH={34} />{/if}
@@ -726,6 +749,7 @@
           {#if cur}<button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
           <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>{/if}
           <span><i class="sw tick" class:acc={!cur}></i>log line</span>
+          {#if gaps.length}<span><i class="sw hatch"></i>log lines missing</span>{/if}
           {#if hasBus}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
           {#if cur && viewStats}<span class="mono">on screen: {fmtAmps(viewStats.mean_a)} · {fmtCharge(viewStats.charge_c)} · peak {fmtAmps(viewStats.max_a)}</span>{/if}
           <span class="faint">{cur ? sourceText : ''}{loading ? ' · loading…' : ''}</span>
@@ -742,7 +766,7 @@
 
       <aside class="side">
         <div class="logwrap">
-          <LogPanel {lines} selected={selected?.seq ?? null} onselect={(l) => (selected = selected?.seq === l.seq ? null : l)}
+          <LogPanel lines={shownLines} selected={selected?.seq ?? null} onselect={pickLine}
             oncontext={(l, e) => (ctx = { x: e.clientX, y: e.clientY, line: l })}
             timeOf={(l) => fmtSessionTime(l.x ?? 0, 0.5)} follow={false}
             status={`${lines.length}${linesCapped ? ' (first 2000, zoom in for more)' : ''} lines in view`} empty="No log lines in this range" alerts={resetTimes} />
@@ -797,7 +821,7 @@
                   {@const e = r.e}
                   <button type="button" class="ev" class:inview={e.t >= view.a && e.t <= view.b} onclick={() => showEvent(e)}>
                     <span class="t">{fmtSessionTime(e.t, 10)}</span>
-                    <span class="kind">{e.kind}</span><span class="muted why">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''} {e.data.reason ?? ''}</span>
+                    <span class="kind">{e.kind.replaceAll('_', ' ')}</span><span class="muted why">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''}{e.kind === 'log_gap' ? ` · ${str(e.data.label)}:` : ''} {e.data.reason ?? (e.data.skipped ? `${str(e.data.skipped)} not stored` : '')}</span>
                   </button>
                 {/if}
               {:else}
@@ -890,6 +914,7 @@
   .sw.line { width: 16px; height: 2px; background: var(--current); }
   .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
+  .sw.hatch { width: 14px; height: 9px; background: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); }
   .sw.tick.acc { background: var(--accent); }
   .side { flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .logwrap { display: flex; height: 460px; }

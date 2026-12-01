@@ -38,6 +38,7 @@ from .streams import module_streams
 KNOWN = {"analyzer": os.environ.get("MODULE_ANALYZER_URL", "http://analyzer:8400")}
 TITLES = {"analyzer": "Logic analyzer"}  # shown before the module is installed (then it says its own title)
 DESCRIBE_TTL_S = 5.0
+STARTING_TTL_S = 0.5
 MISSING_TTL_S = 30.0  # not installed: look again less often (a missing container can take a while to fail)
 SETTING_TYPES = ("choice", "number", "bool", "text")
 # What an instrument can announce (capture's instruments.py has the same list): the streams and buses, pins, the current
@@ -48,7 +49,12 @@ GONE_AFTER_S = 120.0  # a module that doesn't answer still counts as on this ben
 
 class LinesIn(BaseModel):
     source: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_-]+$")  # its id in the module's provides
-    lines: list[dict] = Field(max_length=2000)  # [{t: unix time, text}]
+    lines: list[dict] = Field(max_length=2000)  # [{t: unix time, text}], or {t, end_t, gap: why lines are missing there}
+    # passed on to capture as they are (its ModuleLinesIn): what keeps a line from being added twice or lost silently
+    run: str | None = None
+    first: int = 0
+    away: dict | None = None
+    reading: dict | None = None
 
 
 class EventsIn(BaseModel):
@@ -160,7 +166,8 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
     async def describe(name: str, fresh: bool = False) -> tuple[dict | None, str | None]:
         """The module's description, or None and why not (not installed: its container doesn't answer)."""
         hit = cache.get(name)
-        if hit and not fresh and time.monotonic() - hit[0] < (DESCRIBE_TTL_S if hit[1] else MISSING_TTL_S):
+        ttl = (STARTING_TTL_S if hit[1].get("starting") else DESCRIBE_TTL_S) if hit and hit[1] else MISSING_TTL_S
+        if hit and not fresh and time.monotonic() - hit[0] < ttl:
             return hit[1], hit[2]
         try:
             r = await client.get(f"{KNOWN[name]}/module", timeout=httpx.Timeout(3.0, connect=1.0))
@@ -173,8 +180,27 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
         cache[name] = (time.monotonic(), d, err)
         if d is not None:
             answered[name] = time.monotonic()
-            await remember(name, check_provides(d.get("provides")))
+            if d.get("starting"):  # it doesn't know its settings (its wiring) yet: what it provides is what it did last
+                d = {**d, "provides": await last_provides(name)}
+                cache[name] = (time.monotonic(), d, err)
+            else:
+                await remember(name, check_provides(d.get("provides")))
         return d, err
+
+    async def last_provides(name: str) -> list[dict]:
+        if name not in seen:
+            try:
+                seen[name] = check_provides(await get_setting(f"module.{name}.provides"))
+            except Exception:  # no database (tests)
+                seen[name] = []
+        return seen[name]
+
+    async def it_asks(name: str) -> None:
+        """The module itself is asking or sending something: it's there, also when it wasn't a moment ago (its
+        container restarted), so what's known of it is older than that."""
+        hit = cache.get(name)
+        if hit and (hit[1] is None or hit[1].get("starting")):
+            await describe(name, fresh=True)
 
     async def remember(name: str, items: list[dict]) -> None:
         if seen.get(name) == items:
@@ -190,13 +216,8 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
         """Every module's signals ({kind, id, label, module}): as it describes itself now, or as it last did."""
         out = []
         for name in KNOWN:
-            d, _ = await describe(name)
-            if d is None and name not in seen:
-                try:
-                    seen[name] = check_provides(await get_setting(f"module.{name}.provides"))
-                except Exception:
-                    seen[name] = []
-            for p in seen.get(name, []):
+            await describe(name)
+            for p in await last_provides(name):
                 if kind is None or p["kind"] == kind:
                     out.append({**p, "module": name})
         return out
@@ -267,15 +288,19 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
         """Lines of a serial source the module provides (a UART it decodes): capture adds them to its log, on the
         timeline; with use main or extra they're stored with the recording."""
         known(name)
-        d, err = await describe(name)
+        await it_asks(name)
+        for fresh in (False, True):  # what's known of it can be from before its wiring changed
+            d, err = await describe(name, fresh)
+            src = next((p for p in check_provides((d or {}).get("provides")) if p["kind"] == "serial" and p["id"] == body.source), None)
+            if src:
+                break
         if d is None:
             raise HTTPException(409, f"module {name} isn't running ({err})")
-        src = next((p for p in check_provides(d.get("provides")) if p["kind"] == "serial" and p["id"] == body.source), None)
         if src is None:
             raise HTTPException(422, f"module {name} provides no serial source {body.source!r}")
         try:
             r = await capture.post("/modules/lines", json={"source": f"{name}:{body.source}", "label": src["label"],
-                                                           "lines": body.lines}, timeout=20)
+                                                           **body.model_dump(exclude={"source"}, exclude_defaults=True)}, timeout=20)
         except httpx.HTTPError as e:
             raise HTTPException(502, f"capture service unreachable: {e}") from e
         return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
@@ -284,6 +309,7 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
     async def module_stream_uses(name: str):
         """What the module's serial sources are for: {id: {use, baud?}} (a source the setting doesn't name: off)."""
         known(name)
+        await it_asks(name)
         return module_streams(await streams(), name) if streams else {}
 
     @app.get("/api/modules/{name}/events/live")
