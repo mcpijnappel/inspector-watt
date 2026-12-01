@@ -114,13 +114,16 @@ class Rp2Backend:
     def __init__(self, usb, sys_root: str = SYS_USB):
         self.usb = usb
         self.sys_root = sys_root
-        self.sim = usb.port.startswith("sim://")
 
     def _bootsel(self) -> list[dict]:
         if self.sim:
             sim = self.usb.sim_factory
             return [{"chip": sim.rp_chip, "bus": 1, "address": 9}] if sim.bootsel else []
         return find_bootsel(self.sys_root)
+
+    @property
+    def sim(self) -> bool:
+        return self.usb.sim
 
     def present(self) -> bool:
         """The board is there: running (its USB serial port) or in BOOTSEL mode."""

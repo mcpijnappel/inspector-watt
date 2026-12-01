@@ -249,7 +249,9 @@ def test_only_safe_writes():
                  ("PUT", "/api/modules/analyzer/settings"), ("POST", "/api/modules/analyzer/scan"),
                  ("POST", "/api/chips/3/check"), ("POST", "/api/chips/3/restore"), ("DELETE", "/api/chips/3"),
                  ("POST", "/api/chips/3"), ("PUT", "/api/chips"), ("POST", "/api/controllers/5/check"),
-                 ("POST", "/api/controllers/5/restore"), ("DELETE", "/api/controllers/5"), ("PUT", "/api/controllers")]:
+                 ("POST", "/api/controllers/5/restore"), ("DELETE", "/api/controllers/5"), ("PUT", "/api/controllers"),
+                 ("PUT", "/api/setup/uart"), ("PUT", "/api/setup/uart/steps"), ("POST", "/api/setup/first-start"),
+                 ("PUT", "/api/device/setup/ppk2")]:
         assert not allowed(m, p), (m, p)
     for m, p in [("PUT", "/api/profiles/1"), ("POST", "/api/profiles"), ("POST", "/api/sessions/3/phases/test"),
                  ("POST", "/api/sessions/3/types/test"), ("GET", "/api/flash/jobs"),

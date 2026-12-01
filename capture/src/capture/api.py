@@ -43,6 +43,18 @@ class PowerIn(BaseModel):
     by: str = Field("user", pattern="^(user|agent|flash)$")
 
 
+class InstrumentIn(BaseModel):
+    """An instrument on this bench or not, and its port setting (ports.py): null: .env's, "": not picked yet."""
+    on: bool
+    port: str | None = Field(None, max_length=300)
+
+
+class SimPortIn(BaseModel):
+    node: str = Field(max_length=20)  # "ttyUSB0"
+    plugged: bool = True
+    access: bool = True
+
+
 class OnOffIn(BaseModel):
     on: bool
 
@@ -298,6 +310,24 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         Modules' come from the api (GET /api/instruments)."""
         return svc.instruments()
 
+    @app.get("/setup")
+    def setup():
+        """Which instruments this bench has and their ports (Settings › Instruments), and what's plugged in."""
+        return svc.setup_status()
+
+    @app.put("/setup/{id}")
+    def set_instrument(id: str, body: InstrumentIn):
+        """Put an instrument on this bench, take it off, or give it another port: now, without a restart. Only the api
+        calls this (it keeps it in its database too). Refused while recording, flashing, or while the PPK2 powers the
+        board."""
+        def change():
+            return svc.set_instrument(id, body.on, body.port)
+        try:
+            flasher.while_idle(lambda: sessions.while_idle(change) if sessions else change())
+        except (DeviceError, SourceError, SessionError, FlashError) as e:
+            raise refuse(e) from e
+        return svc.setup_status()
+
     @app.post("/power")
     def set_power(body: PowerIn):
         if body.voltage_mv is None and body.on is None:
@@ -449,12 +479,19 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             svc.usb.sim_factory.present = body.on
             return svc.usb.status()
 
-    if svc.ppk2 is not None and svc.ppk2.sim is not None:
+    if svc.finder.sim:
         @app.post("/sim/ppk2")
         def sim_ppk2(body: OnOffIn):
             """Simulator only: the PPK2 plugged in or unplugged, for trying what a recording does without it."""
-            svc.ppk2.sim.present = body.on
-            return svc.ppk2.instrument()
+            svc.sim_ppk2.present = body.on
+            return svc.instruments()[0]
+
+        @app.post("/sim/ports")
+        def sim_ports(body: SimPortIn):
+            """Simulator only: a port unplugged, or one this PC gives no access to (Settings › Instruments)."""
+            for nodes, out in ((svc.finder.unplugged, not body.plugged), (svc.finder.refused, not body.access)):
+                (nodes.add if out else nodes.discard)(body.node)
+            return svc.setup_status()
 
     @app.post("/flash")
     def flash_start(body: FlashIn):

@@ -114,6 +114,15 @@ def module(devices, data=b""):
     return TestClient(create_app(a, background=False)), a
 
 
+def test_edges_per_pin():
+    c, a = module([{"description": "fx2", "conn": None}], bytes([0b000, 0b001, 0b000, 0b101, 0b101]))
+    assert c.get("/edges").status_code == 409  # not streaming yet
+    a.check()
+    r = c.get("/edges").json()
+    assert {p: v["edges"] for p, v in r["pins"].items() if v["edges"]} == {"D0": 3, "D2": 1}
+    assert len(r["pins"]) == 8 and r["pins"]["D2"]["high"] and not r["pins"]["D1"]["high"]
+
+
 def test_streams_and_decodes_the_last_seconds():
     c, a = module(sigrok.parse_scan(FX2), i2c(SHT40_READ, idle=20000))
     a.values["samplerate_hz"] = 1_000_000

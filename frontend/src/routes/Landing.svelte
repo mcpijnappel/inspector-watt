@@ -1,8 +1,10 @@
 <script lang="ts">
   // Where the app lands (#/, the logo, and every old address such as #/live or #/sessions/14):
   // a board on the bench → its project's Overview; nothing on the bench → the project opened last (Scratch too), else
-  // the first one; no projects of your own → a welcome page: New project, or put a board on the bench in Scratch.
+  // the first one; a new install → "What is on your bench?" first; no projects of your own → a welcome page: New project, or put a board on the bench in Scratch.
   import ProjectForm from '../components/project/ProjectForm.svelte';
+  import FirstStart from '../components/instruments/FirstStart.svelte';
+  import { api } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
   import { projects } from '../lib/projectlist.svelte';
   import { router, tabHref } from '../lib/router.svelte';
@@ -11,12 +13,14 @@
 
   let error = $state('');
   let welcome = $state(false);
+  let first = $state(false);
 
   $effect(() => {
     let gone = false;
     Promise.all([bench.load(), projects.load()])
-      .then(() => {
-        if (gone) return;
+      .then(async () => {
+        if (bench.projectId == null && !ownProjects().length) first = await api.setup().then((s) => s.first_start, () => false);
+        if (gone || first) return;
         const last = projects.byId(router.projectId);
         if (router.projectId != null && !last) router.forget(router.projectId);
         const pid = bench.projectId ?? last?.id ?? ownProjects()[0]?.id ?? null;
@@ -32,6 +36,8 @@
 <div class="page settings">
   {#if error}
     <div class="s-banner">{error}</div>
+  {:else if first}
+    <FirstStart onskip={() => { first = false; welcome = true; }} />
   {:else if welcome}
     <div class="txt">
       <h1>Welcome to Inspector Watt</h1>

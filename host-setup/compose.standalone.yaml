@@ -1,0 +1,168 @@
+# Inspector Watt: everything in one file, with the published images. Put it in a folder of its own as compose.yaml, next
+# to a folder "data", and run:  docker compose up -d   Then open http://localhost:8080
+# Settings go in a file .env next to it, e.g. (see the README, "Settings in .env"):
+#   UID=1001                    your user and group id (id -u, id -g), if not 1000
+#   GID=1001
+#   COMPOSE_PROFILES=analyzer   the logic analyzer module
+# The web UI has no login and only listens on this PC; WEB_BIND=0.0.0.0 opens it to your whole network.
+# USB access: setup.sh (Settings > Instruments).
+#
+# Made from compose.yaml by host-setup/standalone.py: change that one.
+name: inspector-watt
+
+x-database-url: &database-url postgresql://tracker:${DB_PASSWORD:-tracker}@db:5432/tracker
+
+services:
+  db:
+    image: docker.io/timescale/timescaledb:2.30.2-pg18
+    restart: unless-stopped
+    cgroup_parent: ${CGROUP_PREFIX:-pst}-db.slice
+    environment:
+      POSTGRES_DB: tracker
+      POSTGRES_USER: tracker
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-tracker}
+      TS_TUNE_MEMORY: 1GB  # don't let timescaledb-tune claim a quarter of the machine
+      TS_TUNE_NUM_CPUS: "2"
+      TIMESCALEDB_TELEMETRY: "off"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"  # for psql / DuckDB / Grafana from this machine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tracker -d tracker"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  capture:
+    image: ghcr.io/mcpijnappel/inspector-watt-capture:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    cgroup_parent: ${CGROUP_PREFIX:-pst}-capture.slice
+    user: "${UID:-1000}:${GID:-1000}"  # files in ./data belong to you; device ACLs are granted to this uid
+    environment:
+      # Empty in .env (e.g. PPK2_PORT=): not on this bench. Not set at all: the udev rule's name for it.
+      PPK2_PORT: ${PPK2_PORT-/host-dev/ppk2}
+      UART_PORT: ${UART_PORT-/host-dev/dut-uart}
+      USB_PORT: ${USB_PORT-/host-dev/dut-usb}  # the board's own USB (console + flashing); opened only on demand
+      RING_SECONDS: ${RING_SECONDS:-300}
+      DATABASE_URL: *database-url
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # The whole host /dev is mounted (not just the device nodes), so the udev symlinks /dev/ppk2 and
+    # /dev/dut-uart keep working after a replug renumbers ttyACM*. The cgroup rules allow only USB serial ports
+    # (major 166: ttyACM*; major 188: ttyUSB*, the FTDI, CP210x and CH340 adapters) and raw USB devices (major 189:
+    # picotool flashing an RP2040/RP2350 in its boot loader; libusb looks for them under /dev/bus/usb, so that's
+    # mounted where it looks). Which of them it may really open is up to the host's udev rules (host-setup/setup.sh).
+    volumes:
+      - /dev:/host-dev:ro
+      - /dev/bus/usb:/dev/bus/usb:ro
+      - type: bind
+        source: ${DATA_DIR:-./data}  # make this folder yourself (mkdir data)
+        target: /data
+        bind:
+          selinux: z
+          create_host_path: false
+    device_cgroup_rules:
+      - "c 166:* rmw"
+      - "c 188:* rw"
+      - "c 189:* rmw"
+    security_opt:
+      - label=disable  # SELinux: let the container open the host's tty devices
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy  # the api creates the schema (migrations) before capture reads it
+    ports:
+      - "127.0.0.1:${CAPTURE_PORT:-8100}:8100"  # debugging; the api service is the normal entry point
+
+  api:
+    image: ghcr.io/mcpijnappel/inspector-watt-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    cgroup_parent: ${CGROUP_PREFIX:-pst}-api.slice
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      DATABASE_URL: *database-url
+      CAPTURE_URL: http://capture:8100
+      DATA_DIR: /data
+      MCP_URL: http://mcp:8300
+      MCP_TOKEN: ${MCP_TOKEN:-}  # only the first time: LAN access for agents is then managed in Settings → Agents
+      OTA_PUBLIC_PORT: ${OTA_PORT:-3232}  # shown in Settings → Firmware upload (inside, it's always 3232)
+      CGROUP_PREFIX: ${CGROUP_PREFIX:-pst}
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:-./data}  # make this folder yourself (mkdir data)
+        target: /data
+        bind:
+          selinux: z
+          create_host_path: false
+      - /sys/fs/cgroup:/host-cgroup:ro  # each service's CPU and memory counters (read only)
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:  # healthy once the migrations ran
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+      # Arduino OTA endpoint (PlatformIO upload_protocol = espota): where the web port is, unless OTA_BIND says
+      # otherwise. The upload token is its password. It connects back to the uploading machine over TCP.
+      - "${OTA_BIND:-${WEB_BIND:-127.0.0.1}}:${OTA_PORT:-3232}:3232/udp"
+
+  # Agents (MCP): analyse sessions, read live data, edit phase rules; no hardware control. On this machine at
+  # http://localhost:8300/mcp; on the LAN through the web port (/mcp) with the token from Settings → Agents.
+  mcp:
+    image: ghcr.io/mcpijnappel/inspector-watt-mcp:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    cgroup_parent: ${CGROUP_PREFIX:-pst}-mcp.slice
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8300}:8300"
+
+  web:
+    image: ghcr.io/mcpijnappel/inspector-watt-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    cgroup_parent: ${CGROUP_PREFIX:-pst}-web.slice
+    depends_on:
+      - api
+      - capture
+      - mcp
+    # No login: anyone who can reach this port can control the PPK2. WEB_BIND=0.0.0.0 opens it to the network.
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
+
+  analyzer:
+    profiles: [analyzer]
+    image: ghcr.io/mcpijnappel/inspector-watt-analyzer:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    cgroup_parent: ${CGROUP_PREFIX:-pst}-analyzer.slice  # its CPU and memory on Settings → Health
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      API_URL: http://api:8000
+      ANALYZER_DRIVER: ${ANALYZER_DRIVER:-fx2lafw}  # sigrok driver; the simulator uses "demo"
+      ANALYZER_DEMO_UART: ${ANALYZER_DEMO_UART:-}  # the simulator: a made-up board log on a pin of the demo device (D7:115200)
+      DATA_DIR: /data
+    # The analyzer is a raw USB device (major 189): libusb looks for it under /dev/bus/usb.
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb:ro
+      - type: bind
+        source: ${DATA_DIR:-./data}  # make this folder yourself (mkdir data)
+        target: /data
+        bind:
+          selinux: z
+          create_host_path: false
+    device_cgroup_rules:
+      - "c 189:* rmw"
+    security_opt:
+      - label=disable  # SELinux: let the container open the host's USB devices
+    depends_on:
+      - api
+
+volumes:
+  pgdata:

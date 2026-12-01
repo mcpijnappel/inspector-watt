@@ -18,6 +18,7 @@ import time
 from contextlib import asynccontextmanager
 
 import httpx
+import numpy as np
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -150,7 +151,7 @@ class Analyzer:
             return
         try:
             self.devices = self.scan_fn(self.driver)
-            self.error = None if self.devices else "no analyzer found: is it plugged in? (udev rule installed?)"
+            self.error = None if self.devices else "no analyzer found: is it plugged in, and may it be opened? (Settings › Instruments)"
         except sigrok.SigrokError as e:
             self.devices, self.error = [], str(e)
         self.last_scan = time.time()
@@ -269,6 +270,17 @@ class Analyzer:
         return {"from": first_wall, "to": first_wall + len(data) / rate, "samples": len(data), "rate": rate,
                 "decode_s": round(took, 2), "items": items[:MAX_ITEMS], "found": len(items), "truncated": truncated}
 
+    def edges(self, seconds: float = 1.0) -> dict:
+        """How often each pin changed in the last second of the buffer, and its level now: is the wiring right?"""
+        s = self.streaming()
+        end = s.ring.end
+        _, data = s.ring.read(end - int(s.rate * seconds), end)
+        x = np.frombuffer(data, np.uint8)
+        d = x[1:] ^ x[:-1]
+        return {"seconds": round(len(x) / s.rate, 3),
+                "pins": {p: {"edges": int(np.count_nonzero(d & (1 << i))), "high": bool(len(x) and x[-1] >> i & 1)}
+                         for i, p in enumerate(dec.PINS)}}
+
     def post_events(self, items: list[dict], live: bool = True, record: bool = True) -> dict | None:
         """To the api: onto the Live list (live) and into the running recording (record)."""
         total = {"live": 0, "recorded": 0, "skipped": 0}
@@ -344,6 +356,14 @@ def create_app(analyzer: Analyzer | None = None, background: bool = True) -> Fas
                 "stream": a.streamer.status() if a.streamer else None, "recording": a.follower.status(),
                 "live": a.live_on(), "uart": a.uart.status(),
                 "buffer_s": buffer_seconds(a.values["samplerate_hz"])}
+
+    @app.get("/edges")
+    def edges():
+        """Edges per pin in the last second (Settings › Instruments: the guide's check)."""
+        try:
+            return a.edges()
+        except dec.DecodeError as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.post("/decode")
     def decode_now(body: DecodeIn):

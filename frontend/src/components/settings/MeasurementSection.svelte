@@ -3,9 +3,8 @@
   // right away and kept), the tracker's voltage limit (behind a confirmation; agents can't change it), the
   // record presets, and the settings that only change in .env.
   import { api, type Measurement } from '../../lib/api';
-  import { devPath, fmtDuration } from '../../lib/format';
+  import { fmtDuration } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
-  import { router } from '../../lib/router.svelte';
   import PresetsCard from './PresetsCard.svelte';
   import SectionHead from './SectionHead.svelte';
 
@@ -43,12 +42,6 @@
     } catch (e) {
       error = (e as Error).message;
     }
-  }
-  const port = (p: string) => (p ? devPath(p) : 'none');
-  /** Came from "Set up instruments" in the bench menu: the ports, in view. */
-  const showPorts = $derived(router.route.query.get('show') === 'ports');
-  function intoView(el: HTMLElement, on: boolean) {
-    if (on) el.scrollIntoView({ block: 'center' });
   }
   const focus = (el: HTMLInputElement) => {
     el.focus();
@@ -147,14 +140,13 @@
   <PresetsCard />
 
   {#if m}
-    <details class="panel s-fold" open={showPorts} use:intoView={showPorts}>
-      <summary>Set in .env (the live buffer and the ports: they need a restart)</summary>
+    <details class="panel s-fold">
+      <summary>Set in .env (the live buffer: it needs a restart)</summary>
       <div class="inner">
       <dl>
         <dt>Live buffer <code>RING_SECONDS</code></dt><dd class="mono">{m.fixed.ring_seconds} s <span class="faint">· what Live and "Save…" can reach back</span></dd>
-        <dt>Ports <code>PPK2_PORT</code> · <code>UART_PORT</code> · <code>USB_PORT</code></dt><dd class="mono">{port(m.fixed.ppk2_port)} · {port(m.fixed.uart_port)} · {port(m.fixed.usb_port)}</dd>
       </dl>
-      <p class="faint small">Empty (<code>PPK2_PORT=</code>): not on this bench. Change them in <code>.env</code>, then <code>./dc up -d capture</code>.</p>
+      <p class="faint small">The ports are in <a href="#/settings/instruments">Instruments</a>.</p>
       </div>
     </details>
   {/if}

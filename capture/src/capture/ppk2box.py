@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from typing import Callable
 
 import serial
 
@@ -57,16 +58,19 @@ class PPK2:
     id = "ppk2"
     label = "PPK2"
 
-    def __init__(self, port: str, timeline: Timeline, auto_stream: bool, max_voltage_mv: int):
-        self.port = port
+    def __init__(self, port: str, timeline: Timeline, auto_stream: bool, max_voltage_mv: int,
+                 path: Callable[[str], str | None] = lambda port: port or None, sim: SimPPK2Device | None = None):
+        self.port = port  # a port setting (ports.py)
+        self.path = path  # (port setting) -> what to open now, None: not plugged in
         self.timeline = timeline
-        self.sim = SimPPK2Device() if port.startswith("sim://") else None
+        self.sim = sim or (SimPPK2Device() if port.startswith("sim://") else None)
         self.lock = threading.Lock()
         self.connected = False
         self.error: str | None = None
         self.calibration: Calibration | None = None
         self._ser = None
         self._link: PPK2Link | None = None
+        self.retired = False  # taken off the bench (retire): no commands any more
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="ppk2", daemon=True)
         self.meter = PPK2Meter(self, auto_stream)
@@ -75,6 +79,15 @@ class PPK2:
     # lifecycle -------------------------------------------------------------------------------------------
     def start(self) -> None:
         self._thread.start()
+
+    def retire(self) -> None:
+        """It's taken off the bench, or gets another port. Not while it powers the board, or may: it would go on doing so
+        with nothing here to switch it off (a PPK2 keeps its output on when its port is closed)."""
+        with self.lock:
+            if self.connected and self.power.on is not False:
+                raise DeviceError("the PPK2 powers the board: turn it off first" if self.power.on else
+                                  "it isn't known whether the PPK2 powers the board: turn it off first")
+            self.retired = True
 
     def stop(self) -> None:
         self._stop.set()
@@ -87,9 +100,12 @@ class PPK2:
         self.close()
 
     def _open(self):
-        if self.sim is not None:
+        path = self.path(self.port)
+        if path is None:
+            raise OSError("not plugged in")
+        if path.startswith("sim://"):
             return self.sim.open(READ_TIMEOUT_S)
-        ser = serial.Serial(self.port, timeout=READ_TIMEOUT_S, exclusive=True)
+        ser = serial.Serial(path, timeout=READ_TIMEOUT_S, exclusive=True)
         keep_dtr_on_close(ser)
         return ser
 
@@ -110,7 +126,10 @@ class PPK2:
             self.meter.box_connected(cal)
             self.connected = True
             self.error = None
-        log.info("PPK2 connected on %s (mode=%s, vdd=%s mV)", self.port, cal.mode, cal.vdd_mv)
+        log.info("PPK2 connected on %s (mode=%s, vdd=%s mV)", self.shown_port(), cal.mode, cal.vdd_mv)
+
+    def shown_port(self) -> str:
+        return self.path(self.port) or self.port
 
     def close(self, reason: str = "ppk2_reconnect") -> None:
         with self.lock:
@@ -126,6 +145,8 @@ class PPK2:
 
     def require_link(self) -> PPK2Link:
         """With the lock held."""
+        if self.retired:
+            raise DeviceError("this PPK2 was taken off the bench")
         if self._link is None:
             raise DeviceError(f"PPK2 not connected ({self.error or 'connecting'})")
         return self._link
@@ -166,6 +187,8 @@ class PPK2:
                 meter.stats.stalls += 1
                 self.error = "stream stalled"
                 self.close("ppk2_stall")
+        if self._ser is not None:  # stopped while it was connecting
+            self.close()
 
     def instrument(self) -> dict:
         if not self.connected:
@@ -174,7 +197,7 @@ class PPK2:
             state, detail = IDLE, "not measuring"
         else:
             state, detail = OK, f"{(self.meter.rate.rate() or 0) / 1000:.0f} kS/s"
-        return entry(self.id, self.label, self.port, PROVIDES, state, detail, None if self.connected else self.error)
+        return entry(self.id, self.label, self.shown_port(), PROVIDES, state, detail, None if self.connected else self.error)
 
 
 def no_ppk2() -> dict:
@@ -332,7 +355,7 @@ class PPK2Meter(Meter):
         return {
             "id": self.box.id,
             "label": self.label,
-            "port": self.box.port,
+            "port": self.box.shown_port(),
             "connected": self.connected,
             "streaming": self.streaming,
             "error": self.error,

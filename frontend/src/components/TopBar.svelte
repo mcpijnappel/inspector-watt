@@ -97,7 +97,7 @@
   {#if alerts.length && !live.statusError}
     <div class="alerts">
       {#each alerts as i (i.id)}
-        <button class="chip alert {i.tone}" type="button" title={i.detail ?? `${i.name}: ${i.text}`} onclick={() => (deviceOpen = true)}>
+        <button class="chip alert {i.tone}" type="button" title={i.detail ?? `${i.name}: ${i.text}`} onclick={() => (i.tone === 'bad' ? (location.hash = `#/settings/instruments/${i.id}`) : (deviceOpen = true))}>
           <span class="dot" class:bad={i.tone === 'bad'} class:warn={i.tone === 'warn'} class:flash={i.tone === 'flash'} class:pulse={i.pulse}></span>{i.alert}
           {#if i.progress != null}<span class="mini" aria-hidden="true"><i style:width="{i.progress}%"></i></span>{/if}
         </button>

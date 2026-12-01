@@ -3,17 +3,19 @@
   // (a dropdown on phones). It opens on Measurement & safety. What projects pick from is in the Library.
   import AgentsSection from '../components/settings/AgentsSection.svelte';
   import FirmwareSection from '../components/settings/FirmwareSection.svelte';
+  import InstrumentsSection from '../components/settings/InstrumentsSection.svelte';
   import HealthSection from '../components/settings/HealthSection.svelte';
   import MeasurementSection from '../components/settings/MeasurementSection.svelte';
   import ModulesSection from '../components/settings/ModulesSection.svelte';
   import StorageSection from '../components/settings/StorageSection.svelte';
   import '../components/settings/settings.css';
 
-  let { section }: { section?: string } = $props();
+  let { section, item }: { section?: string; item?: string } = $props();
 
   const GROUPS = [
     { label: 'Bench', sections: [
       { id: 'measurement', label: 'Measurement & safety', hint: 'Idle power-off, spike filter, record presets' },
+      { id: 'instruments', label: 'Instruments', hint: 'What is on this bench, its ports, a guide each' },
       { id: 'firmware', label: 'Firmware upload', hint: 'Uploads, a token per board, build setup' },
       { id: 'modules', label: 'Modules', hint: 'Logic analyzer and other extras' },
     ] },
@@ -49,6 +51,7 @@
     </nav>
     <main class="content settings">
       {#if current === 'firmware'}<FirmwareSection />
+      {:else if current === 'instruments'}<InstrumentsSection {item} />
       {:else if current === 'modules'}<ModulesSection />
       {:else if current === 'storage'}<StorageSection />
       {:else if current === 'agents'}<AgentsSection />

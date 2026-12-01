@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import deque
 from typing import Callable
 
 import serial
@@ -24,6 +25,7 @@ import serial
 from . import hostclock
 from .instruments import FAILING, OK, entry
 from .lines import LineLog, LineSplitter, decode_line
+from .sim import SimUartSerial
 from .timeline import Timeline
 
 log = logging.getLogger(__name__)
@@ -33,6 +35,8 @@ STORED_USES = ("main", "extra")  # stored with recordings
 DEFAULT_BAUD = 115200  # a UART's speed until the api says (the board on the bench)
 READ_TIMEOUT_S = 0.05
 RETRY_S = 1.0
+READABLE_S = 10.0  # whether what comes in is readable text goes by the last so many seconds
+_TEXT = bytes([*range(0x20, 0x7F), 0x09, 0x0A, 0x0D, 0x1B])
 
 
 class SourceError(RuntimeError):
@@ -81,18 +85,21 @@ def check_use(use: str) -> str:
 
 
 class SerialPortSource(Source):
-    """A serial port read all the time (the UART adapter), reopened by itself after a replug."""
+    """A serial port read all the time (the UART adapter), reopened by itself after a replug. Its port is a setting
+    (ports.py; "" = none), which can change while it runs."""
 
     def __init__(self, id: str, label: str, port: str, timeline: Timeline, use: str = "off",
-                 baud: int = DEFAULT_BAUD, opener: Callable[[int], object] | None = None):
+                 baud: int = DEFAULT_BAUD, path: Callable[[str], str | None] = lambda port: port or None):
         super().__init__(id, label, use)
         self.port = port
+        self.path = path  # (port setting) -> what to open now ("sim://": the simulator), None: not plugged in
         self.timeline = timeline
         self.baud = baud
-        self.opener = opener  # (baud) -> a fake serial port, for "sim://"
         self.connected = False
         self.error: str | None = None
         self.bytes_read = 0
+        self._recent: deque[tuple[float, int, int]] = deque()  # (when, bytes, of which text)
+        self._moved = False  # another port was set
         self._ser = None
         self._lock = threading.Lock()
         self._splitter = LineSplitter(byte_time_s=10 / baud)  # 8N1 = 10 bits per byte
@@ -109,9 +116,18 @@ class SerialPortSource(Source):
         self._close()
 
     def _open(self):
-        if self.opener is not None:
-            return self.opener(self.baud)
-        return serial.Serial(self.port, self.baud, timeout=READ_TIMEOUT_S, exclusive=True)
+        path = self.path(self.port)
+        if path is None:
+            raise OSError("not plugged in")
+        if path.startswith("sim://"):
+            return SimUartSerial(self.baud, timeout=READ_TIMEOUT_S)
+        return serial.Serial(path, self.baud, timeout=READ_TIMEOUT_S, exclusive=True)
+
+    def set_port(self, port: str) -> None:
+        """Another port, or none (""): closed, and the new one opened by the reader thread."""
+        with self._lock:
+            self.port = port
+            self._moved = True
 
     def _close(self) -> None:
         with self._lock:
@@ -129,7 +145,15 @@ class SerialPortSource(Source):
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            if self._moved:
+                self._moved = False
+                self._close()
+                self.error, self.bytes_read = None, 0
+                self._recent.clear()
             if self._ser is None:
+                if not self.port:
+                    self._stop.wait(READ_TIMEOUT_S)
+                    continue
                 try:
                     ser = self._open()
                     with self._lock:
@@ -141,7 +165,9 @@ class SerialPortSource(Source):
                     if self.error != str(e):
                         log.warning("%s not available: %s", self.label, e)
                     self.error = str(e)
-                    self._stop.wait(RETRY_S)
+                    for _ in range(int(RETRY_S / READ_TIMEOUT_S)):
+                        if self._moved or self._stop.wait(READ_TIMEOUT_S):
+                            break
                 continue
             try:
                 # Block for the first byte only, then take whatever else is waiting: returns right after data
@@ -157,6 +183,7 @@ class SerialPortSource(Source):
             now = hostclock.now()
             if data:
                 self.bytes_read += len(data)
+                self._recent.append((now, len(data), len(data) - len(data.translate(None, _TEXT))))
                 self._emit(self._splitter.feed(data, now, hostclock.wall()))
             self._emit(self._splitter.flush_stale(now))
 
@@ -166,6 +193,7 @@ class SerialPortSource(Source):
         with self._lock:
             if baud != self.baud:
                 log.info("%s at %d baud", self.label, baud)
+                self._recent.clear()
             self.baud = baud
             self._splitter.byte_time_s = 10 / baud
             if self._ser is not None:
@@ -178,21 +206,33 @@ class SerialPortSource(Source):
             return self._ser.write((text + eol).encode())
 
     def state(self) -> dict:
-        return {"port": self.port, "connected": self.connected, "error": self.error, "baud": self.baud,
-                "bytes_read": self.bytes_read}
+        n, text = self.recent()
+        return {"port": self.shown_port(), "connected": self.connected, "error": self.error, "baud": self.baud,
+                "bytes_read": self.bytes_read, "recent_bytes": n, "readable": round(text / n, 3) if n else None}
+
+    def recent(self) -> tuple[int, int]:
+        """Bytes of the last READABLE_S, and how many of them are text: at a wrong speed few are."""
+        end = hostclock.now() - READABLE_S
+        got = [(n, t) for at, n, t in list(self._recent) if at >= end]
+        while self._recent and self._recent[0][0] < end:
+            self._recent.popleft()
+        return sum(n for n, _ in got), sum(t for _, t in got)
+
+    def shown_port(self) -> str:
+        return (self.path(self.port) or self.port) if self.port else ""
 
     def instrument(self) -> dict:
         """The UART adapter, as one of the bench's instruments."""
         state, detail = (OK, str(self.baud)) if self.connected else (FAILING, "offline")
-        return entry(self.id, "UART adapter", self.port, UART_PROVIDES, state, detail, None if self.connected else self.error)
+        return entry(self.id, "UART adapter", self.shown_port(), UART_PROVIDES, state, detail, None if self.connected else self.error)
 
 
 UART_PROVIDES = [{"kind": "serial", "id": "uart", "label": "UART"}]
 
 
-def no_uart() -> dict:
-    """Its entry in the list of instruments on a bench without an adapter."""
-    return entry("uart", "UART adapter", "", UART_PROVIDES)
+def no_uart(on: bool = False) -> dict:
+    """Its entry in the list of instruments on a bench without an adapter (on: its port isn't picked yet)."""
+    return entry("uart", "UART adapter", "", UART_PROVIDES, on=on)
 
 
 class ExternalSource(Source):

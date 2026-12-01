@@ -5,22 +5,26 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 
 from .config import Config
 from .instruments import DeviceError
+from .ports import AUTO, AUTO_KIND, KIND_OF, PORT_ID, Finder, SimFinder, known
 from .meter import Meter
 from .power import IdlePowerOff, Power
 from .ppk2 import SAMPLE_RATE_HZ
 from .ppk2box import PPK2, no_ppk2
 from .ringbuffer import RingBuffer
-from .sim import SimUartSerial, SimUsbDevice
-from .sources import READ_TIMEOUT_S, ExternalSource, SerialPortSource, Source, SourceError, check_use, no_uart
+from .sim import SimPPK2Device, SimUsbDevice
+from .sources import ExternalSource, SerialPortSource, Source, SourceError, check_use, no_uart
 from .timeline import Timeline
 from .usb import UsbManager
 
 log = logging.getLogger(__name__)
+
+INSTRUMENT_LABELS = {"ppk2": "PPK2", "uart": "UART adapter", "usb": "board USB"}
 
 
 class CaptureService:
@@ -28,23 +32,36 @@ class CaptureService:
         self.cfg = cfg
         self.ring = RingBuffer(cfg.ring_seconds * SAMPLE_RATE_HZ)
         self.timeline = Timeline(self.ring)
-        # The instruments and the jobs they fill. No PPK2 on this bench (PPK2_PORT empty): no current meter, and
-        # something else powers the board.
-        self.ppk2 = PPK2(cfg.ppk2_port, self.timeline, cfg.auto_stream, cfg.max_voltage_mv) if cfg.ppk2_port else None
+        # What's on this bench and its ports: as set in Settings › Instruments (set_instrument), else as .env has them.
+        self._setup_file = Path(cfg.data_dir) / "instruments.json"
+        self._setup_lock = threading.Lock()
+        self.setup: dict[str, dict] = self._load_setup()  # {"ppk2": {"on", "port" (None: .env's)}, …}, the ones that are set
+        self._env = {"ppk2": cfg.ppk2_port, "uart": cfg.uart_port, "usb": cfg.usb_port}
+        sim = any(p.startswith("sim://") for p in self._env.values())
+        self.finder = SimFinder() if sim else Finder(cfg.dev_dir)  # simulated devices: no real port can be picked
+        self.sim_ppk2 = SimPPK2Device() if sim else None
+        self.on_jobs_changed = lambda: None  # the meter and the power are another's now (sessions.py)
+        self._started = False
+        # The instruments and the jobs they fill. No PPK2 on this bench: no current meter, and something else powers
+        # the board.
+        self.ppk2 = self._new_ppk2(cfg.auto_stream, cfg.max_voltage_mv)
         self.meter: Meter = self.ppk2.meter if self.ppk2 else Meter()
         self.power: Power = self.ppk2.power if self.ppk2 else Power(cfg.max_voltage_mv)
         # The serial sources (sources.py), by id. Their uses come from the api (PUT /streams); until it says, the UART
         # is the main log and the board's USB is the console only.
         self.sources: dict[str, Source] = {}
-        if cfg.uart_port:  # no UART adapter on this bench: no such source
-            sim = cfg.uart_port.startswith("sim://")
-            self.sources["uart"] = SerialPortSource(
-                "uart", "UART", cfg.uart_port, self.timeline, use="main",
-                opener=(lambda baud: SimUartSerial(baud, timeout=READ_TIMEOUT_S)) if sim else None)
+        self.uart = SerialPortSource("uart", "UART", self.port_of("uart"), self.timeline, use="main",
+                                     path=lambda p: self.finder.path("uart", p))
+        if self.uart.port:  # no UART adapter on this bench: no such source
+            self.sources["uart"] = self.uart
         # The board's USB: always there for flashing; a source when it has a port.
-        self.usb = UsbManager(cfg.usb_port, SimUsbDevice() if cfg.usb_port.startswith("sim://") else None, self.timeline)
-        if cfg.usb_port:
+        sim_usb = SimUsbDevice() if cfg.usb_port.startswith("sim://") or (sim and not cfg.usb_port) else None
+        self.usb = UsbManager(self.port_of("usb"), sim_usb, self.timeline, path=lambda p: self.finder.path("usb", p))
+        if self.usb.port:
             self.sources["usb"] = self.usb
+        if sim:
+            self.finder.there = {"ttyACM0": lambda: self.sim_ppk2.present,
+                                 "ttyACM1": lambda: sim_usb is None or sim_usb.present}
         self.streams: dict[str, dict] = {}  # the last uses the api set (PUT /streams), also for sources not here yet
         self._streams_file = Path(cfg.data_dir) / "streams.json"
         self._sources_lock = threading.Lock()
@@ -158,9 +175,136 @@ class CaptureService:
     def instruments(self) -> list[dict]:
         """The instruments capture itself knows (the PPK2, the UART adapter, the board's USB), on this bench or not;
         the api adds the modules'. A module's source is the module's, not an instrument of its own."""
-        uart = self.sources.get("uart")
-        return [self.ppk2.instrument() if self.ppk2 else no_ppk2(), uart.instrument() if uart else no_uart(),
-                self.usb.instrument()]
+        ppk2 = self.ppk2
+        return [ppk2.instrument() if ppk2 else no_ppk2(),
+                self.uart.instrument() if self.uart.port else no_uart(self.is_on("uart")), self.usb.instrument()]
+
+    # which instruments this bench has, and their ports (Settings › Instruments) ------------------------------
+    def is_on(self, id: str) -> bool:
+        s = self.setup.get(id)
+        return s["on"] if s else bool(self._env[id])
+
+    def port_of(self, id: str) -> str:
+        """Its port setting (ports.py); "": not on this bench, or no port picked yet."""
+        s = self.setup.get(id)
+        if s is None:
+            return self._env[id]
+        if not s["on"]:
+            return ""
+        return self._env[id] if s["port"] is None else s["port"]
+
+    def _new_ppk2(self, auto_stream: bool, max_mv: int) -> PPK2 | None:
+        port = self.port_of("ppk2")
+        return PPK2(port, self.timeline, auto_stream, max_mv, lambda p: self.finder.path("ppk2", p),
+                    self.sim_ppk2) if port else None
+
+    def setup_status(self) -> dict:
+        """What is set per instrument, the port it means now, and what's plugged in (nothing is opened for it)."""
+        out = {}
+        for id, env in self._env.items():
+            port = self.port_of(id)
+            p = self.finder.find(id, port) if port else None
+            path = self.finder.path(id, port) if port else None
+            out[id] = {"on": self.is_on(id), "set": id in self.setup, "port": (self.setup.get(id) or {}).get("port"),
+                       "env": env, "env_there": bool(env) and (env.startswith("sim://") or os.path.exists(env)),
+                       "now": self.finder.listed([p])[0] if p else None,
+                       # or a path that isn't one of the ports found on USB (a name of the user's own)
+                       "there": p is not None or bool(path) and os.path.exists(path)}
+        return {"sim": self.finder.sim, "instruments": out, "serial": self.finder.listed(self.finder.serial()),
+                "analyzers": self.finder.listed(self.finder.analyzers())}
+
+    def _check_port(self, id: str, port: str | None) -> None:
+        if port in (None, "") or (port == AUTO and id in AUTO_KIND):
+            return
+        if not PORT_ID.match(port):
+            raise DeviceError("that's not one of the ports that were found")
+        vendor, product = port.split(":")[1:3]
+        if known(vendor, product)[0] not in KIND_OF[id]:
+            raise DeviceError("that's a PPK2" if id != "ppk2" else "that's not a PPK2")
+
+    def set_instrument(self, id: str, on: bool, port: str | None = None) -> None:
+        """Put an instrument on this bench or take it off, with the port it has (None: .env's; "": not picked yet). It
+        applies now, and is kept. Not while recording or flashing: the caller makes sure of that (api.py)."""
+        if id not in self._env:
+            raise DeviceError(f"no instrument {id!r}")
+        self._check_port(id, port)
+        with self._setup_lock:
+            before, was = self.port_of(id), self.setup.get(id)
+            new = {"on": bool(on), "port": port}
+            self.setup = {**self.setup, id: new}
+            after = self.port_of(id)
+            try:
+                if after != before:
+                    self._check_twice(id, after)
+                    self._move(id, after)
+            except DeviceError:
+                self.setup = {k: v for k, v in self.setup.items() if k != id} | ({id: was} if was else {})
+                raise
+            self._save_json(self._setup_file, self.setup, "the instruments")
+        log.info("%s: %s", id, f"on this bench ({after or 'no port picked'})" if on else "not on this bench")
+
+    def _check_twice(self, id: str, port: str) -> None:
+        """Two instruments on one port would take it from each other."""
+        p = self.finder.find(id, port) if port else None
+        for other in self._env:
+            o = self.port_of(other)
+            if other != id and p and o and not (port == o == "sim://"):
+                q = self.finder.find(other, o)
+                if q and q.path == p.path:
+                    raise DeviceError(f"{p.node} is the port of the {INSTRUMENT_LABELS[other]} already")
+
+    def _move(self, id: str, port: str) -> None:
+        if id == "ppk2":
+            return self._move_ppk2()
+        src = self.uart if id == "uart" else self.usb
+        if id == "usb" and port and self.finder.sim and not self.usb.sim:
+            raise DeviceError("this bench's PPK2 or UART is simulated and its USB isn't: set the USB port in .env")
+        with self._sources_lock:
+            src.set_port(port)
+            if port:
+                if id not in self.sources:  # its use as the api last said; it says again right after
+                    use = (self.streams.get(id) or {}).get("use", "off")
+                    src.set_use("off" if use == "main" and self.main_log else use)
+                self.sources[id] = src
+            else:
+                self.sources.pop(id, None)
+
+    def _move_ppk2(self) -> None:
+        """Another PPK2, or none, or the first. Refused while it powers the board (PPK2.retire)."""
+        old, power, meter = self.ppk2, self.power, self.meter
+        if old:
+            old.retire()
+            if self._started:
+                old.stop()
+        auto, filt, board, keep_file = meter.auto_stream, meter.spike_filter, power.board, power.keep_file
+        self.ppk2 = box = self._new_ppk2(auto, power.hard_max_mv)
+        new_power = box.power if box else Power(power.hard_max_mv)
+        new_power.keep_file = keep_file
+        new_power._save(None)  # what the board had belongs to the PPK2 that's gone: never given back
+        new_power.board = board
+        self.meter, self.power = box.meter if box else Meter(), new_power
+        self.meter.auto_stream = auto
+        self.meter.set_spike_filter(filt)
+        self.idle.power = self.power
+        self.on_jobs_changed()
+        if box and self._started:
+            box.start()
+
+    def _load_setup(self) -> dict[str, dict]:
+        try:
+            saved = json.loads(self._setup_file.read_text())
+            out = {}
+            for id, s in saved.items():
+                if id not in INSTRUMENT_LABELS:
+                    continue
+                self._check_port(id, s["port"])
+                out[id] = {"on": bool(s["on"]), "port": s["port"]}
+            return out
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, DeviceError) as e:
+            log.warning("the saved instruments ignored, .env's are used: %s", e)
+            return {}
 
     def settings(self) -> dict:
         """Settings: the ones that can change while running, then the ones from the environment (.env).
@@ -176,9 +320,9 @@ class CaptureService:
             "raw_mantissa_bits": self.cfg.raw_mantissa_bits,
             "fixed": {
                 "ring_seconds": self.cfg.ring_seconds,
-                "ppk2_port": self.cfg.ppk2_port,  # "" here and below: not on this bench
-                "uart_port": self.cfg.uart_port,
-                "usb_port": self.cfg.usb_port,
+                "ppk2_port": self.port_of("ppk2"),  # "" here and below: not on this bench
+                "uart_port": self.port_of("uart"),
+                "usb_port": self.port_of("usb"),
             },
         }
 
@@ -204,21 +348,20 @@ class CaptureService:
             self.flash_wake_wait_s = float(s["flash_wake_wait_s"])
 
     def start(self) -> None:
+        self._started = True
         self.timeline.start()
         if self.ppk2:
             self.ppk2.start()
-        for src in list(self.sources.values()):
-            src.start()
-        if self.usb.id not in self.sources:
-            self.usb.start()  # no port: still there for flashing (it never opens)
+        # always, also without a port (they never open then): the port can be set while running, and the board's USB is
+        # there for flashing
+        self.uart.start()
+        self.usb.start()
         self.idle.start()
 
     def stop(self) -> None:
         self.idle.stop()
         if self.ppk2:
             self.ppk2.stop()
-        for src in list(self.sources.values()):
-            src.stop()
-        if self.usb.id not in self.sources:
-            self.usb.stop()
+        self.uart.stop()
+        self.usb.stop()
         self.timeline.stop()

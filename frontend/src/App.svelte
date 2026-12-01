@@ -36,7 +36,7 @@
 {:else if r.name === 'library'}
   <Library tab={r.tab} />
 {:else if r.name === 'settings'}
-  <Settings section={r.section} />
+  <Settings section={r.section} item={r.item} />
 {:else if r.name === 'projects'}
   {#key r.query.toString()}<Projects />{/key}
 {:else}
