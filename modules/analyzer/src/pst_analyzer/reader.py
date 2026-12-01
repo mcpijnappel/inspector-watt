@@ -31,6 +31,8 @@ import uuid
 import httpx
 
 from . import uart
+from .check import TextCheck
+from .decode import channel
 
 log = logging.getLogger("analyzer.uart")
 
@@ -72,6 +74,8 @@ class UartReader:
         self.decoder: uart.Decoder | None = None
         self.framer: uart.Framer | None = None
         self._key = None  # what the decoder was made for (streamer, pin, speed, use)
+        self.text = TextCheck()  # is it readable (a log)?
+        self.clock = time.monotonic
         self._pending: list[dict] = []  # lines (main/extra) or events (bus) not sent yet
         self._pending_use: str | None = None
         self.counts = {"lines": 0, "frames": 0, "dropped": 0}
@@ -112,6 +116,7 @@ class UartReader:
     # decoding -----------------------------------------------------------------------------------------------
     def _stop(self) -> None:
         self.decoder = self.framer = self._key = None
+        self.text.clear()
 
     def step(self) -> None:
         self.ask()
@@ -147,6 +152,7 @@ class UartReader:
                 self.error = str(e)
                 self.upto = self._away = self._since = None  # it can't be read at this speed: nothing of it is lost
                 return
+            self.text.clear()
             self.framer = uart.Framer.for_bus(s.rate, self.baud) if self.use == "bus" else uart.Framer.for_log(s.rate)
             # a new use or speed: from now on (what came before isn't ours). The stream is back: all of it.
             self.decoder.reset(s.ring.end if self.upto is None else s.ring.start)
@@ -166,7 +172,10 @@ class UartReader:
             if first > d.end:
                 self._queue(fr.cut(), s.timing)  # the ring overran us: the rest of that line is gone
                 self._lost(s.timing.wall(first), "decoding the analyzer's UART fell behind")
-            self._queue(fr.feed(d.feed(first, data), d.pos), s.timing)
+            broken = d.counts["framing"]
+            got = d.feed(first, data)
+            self.text.feed(bytes(b.value for b in got), d.counts["framing"] - broken, self.clock())
+            self._queue(fr.feed(got, d.pos), s.timing)
             # an unfinished line waits for the next chunk: up to its first byte everything is here
             self.upto = s.timing.wall(fr.start if fr.pending else d.pos)
         self._send()
@@ -240,10 +249,10 @@ class UartReader:
         if self.pin == "off":
             return ""
         if self.error:
-            return f"UART on {self.pin}: {self.error}"
+            return f"UART on {channel(self.pin)}: {self.error}"
         if self.use == "off":
-            return f"UART on {self.pin}: not used"
-        return f"UART on {self.pin} at {self.baud} baud ({self.use})"
+            return f"UART on {channel(self.pin)}: not used"
+        return f"UART on {channel(self.pin)} at {self.baud} baud ({self.use})"
 
     def status(self) -> dict:
         d = self.decoder

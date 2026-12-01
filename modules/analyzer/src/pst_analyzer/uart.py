@@ -187,4 +187,5 @@ class Framer:
 
 
 def line_text(data: bytes) -> str:
-    return data.decode("utf-8", "replace").rstrip("\r\n")
+    # a NUL (a wrong speed is full of them) can't be stored as text in the database, and the recording would stop there
+    return data.decode("utf-8", "replace").rstrip("\r\n").replace("\0", "\ufffd")

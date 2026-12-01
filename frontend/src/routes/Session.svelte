@@ -17,7 +17,8 @@
   import WhatIf from '../components/WhatIf.svelte';
   import { api, moduleBadges, type BatteryForm, type BusWindow, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
   import TimelineStrip from '../components/TimelineStrip.svelte';
-  import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
+  import { sessionWarnings, type SessionWiring } from '../lib/buswords';
+  import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
   import { gapSpans, withGaps } from '../lib/loggaps';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
@@ -155,6 +156,8 @@
     library.ensure();
     if (dev != null) api.busChips(dev).then((c) => (busChips = c)).catch(() => {});
   });
+  /** The analyzer's wires didn't look right when this was recorded. */
+  const wireWarnings = $derived(sessionWarnings((s?.config.bench as { wiring?: SessionWiring } | undefined)?.wiring, (t) => fmtClock(t).slice(0, 8)));
   const lanes = $derived(showLanes ? lanesFor(busEvents, busChips, (i) => i * P) : []);
   const laneWindows = $derived<LaneWindow[]>(busWindows.map((w) => ({ a: w.start_idx * P, b: (w.end_idx ?? w.start_idx) * P, missed: w.missed })));
   const busHighlights = $derived([busShade, laneHover].filter((h) => h != null));
@@ -757,6 +760,7 @@
           <span class="faint">· drag to select · click a log line for the cursor · right-click it to start a phase</span>
         </div>
       </section>
+      {#each wireWarnings as w (w)}<p class="wirewarn" role="note">{w}</p>{/each}
       {#if hasBus}<BusPanel source={busSource} />{/if}
       {#if phasesRes?.profile && tview}
         <PhaseTable charged={cur} result={phasesRes} view={tview} current={cycle} mode={phaseMode} onmode={(m) => (phaseMode = m)} sid={id}
@@ -898,6 +902,7 @@
   .sub-bar { color: var(--muted); }
   .sel-bar { background: var(--sel); }
   .warn { color: var(--warn); }
+  .wirewarn { margin: 0; padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--warn); background: var(--warn-bg); }
   .bad { color: var(--rec); }
   .resets { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 0; margin: 2px 0 0; border: 0; background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit; }
   .resets .value { margin-top: 0; }

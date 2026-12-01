@@ -102,7 +102,7 @@
                 {#each wiring as s (s.key)}
                   <label class="pin"><span class="faint small">{s.label}</span>
                     <select class="input" value={m.values[s.key]} onchange={(e) => set(m, s.key, (e.target as HTMLSelectElement).value)} aria-label={s.label}>
-                      {#each s.choices ?? [] as c (c)}<option value={c}>{c}</option>{/each}
+                      {#each s.choices ?? [] as c (c)}<option value={c}>{fmtChoice(s, c)}</option>{/each}
                     </select></label>
                 {/each}
               </div>

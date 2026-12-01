@@ -858,6 +858,7 @@ export const api = {
   setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
   setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),
   firstStart: (body: { on: string[] } | { skip: true }) => req<Setup>('POST', '/api/setup/first-start', body),
+  analyzerCheck: () => req<import('./buswords').WiringCheck>('GET', '/api/modules/analyzer/check'),
   analyzerEdges: () => req<AnalyzerEdges>('GET', '/api/modules/analyzer/edges'),
   modules: () => req<ModuleInfo[]>('GET', '/api/modules'),
   setModuleSettings: (name: string, values: Record<string, unknown>) => req<Record<string, unknown>>('PUT', `/api/modules/${name}/settings`, values),

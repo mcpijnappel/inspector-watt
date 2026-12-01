@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from pst_analyzer import decode as dec
 from pst_analyzer import sigrok
 from pst_analyzer import uart
-from pst_analyzer.demo import DemoUart, from_env, uart_wave
+from pst_analyzer.demo import from_env, uart_wave
 from pst_analyzer.main import Analyzer, create_app
 from pst_analyzer.reader import UartReader, frame_event
 from signals import uart as uart_signal
@@ -155,17 +155,17 @@ def test_long_lines_are_cut():
 # the demo signal -------------------------------------------------------------------------------------------
 def test_the_demo_puts_a_log_on_one_channel():
     rate = 1_000_000
-    inj = from_env(rate, "D7:115200")
-    assert from_env(rate, "") is None
+    inj = from_env(rate, "D7:115200", "")
+    assert from_env(rate, "", "") is None
     with pytest.raises(ValueError):
-        from_env(rate, "D9:115200")
+        from_env(rate, "D9:115200", "")
     chunks = [inj(bytes([0x55]) * 100_000) for _ in range(25)]  # 2.5 s of the demo device's chunks
     data = b"".join(chunks)
     assert all(s & 0x7F == 0x55 for s in data[:1000])  # the other channels are left alone
     lines = frames_of(data, uart.Framer.for_log(rate), rate, 115200, pin=7, chunk=100_000)
     assert [uart.line_text(f.data) for f in lines][:2] == ["[analyzer demo] t=1.0s tick 1 vbat=3.70V",
                                                            "[analyzer demo] t=2.0s tick 2 vbat=3.70V"]
-    assert isinstance(inj, DemoUart) and len(uart_wave(b"", rate, 115200)) == 0
+    assert len(uart_wave(b"", rate, 115200)) == 0
 
 
 # the module: wiring, provides, uses -------------------------------------------------------------------------
@@ -240,7 +240,7 @@ def test_the_main_log_goes_to_the_api_with_its_times(monkeypatch):
     a.uart.step()
     assert [ln["text"] for ln in api.lines] == ["boot ok", "wake 1", "half"]
     assert a.uart.status()["lines"] == 3 and api.events == []
-    assert "UART on D6 at 115200 baud (main)" in a.health()["detail"]
+    assert "UART on ch 6 at 115200 baud (main)" in a.health()["detail"]
 
 
 def test_bus_use_posts_uart_events(monkeypatch):

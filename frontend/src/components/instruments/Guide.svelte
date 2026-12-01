@@ -14,6 +14,7 @@
   import PlugStep from './PlugStep.svelte';
   import Ppk2Check from './Ppk2Check.svelte';
   import UartCheck from './UartCheck.svelte';
+  import WireWarnings from '../WireWarnings.svelte';
   import Wiring from './Wiring.svelte';
 
   let { id }: { id: string } = $props();
@@ -110,6 +111,7 @@
       <div class="tile"><span class="k">{k}</span><span class="v" class:ok={tone === 'ok'} class:warn={tone === 'warn'} class:bad={tone === 'bad'}>{v}</span></div>
     {/each}
   </div>
+  {#if id === 'analyzer' && i.on_bench}<WireWarnings />{/if}
   {#if i.on_bench && i.error && i.state === 'failing' && i.steps[now]?.why !== 'no access'}<p class="why">{i.error}</p>{/if}
 
   {#if !i.on_bench}

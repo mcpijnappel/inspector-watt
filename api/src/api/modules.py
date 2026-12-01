@@ -19,6 +19,7 @@ the rest of the API:
 - GET  /api/modules/<name>/events/live      its latest events (Live page), recording or not
 - GET  /api/modules/<name>/recording        the running recording and its wakes (unix times), for a module that
                                             works around wakes (the analyzer decodes the bus there)
+- GET  /api/modules/<name>/check            (passed on) per bus, whether its wires look right
 - *    /api/modules/<name>/<path>             passed on to the module
 
 Only our own modules (listed in KNOWN) for now; installed means its container answers.
@@ -44,6 +45,7 @@ SETTING_TYPES = ("choice", "number", "bool", "text")
 # What an instrument can announce (capture's instruments.py has the same list): the streams and buses, pins, the current
 # and voltage it measures, and the power it gives (which also says can_switch and can_set).
 PROVIDE_KINDS = ("serial", "bus", "pins", "current", "voltage", "power")
+CHECK_TIMEOUT_S = 1.0  # a recording starts with or without it
 GONE_AFTER_S = 120.0  # a module that doesn't answer still counts as on this bench this long (its container restarts)
 
 
@@ -106,12 +108,14 @@ def check_provides(items) -> list[dict]:
 class Modules:
     """What the rest of the api asks about modules."""
 
-    def __init__(self, provides, about=None, instruments=None, there=None, set=None):
+    def __init__(self, provides, about=None, instruments=None, there=None, set=None, wiring=None):
         self.provides = provides  # async (kind=None) -> [{kind, id, label, module}]
         self.about = about  # async (name) -> {title, installed, health, settings, values}
         self.instruments = instruments  # async () -> [each module as one of the bench's instruments]
         self.on_enabled = None  # async (name, on): its "enabled" setting was changed
+        self.on_wired = None  # async (channels): a module's wiring was changed
         self.set = set  # async (name, values): change its settings, as PUT /api/modules/<name>/settings does
+        self.wiring = wiring  # async () -> {channels, check}: which channel reads what, and what the check says of it
         self.there = there  # (name) -> it's on this bench (it answers, or did a moment ago)
 
 
@@ -121,6 +125,19 @@ def wiring_of(about: dict, sid: str) -> list[str]:
     vals = about.get("values") or {}
     return [str(vals.get(x["key"])) for x in about.get("settings") or []
             if x.get("group") == "wiring" and x["key"].startswith(f"{sid}_") and vals.get(x["key"]) not in (None, "off")]
+
+
+def shown(about: dict, pins: list[str]) -> str:
+    """Channels as a person reads them, in the module's own words ("ch 1", stored as D1: that's also a pin of a board)."""
+    labels = {k: v for x in about.get("settings") or [] if x.get("group") == "wiring" for k, v in (x.get("choice_labels") or {}).items()}
+    return ", ".join(labels.get(p, p) for p in pins)
+
+
+def channels_of(about: dict) -> list[dict]:
+    """Which channel reads which signal: the module's wiring settings that aren't off."""
+    vals = about.get("values") or {}
+    return [{"channel": vals[x["key"]], "signal": x["key"], "label": x.get("label") or x["key"]}
+            for x in about.get("settings") or [] if x.get("group") == "wiring" and vals.get(x["key"]) not in (None, "off")]
 
 
 def instrument(name: str, d: dict | None, err: str | None, provides: list[dict], about: dict) -> dict:
@@ -144,12 +161,12 @@ def instrument(name: str, d: dict | None, err: str | None, provides: list[dict],
 
 
 def reads(provides: list[dict], about: dict) -> str:
-    """What a module that decodes the board's pins reads, from its wiring: "UART on D2 · I2C"."""
+    """What a module that decodes the board's pins reads, from its wiring: "UART on ch 2 · I2C"."""
     parts = []
     for p in sorted(provides, key=lambda p: p["kind"] != "serial"):
         pins = wiring_of(about, p["id"])
         if p["kind"] == "serial" and pins:
-            parts.append(f"UART on {', '.join(pins)}")
+            parts.append(f"UART on {shown(about, pins)}")
         elif p["kind"] == "bus" and len(pins) > 1:  # a clock and data, at least
             parts.append(p["label"])
     return " · ".join(parts)
@@ -227,10 +244,11 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
             raise HTTPException(404, f"no module {name!r}")
         return KNOWN[name]
 
+    def defaults(d: dict | None) -> dict:
+        return {s["key"]: s.get("default") for s in (d or {}).get("settings", [])}
+
     async def values(name: str, d: dict | None) -> dict:
-        saved = await get_setting(f"module.{name}") or {}
-        defaults = {s["key"]: s.get("default") for s in (d or {}).get("settings", [])}
-        return {**defaults, **saved}
+        return {**defaults(d), **(await get_setting(f"module.{name}") or {})}
 
     @app.get("/api/modules")
     async def list_modules():
@@ -258,7 +276,8 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
         if d is None:
             raise HTTPException(409, f"module {name} isn't running ({err})")
         change = check_settings(d.get("settings", []), wanted)
-        merged = {**(await get_setting(f"module.{name}") or {}), **change}
+        before = await get_setting(f"module.{name}") or {}
+        merged = {**before, **change}
         try:
             r = await client.put(f"{url}/settings", json=merged)
         except httpx.HTTPError as e:
@@ -269,6 +288,9 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
         cache.pop(name, None)  # its health may change with the settings
         if "enabled" in change and this.on_enabled:
             await this.on_enabled(name, change["enabled"])
+        was, wired = (channels_of({**d, "values": {**defaults(d), **v}}) for v in (before, merged))
+        if wired != was and this.on_wired:
+            await this.on_wired(wired)
         return await values(name, d)
 
     @app.post("/api/modules/{name}/events")
@@ -362,5 +384,22 @@ def setup(app: FastAPI, capture: httpx.AsyncClient, get_setting, save_setting, s
                                                  if p["module"] == name], await about(name)))
         return out
 
-    this = Modules(provides, about, instruments, there, set_values)
+    async def wiring() -> dict | None:
+        """The bench's wiring: which channel of a module reads which signal, and per bus what the module's check of the
+        wires says now (GET /check). None: nothing here has channels, or it's switched off."""
+        for name, url in KNOWN.items():
+            a = await about(name)
+            channels = channels_of(a)
+            if not a["installed"] or a["values"].get("enabled") is False or not channels:
+                continue
+            try:
+                r = await client.get(f"{url}/check", timeout=CHECK_TIMEOUT_S)
+                r.raise_for_status()
+                check = r.json()
+            except (httpx.HTTPError, ValueError):
+                check = {}  # not answering, or older than the check
+            return {"channels": channels, "check": check}
+        return None
+
+    this = Modules(provides, about, instruments, there, set_values, wiring)
     return this

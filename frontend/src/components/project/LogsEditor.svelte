@@ -115,7 +115,7 @@
   const tagOf = (f: Level | 'log' | 'default' | undefined) => (f === 'project' || f === 'revision' || f === 'controller' ? f : null);
 
   function usesFor(s: StreamSource): SourceUse[] {
-    // only a module decodes a UART as a bus (a GPS on an analyzer pin)
+    // only a module decodes a UART as a bus (a GPS on an analyzer channel)
     return s.module ? ['main', 'extra', 'bus', 'off'] : ['main', 'extra', 'off'];
   }
 
@@ -205,7 +205,7 @@
       </select>
       {@render tag(lv.log_baud_from)}
     </span>
-    <span class="small muted hint">The board's log UART. The UART adapter and an analyzer pin used as a log follow it, unless their row sets its own speed.</span>
+    <span class="small muted hint">The board's log UART. The UART adapter and an analyzer channel used as a log follow it, unless their row sets its own speed.</span>
   </section>
 
   <section class="panel">
@@ -248,7 +248,7 @@
         </tbody>
       </table>
     </div>
-    <div class="s-foot"><span>Main log = phases, resets, wake reasons and the chart's markers. Extra log = stored with recordings, its own tab on Live. Bus = decoded with the sensor library (a GPS on an analyzer pin). Off = not stored; Live still shows it while it has lines. The buses (I2C, SPI) are always decoded: their wiring is in Settings → <a href="#/settings/modules">Modules</a>.</span></div>
+    <div class="s-foot"><span>Main log = phases, resets, wake reasons and the chart's markers. Extra log = stored with recordings, its own tab on Live. Bus = decoded with the sensor library (a GPS on an analyzer channel). Off = not stored; Live still shows it while it has lines. The buses (I2C, SPI) are always decoded: their wiring is in Settings → <a href="#/settings/modules">Modules</a>.</span></div>
   </section>
 {/if}
 

@@ -1208,7 +1208,7 @@ async def stream_sources() -> list[dict]:
             a = abouts[name]
             sid = f"{name}:{pr['id']}"
             pins = modules.wiring_of(a, pr["id"])
-            where = (f"{a['title']} {'pin' if len(pins) == 1 else 'pins'} {', '.join(pins)}" if pins
+            where = (f"{a['title']} {modules.shown(a, pins)}" if pins
                      else f"{a['title']}, not wired (Settings → Modules)")
             out.append({"id": sid, "kind": kind, "label": pr["label"], "module": name, "comes_from": where,
                         "present": a["installed"], "speed": kind == "serial",
@@ -1771,13 +1771,37 @@ async def need_bench() -> dict:
     return b
 
 
+async def wiring_now() -> dict | None:
+    """The bench's wiring and what the check of it says (modules.py), or None: it must never keep a recording from starting."""
+    try:
+        return await module_api.wiring()
+    except Exception as e:
+        log.warning("could not tell how the bench is wired: %s", e)
+        return None
+
+
+async def wiring_changed(channels: list[dict]) -> None:
+    """A channel reads another signal now: a recording that runs keeps what it started with, and the moment it changed."""
+    try:
+        s = ((await capture_get("/status")) or {}).get("session") or {}
+        if s.get("active"):
+            await q_all("UPDATE sessions SET config = jsonb_set(config, '{bench,wiring,changes}', "
+                        "coalesce(config #> '{bench,wiring,changes}', '[]') || %s) "
+                        "WHERE id = %s AND config #> '{bench,wiring}' IS NOT NULL RETURNING id",
+                        (Jsonb([{"t": time.time(), "channels": channels}]), s["session"]["id"]))
+    except Exception as e:  # the setting itself is changed
+        log.warning("could not store the new wiring with the recording: %s", e)
+
+
 async def link_session(sid: int, b: dict) -> None:
     """A new session belongs to the board on the bench: its project, revision and controller (its phase rules come
-    from there), in config.bench what applied and in config.firmware what the tracker last flashed on it."""
+    from there), in config.bench what applied (and in its wiring, how the bench is wired and whether that looked right) and
+    in config.firmware what the tracker last flashed on it."""
+    w = await wiring_now()
     await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, config = config || %s "
                 "WHERE id = %s RETURNING id",
                 (b["project"]["id"], b["revision"]["id"], b["controller"]["id"],
-                 Jsonb({"bench": bench_snapshot(b), "firmware": b["controller"]["firmware"]}), sid))
+                 Jsonb({"bench": bench_snapshot(b) | ({"wiring": w} if w else {}), "firmware": b["controller"]["firmware"]}), sid))
 
 
 @app.post("/api/device/sessions/save-buffer")
@@ -2114,6 +2138,7 @@ setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k),
                                         lambda name, values: module_api.set(name, values), lambda: new_bench(),
                                         lambda: push_streams()))
 module_api.on_enabled = setup_api.module_switched
+module_api.on_wired = wiring_changed
 # through lambdas, so tests can swap the database functions
 chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
 controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)

@@ -8,6 +8,7 @@
   import { bus, type BusSource } from '../lib/bus.svelte';
   import { ax, chipStats, every, fold, hx, leaf, leaves, pollEvery, summary, switchesOf, toItems, type Item, type Node } from '../lib/busfold';
   import { namer } from '../lib/busnames';
+  import { chName } from '../lib/buswords';
   import { library, onBus } from '../lib/chips.svelte';
   import { bench } from '../lib/bench.svelte';
   import { fmtClock } from '../lib/format';
@@ -45,9 +46,9 @@
   const shut = $derived(collapsed || idle);
   const v = $derived(bus.analyzer?.values ?? {});
   const wiring = $derived([
-    v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C on ${v.i2c_sda}/${v.i2c_scl}` : null,
-    v.spi_clk !== 'off' ? `SPI on ${[v.spi_clk, v.spi_mosi, v.spi_miso, v.spi_cs].filter((p) => p !== 'off').join('/')}` : null,
-    v.uart0_rx && v.uart0_rx !== 'off' ? `UART on ${v.uart0_rx}` : null,
+    v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C on ${chName(v.i2c_sda)}, ${chName(v.i2c_scl)}` : null,
+    v.spi_clk !== 'off' ? `SPI on ${[v.spi_clk, v.spi_mosi, v.spi_miso, v.spi_cs].filter((p) => p !== 'off').map(chName).join(', ')}` : null,
+    v.uart0_rx && v.uart0_rx !== 'off' ? `UART on ${chName(v.uart0_rx)}` : null,
   ].filter(Boolean).join(' · ') || 'no bus wired up');
 
   const msPerIdx = $derived(source ? source.msPerIdx : (live.status?.buffer?.sample_period_s ?? 1e-5) * 1000);
