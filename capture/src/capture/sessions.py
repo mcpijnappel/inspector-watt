@@ -70,6 +70,10 @@ class SessionError(RuntimeError):
     pass
 
 
+class NotWritten(StoreUnavailable):
+    """The database is there, but a batch couldn't be written."""
+
+
 @dataclass
 class Active:
     id: int
@@ -335,7 +339,7 @@ class SessionManager:
                     break
             batch = merge_batches(batch, rec.tick(final=True))
             try:
-                self.store.write_batch(sid, batch)
+                self._store_batch(sid, batch)
             except StoreUnavailable:
                 self._spool(sid, batch)
             self.store.finish_session(sid, "stopped", self._wall_of(rec.cursor))
@@ -609,35 +613,41 @@ class SessionManager:
     # background loop ------------------------------------------------------------------------------------
     def _run(self) -> None:
         while not self._stop_evt.is_set():
-            if not self._board_loaded:
-                self._load_board()
-            if not self._recovered:
-                self._recovered = self._try_recover()
-            if time.monotonic() - self._last_spool_check > SPOOL_EVERY_S:
-                self._last_spool_check = time.monotonic()
-                self._replay_spool()
-            with self._lock:
-                self._flush_late()
-                if self.active:
-                    try:
-                        self._clock_tick(self.active)
-                        b = self.active.rec.tick()
-                        self._note_wakes(self.active, b)
-                        self._pending = merge_batches(self._pending, b)
-                    except Exception:
-                        log.exception("session %d: recorder tick failed", self.active.id)
-                    self._flush()
-                    self._retention()
-                    self._battery_tick()
-                    a = self.active
-                    limit = a.cfg.max_duration_s if a else None
-                    if limit and a.rec.processed_samples * SAMPLE_PERIOD_S >= limit:
-                        log.info("session %d reached its max duration (%.0f s)", a.id, limit)
-                        try:
-                            self.stop_session()
-                        except SessionError:
-                            pass
+            try:
+                self._step()
+            except Exception:  # without this thread nothing is recorded any more
+                log.exception("session manager: a step failed")
             self._stop_evt.wait(TICK_S)
+
+    def _step(self) -> None:
+        if not self._board_loaded:
+            self._load_board()
+        if not self._recovered:
+            self._recovered = self._try_recover()
+        if time.monotonic() - self._last_spool_check > SPOOL_EVERY_S:
+            self._last_spool_check = time.monotonic()
+            self._replay_spool()
+        with self._lock:
+            self._flush_late()
+            if self.active:
+                try:
+                    self._clock_tick(self.active)
+                    b = self.active.rec.tick()
+                    self._note_wakes(self.active, b)
+                    self._pending = merge_batches(self._pending, b)
+                except Exception:
+                    log.exception("session %d: recorder tick failed", self.active.id)
+                self._flush()
+                self._retention()
+                self._battery_tick()
+                a = self.active
+                limit = a.cfg.max_duration_s if a else None
+                if limit and a.rec.processed_samples * SAMPLE_PERIOD_S >= limit:
+                    log.info("session %d reached its max duration (%.0f s)", a.id, limit)
+                    try:
+                        self.stop_session()
+                    except SessionError:
+                        pass
 
     def _load_board(self) -> None:
         """At startup: the board on the bench (voltage limit), and saved settings (idle power-off, spike
@@ -702,7 +712,15 @@ class SessionManager:
             self._spool(e.id, batch)
 
     def _store_batch(self, sid: int, batch: dict) -> None:
-        if self.store.write_batch(sid, batch) is False:
+        """StoreUnavailable: it isn't written (whatever the reason), so it's to be kept."""
+        try:
+            kept = self.store.write_batch(sid, batch)
+        except StoreUnavailable:
+            raise
+        except Exception as e:
+            log.exception("session %d: a batch couldn't be written", sid)
+            raise NotWritten(f"couldn't be written: {e}") from e
+        if kept is False:
             log.warning("session %d was deleted: what was still to be stored with it is dropped", sid)
 
     def _flush(self) -> bool:
@@ -763,6 +781,8 @@ class SessionManager:
             session_id, batch = pickle.loads(path.read_bytes())
             try:
                 self._store_batch(session_id, batch)
+            except NotWritten:  # the database is there: not a reason to keep the other files waiting
+                continue
             except StoreUnavailable:
                 return
             path.unlink()

@@ -668,6 +668,13 @@ its lines per run and says how far it has read (`POST .../lines`: `run`, `first`
 sent again are kept once and a restart of it shows as a gap. Like a `gap`, one in the main log makes a cycle incomplete in
 a session without current.
 
+**What the database can't hold.** PostgreSQL's text has no NUL, and a UART read at a wrong speed is full of them. Capture
+replaces them with U+FFFD where lines and events come in (`storable.py`; also halves of a surrogate pair, and NaN in an
+event's data becomes null). If the database refuses something all the same, only those rows are left out and the recording
+goes on: capture's log says which and why, and so does the recording, with a `log_gap` (lines), a `gap` (current), a
+`bus_window` with `not_stored` (bus messages) or a `not_stored` event (`data.reason`). A database that's away, busy, full or
+not migrated yet refuses nothing: what is to be stored is kept until it's back.
+
 **Bus messages** (decoded I2C, SPI, UART frames) have a table of their own, `bus_messages`: a busy bus gives two million
 an hour. TimescaleDB compresses each hour a little after it's over (10.6 million messages: 3.2 GB before, 70 MB after, as
 few of them differ), and the hour being written is at most about 0.8 GB. Nothing counts them when a page loads:
