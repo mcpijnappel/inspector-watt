@@ -1,11 +1,15 @@
 <script lang="ts">
   // The controller library: MCUs with the modules and dev boards built on them on the left, the chosen entry on the
-  // right (its chip, power inputs, USB, flash, a read-only pinout and its onboard parts). Built-ins come from the
+  // right (its chip, power inputs, USB, flash, a read-only pinout and its onboard parts). A dev board with a layout
+  // shows its pins as a drawing or the table (Drawing | Table, remembered per browser). Built-ins come from the
   // makers' pinout pages and count as checked; "Add dev board" copies one (ControllerForm, Form | JSON).
   import { api, type Ctl, type CtlBody, type CtlGpio, type CtlSummary } from '../../lib/api';
   import { CAN_NAMES, CAUTION, KIND_NAMES, copyOf, flashText, pinCan, powerText, provenance, range, toJson, usbText } from '../../lib/controllers';
   import { bus } from '../../lib/bus.svelte';
+  import { pinView } from '../../lib/pinview.svelte';
   import ControllerForm from './ControllerForm.svelte';
+  import PinDrawing from '../PinDrawing.svelte';
+  import PinViewSwitch from '../PinViewSwitch.svelte';
   import SectionHead from '../settings/SectionHead.svelte';
 
   const SEL_KEY = 'pst.controllers.selected';
@@ -19,6 +23,7 @@
   let confirm = $state<'delete' | 'restore' | null>(null);
   let copied = $state(false);
   let form = $state<{ id: number | null; start: CtlBody; json?: boolean; copyFrom?: boolean } | null>(null);
+  let pinSel = $state<string | null>(null);
 
   function remembered(): string {
     try {
@@ -83,6 +88,7 @@
   function pick(c: CtlSummary) {
     selected = c.name;
     confirm = null;
+    pinSel = null;
   }
   function goto(name: string | null | undefined) {
     const c = list.find((x) => x.name === name);
@@ -226,13 +232,24 @@
             <dt>Flash</dt><dd class:faint={!current.flash_family}>{flashText(current.flash_family, b.flash?.default_power)}{#if current.flash_from === 'board'}<span class="faint"> · set on this board (the chip: {current.mcu_flash_family ?? 'no flash yet'})</span>{/if}</dd>
           </dl>
           {#if b.notes}<p class="small muted notes">{b.notes}</p>{/if}
-          <div class="s-tablewrap"><table class="tbl">
-            <thead><tr><th>Pin</th><th>GPIO</th><th>Label</th><th>Can do</th></tr></thead>
-            <tbody>{#each b.pins ?? [] as p (p.pin)}<tr class:power={!p.gpio}>
-              <td class="mono">{p.pin}</td><td class="mono">{p.gpio ?? '–'}</td><td class="mono small">{p.label ?? ''}</td>
-              <td>{#each pinCan(p, gpioMap, allPwm) as c (c.text)}<span class="can" class:caution={c.caution}>{c.text}</span>{/each}{#if p.notes}<span class="pnote">{p.notes}</span>{/if}</td>
-            </tr>{/each}</tbody>
-          </table></div>
+          {@const lay = shown?.layout}
+          <div class="pins-head">
+            <div class="eyebrow">Pins</div>
+            <span class="spacer"></span>
+            {#if lay}<PinViewSwitch />{/if}
+          </div>
+          {#if lay && pinView.mode === 'drawing'}
+            <PinDrawing layout={lay} pins={b.pins ?? []} gpios={gpioMap} {allPwm} title={b.footprint || current.name} sub={current.mcu ?? ''} bind:selected={pinSel} />
+            <p class="faint small">{lay.from === 'entry' ? 'Where the pins sit: this entry’s own layout.' : `Where the pins sit: ${lay.source}.`}{lay.usb ? ` Seen from the top, USB ${lay.usb === 'top' || lay.usb === 'bottom' ? `at the ${lay.usb}` : `on the ${lay.usb}`}.` : ''}</p>
+          {:else}
+            <div class="s-tablewrap"><table class="tbl">
+              <thead><tr><th>Pin</th><th>GPIO</th><th>Label</th><th>Can do</th></tr></thead>
+              <tbody>{#each b.pins ?? [] as p (p.pin)}<tr class:power={!p.gpio}>
+                <td class="mono">{p.pin}</td><td class="mono">{p.gpio ?? '–'}</td><td class="mono small">{p.label ?? ''}</td>
+                <td>{#each pinCan(p, gpioMap, allPwm) as c (c.text)}<span class="can" class:caution={c.caution}>{c.text}</span>{/each}{#if p.notes}<span class="pnote">{p.notes}</span>{/if}</td>
+              </tr>{/each}</tbody>
+            </table></div>
+          {/if}
           {#if allPwm}<p class="faint small">Every GPIO of the {current.mcu} can drive PWM.</p>{/if}
           {#if b.onboard?.length}
             <div><div class="eyebrow">Onboard parts</div>
@@ -329,6 +346,8 @@
   .can { display: inline-block; font-size: var(--fs-small); padding: 0 6px; margin: 1px 4px 1px 0; border-radius: var(--r-tag); background: var(--raised); color: var(--muted); white-space: nowrap; }
   .can.caution { background: var(--warn-bg); color: var(--warn); }
   .pnote { display: block; color: var(--faint); font-size: var(--fs-small); }
+  .pins-head { display: flex; align-items: center; gap: 8px; }
+  .pins-head .eyebrow { margin-bottom: 0; }
   .eyebrow { font-size: var(--fs-caption); letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; margin-bottom: 6px; }
   .parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
   .part { border: 1px solid var(--line); border-radius: var(--r-control); padding: 7px 10px; font-size: var(--fs-body); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }

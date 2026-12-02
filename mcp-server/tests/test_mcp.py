@@ -129,7 +129,9 @@ def fake_api(calls):
         if p == "/api/controllers/6" and req.method == "GET":
             return httpx.Response(200, json={**CTL_BOARD, "body": {"kind": "board", "name": "XIAO ESP32C6", "based_on": "ESP32-C6",
                                                                    "pins": [{"pin": "D0", "gpio": "GPIO0"}, {"pin": "3V3"}]},
-                                             "gpios": [{"name": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}], "problems": []})
+                                             "gpios": [{"name": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}], "problems": [],
+                                             "layout": {"left": ["D0", "D1"], "right": ["5V", "GND", "3V3"], "top": [], "bottom": [],
+                                                        "back": [], "usb": "top", "other": [], "from": "footprint", "source": "Seeed"}})
         if p in ("/api/controllers", "/api/controllers/6") and req.method in ("POST", "PUT"):
             return httpx.Response(200, json={"name": json.loads(req.content)["name"], "checked": False, "mcu": "ESP32-C6"})
         if p == "/api/instruments":
@@ -617,6 +619,8 @@ def test_controller_library_tools(calls):
     got = run(server.controller_get("xiao esp32c6"))
     assert got["pins_can"][0] == {"pin": "D0", "gpio": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}
     assert got["pins_can"][1] == {"pin": "3V3"} and got["flash"] == "esp32"
+    # where the pins sit, without the empty sides
+    assert got["layout"] == {"left": ["D0", "D1"], "right": ["5V", "GND", "3V3"], "usb": "top", "from": "footprint", "source": "Seeed"}
     with pytest.raises(ApiError, match="not in the controller library"):
         run(server.controller_get("nope"))
     # a new one is added, an existing one replaced; only the fields of its kind go along, with the agent's name
@@ -633,3 +637,10 @@ def test_controller_library_tools(calls):
     run(server.controller_save(entry.model_copy(update={"name": "UF2 board", "flash_family": "none"}), ctx))
     sent = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
     assert sent["flash"] == {"family": "none", "default_power": "ppk2"} and "flash_family" not in sent
+    # a board's own layout goes along; an MCU's is dropped
+    run(server.controller_save(entry.model_copy(update={"name": "Odd board", "layout": server.CtlLayout(left=["D0", "GND"], usb="top")}), ctx))
+    sent = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    assert sent["layout"] == {"left": ["D0", "GND"], "right": [], "top": [], "bottom": [], "back": [], "usb": "top"}
+    run(server.controller_save(server.ControllerEntry(kind="mcu", name="CHIP", family="x", gpios=[server.CtlGpio(name="G0")],
+                                                      layout=server.CtlLayout(left=["G0"])), ctx))
+    assert "layout" not in json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])

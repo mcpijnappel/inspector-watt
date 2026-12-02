@@ -851,6 +851,15 @@ class CtlPart(BaseModel):
     notes: str = ""
 
 
+class CtlLayout(BaseModel):
+    left: list[str] = Field([], description="Pin names down the left edge, top to bottom, seen from the top")
+    right: list[str] = Field([], description="Pin names down the right edge, top to bottom")
+    top: list[str] = Field([], description="Along the top edge, left to right")
+    bottom: list[str] = Field([], description="Along the bottom edge, left to right")
+    back: list[str] = Field([], description="Pads underneath")
+    usb: Literal["top", "bottom", "left", "right", ""] = Field("", description="The edge with the USB connector")
+
+
 class ControllerEntry(BaseModel):
     kind: Literal["mcu", "module", "board"] = Field(description="mcu: a bare chip; module: a chip with flash / antenna "
                                                                 "on a small PCB with pads; board: a dev board")
@@ -867,7 +876,11 @@ class ControllerEntry(BaseModel):
     voltage: CtlVoltage | None = Field(None, description="mcu / module: supply range")
     gpios: list[CtlGpio] = Field([], description="mcu: every GPIO")
     memory: str = Field("", description="module: flash / PSRAM")
-    footprint: str = Field("", description="board: e.g. XIAO, Pico, DevKit")
+    footprint: str = Field("", description="board: e.g. XIAO, XIAO Plus, Pico, or an Espressif kit's own name; the "
+                                           "pin drawing comes from it")
+    layout: CtlLayout | None = Field(None, description="board: only when its footprint has no layout or its pins sit "
+                                                       "differently: where each pin is, from the maker's pinout. Names "
+                                                       "that aren't pins (GND, NC) are drawn as they are")
     pins: list[CtlPin] = Field([], description="module: its pads; board: its pins. Every GPIO must exist on the MCU")
     power_inputs: list[CtlPower] = Field([], description="board: where it can be powered, with the maker's range")
     usb: list[CtlUsb] = Field([], description="board: its USB ports")
@@ -903,14 +916,19 @@ async def controllers_list(
 @mcp.tool()
 async def controller_get(name: Annotated[str, Field(description="Library entry name, e.g. XIAO ESP32C6 or ESP32-C6")]) -> dict:
     """One library entry in the form controller_save takes. For a board or module, `pins` also says what each pin
-    can do (from its MCU's GPIO): ADC channel, deep-sleep wake, strapping, USB, ..."""
+    can do (from its MCU's GPIO): ADC channel, deep-sleep wake, strapping, USB, ... For a board, `layout` says where
+    its pins sit, seen from the top (left / right top to bottom, the USB edge, `other`: pins not on an edge), from its
+    footprint or its own layout."""
     for r in await api.get("/api/controllers"):
         if r["name"].lower() == name.lower():
             full = await api.get(f"/api/controllers/{r['id']}")
             gpio = {g["name"]: g for g in full.get("gpios") or []}
             pins = [{**p, **({"can": gpio[p["gpio"]].get("can", []), **({"adc": gpio[p["gpio"]]["adc"]} if gpio[p["gpio"]].get("adc") else {})}
                              if p.get("gpio") in gpio else {})} for p in full["body"].get("pins", [])]
-            return {"entry": full["body"], **({"pins_can": pins} if pins and gpio else {}), "mcu": full["mcu"],
+            lay = full.get("layout")
+            lay = {k: v for k, v in lay.items() if v} if lay else None
+            return {"entry": full["body"], **({"pins_can": pins} if pins and gpio else {}),
+                    **({"layout": lay} if lay else {}), "mcu": full["mcu"],
                     "flash": full["flash_family"] or "no flash yet", "source": full["source"], "agent": full["agent"],
                     "checked": full["checked"], "used_by": full["used_by"], "problems": full["problems"]}
     raise ApiError(f"{name} is not in the controller library (controllers_list shows what is)")
@@ -930,7 +948,7 @@ async def controller_save(entry: ControllerEntry, ctx: Context) -> dict:
     elif body.get("flash_family") == "none":
         body.pop("flash_family")
     keep = {"mcu": {"family", "flash_family", "core", "voltage", "gpios"}, "module": {"based_on", "voltage", "memory", "pins"},
-            "board": {"based_on", "footprint", "pins", "power_inputs", "usb", "flash", "onboard"}}[entry.kind]
+            "board": {"based_on", "footprint", "layout", "pins", "power_inputs", "usb", "flash", "onboard"}}[entry.kind]
     common = {"kind", "name", "vendor", "url", "datasheet", "datasheet_url", "notes"}
     body = {k: v for k, v in body.items() if k in keep | common}
     who = hw.client_name(ctx)

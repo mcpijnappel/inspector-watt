@@ -31,6 +31,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 
 from .controller_data import BUILT_IN
+from .footprints import SIDES, USB_SIDES, resolve
 
 KINDS = ("mcu", "module", "board")
 # what a GPIO can do, for the pinout tables and later the pin-map checks
@@ -176,10 +177,26 @@ class ModuleIn(Base):
         return v
 
 
+LayoutName = Annotated[str, Field(min_length=1, max_length=24)]
+
+
+class Layout(BaseModel):
+    """Where the pins sit, for the drawing, as seen from the top: left / right top to bottom, top / bottom left to
+    right, back for pads underneath (footprints.py has the built-in ones). A name that isn't a pin of the board (GND)
+    is drawn without a GPIO."""
+    left: list[LayoutName] = Field(default_factory=list, max_length=60)
+    right: list[LayoutName] = Field(default_factory=list, max_length=60)
+    top: list[LayoutName] = Field(default_factory=list, max_length=60)
+    bottom: list[LayoutName] = Field(default_factory=list, max_length=60)
+    back: list[LayoutName] = Field(default_factory=list, max_length=60)
+    usb: Literal[USB_SIDES] | Literal[""] = ""  # type: ignore[valid-type]  # the edge with the USB connector
+
+
 class BoardIn(Base):
     kind: Literal["board"]
     based_on: str = Field(min_length=1, max_length=48)  # its module, or the MCU for a bare chip
-    footprint: str = Field("", max_length=40)  # XIAO, Pico, DevKit, ...
+    footprint: str = Field("", max_length=40)  # XIAO, XIAO Plus, Pico, an Espressif kit's own name, ...
+    layout: Layout | None = None  # its own drawing; left out: the footprint's (footprints.py)
     pins: list[Pin] = Field(min_length=1, max_length=200)
     power_inputs: list[PowerInput] = Field(default_factory=list, max_length=12)
     usb: list[Usb] = Field(default_factory=list, max_length=4)
@@ -193,6 +210,17 @@ class BoardIn(Base):
         if len(names) != len(set(names)):
             raise ValueError(f"a pin is listed twice: {', '.join(sorted({n for n in names if names.count(n) > 1}))}")
         return v
+
+    @model_validator(mode="after")
+    def _placed_once(self):
+        """A pin of the board sits in one place; other names (GND, NC) may repeat."""
+        if self.layout:
+            pins = {p.pin for p in self.pins}
+            placed = [n for s in SIDES for n in getattr(self.layout, s) if n in pins]
+            twice = sorted({n for n in placed if placed.count(n) > 1})
+            if twice:
+                raise ValueError(f"the layout places a pin twice: {', '.join(twice)}")
+        return self
 
 
 ControllerIn = Annotated[McuIn | ModuleIn | BoardIn, Field(discriminator="kind")]
@@ -208,7 +236,10 @@ def parse(c: dict) -> McuIn | ModuleIn | BoardIn:
 def entry(c: dict | McuIn | ModuleIn | BoardIn) -> dict:
     """The stored body: what's filled in (defaults left out, easier to read and diff)."""
     m = c if isinstance(c, BaseModel) else parse(c)
-    return m.model_dump(exclude_defaults=True) | {"kind": m.kind}
+    out = m.model_dump(exclude_defaults=True) | {"kind": m.kind}
+    if out.get("layout") == {}:  # an empty layout says nothing: the footprint's applies
+        del out["layout"]
+    return out
 
 
 def problems(c: dict, by_name: dict[str, dict]) -> list[str]:
@@ -284,14 +315,15 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
                 "built_in": r["name"].lower() in SHIPPED, "used_by": built, "updated_at": r["updated_at"]}
 
     def full(r: dict, rows: list[dict]) -> dict:
-        """One entry with its body, and for a module or board its MCU's GPIOs (what each pin can do)."""
+        """One entry with its body, for a module or board its MCU's GPIOs (what each pin can do), and for a board
+        where its pins sit (footprints.resolve; None without a layout)."""
         by_name = names(rows)
         chip = mcu_of(r["body"], by_name)
         module = by_name.get((r["body"].get("based_on") or "").lower()) if r["kind"] == "board" else None
         return {**summary(r, rows), "body": r["body"], "created_at": r["created_at"],
                 "gpios": chip["gpios"] if chip and r["kind"] != "mcu" else None,
                 "module": module if module and module["kind"] == "module" else None,
-                "problems": problems(r["body"], by_name)}
+                "layout": resolve(r["body"]), "problems": problems(r["body"], by_name)}
 
     async def checked_body(body: McuIn | ModuleIn | BoardIn, rows: list[dict], cid: int | None) -> tuple[dict, int | None]:
         """The body to store and the id it's built on; 422 with what's wrong."""

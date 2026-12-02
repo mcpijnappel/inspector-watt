@@ -2,8 +2,9 @@
   // Add or edit a controller library entry, as a popup. A new dev board starts as a copy of one in the library ("Copy
   // from"); the form has its basics, the pins (each pin picks a GPIO of its MCU), power inputs, USB ports, flash and
   // onboard parts. MCUs and modules get their GPIO or pad table. Form | JSON switches to the raw entry, as agents
-  // write it (MCP controller_save).
-  import { api, CTL_BUSES, CTL_CAN, CTL_DEFAULTS, type Ctl, type CtlBody, type CtlBus, type CtlDefault, type CtlGpio, type CtlSummary } from '../../lib/api';
+  // write it (MCP controller_save). A board's own pin layout (`layout`) has no form fields: it is kept as it is and
+  // edited in JSON.
+  import { api, CTL_BUSES, CTL_CAN, CTL_DEFAULTS, type Ctl, type CtlBody, type CtlBus, type CtlDefault, type CtlGpio, type CtlLayout, type CtlSummary } from '../../lib/api';
   import { CAN_NAMES, DEFAULT_NAMES, KIND_NAMES, copyOf, fromJson, toJson } from '../../lib/controllers';
 
   let { id = null, start, json: asJson = false, copyFrom = false, list, chipLibrary = false, onclose, onsaved }: {
@@ -27,6 +28,7 @@
     kind: CtlBody['kind']; name: string; vendor: string; url: string; datasheet: string; datasheet_url: string; notes: string;
     family: string; flash_family: string; core: string; vmin: string; vmax: string; gpios: DGpio[];
     based_on: string; memory: string; footprint: string; pins: DPin[]; power: DPower[]; usb: DUsb[]; board_flash: string; default_power: string; onboard: DPart[];
+    layout: CtlLayout | null; // kept as it is (no form fields)
   };
 
   const v = (mv: number | null | undefined) => (mv == null ? '' : String(mv / 1000));
@@ -43,6 +45,7 @@
       board_flash: b.flash?.family ?? '', default_power: b.flash?.default_power ?? '',
       onboard: (b.onboard ?? []).map((o) => ({ name: o.name, gpio: (o.gpio ?? []).join(' '), chip: o.chip ?? '', bus: o.bus ?? '',
         address: o.address == null ? '' : `0x${o.address.toString(16).toUpperCase()}`, notes: o.notes ?? '' })),
+      layout: b.layout ? (JSON.parse(JSON.stringify(b.layout)) as CtlLayout) : null,
     };
   }
 
@@ -85,7 +88,7 @@
       }
       return { name: s(o.name), gpio: o.gpio.split(/[\s,]+/).filter(Boolean), chip: s(o.chip), bus: o.bus as CtlBus | '', address, notes: s(o.notes) };
     });
-    return { body: { ...common, based_on: d.based_on, footprint: s(d.footprint), pins, power_inputs, usb,
+    return { body: { ...common, based_on: d.based_on, footprint: s(d.footprint), ...(d.layout ? { layout: d.layout } : {}), pins, power_inputs, usb,
       flash: { family: (d.board_flash || null) as 'esp32' | 'rp2' | 'none' | null, default_power: (d.default_power || null) as 'ppk2' | 'usb' | null }, onboard }, errors };
   }
 
@@ -108,6 +111,8 @@
 
   const parents = $derived(list.filter((c) => (draft.kind === 'module' ? c.kind === 'mcu' : draft.kind === 'board' ? c.kind !== 'board' : false)));
   const boards = $derived(list.filter((c) => c.kind === 'board'));
+  // the footprints in the library: the pin drawing comes from the footprint's name
+  const footprints = $derived([...new Set(boards.map((c) => c.footprint).filter(Boolean))].sort());
   // the MCU's GPIOs, for the pins' GPIO choices
   $effect(() => {
     const p = list.find((c) => c.name.toLowerCase() === draft.based_on.toLowerCase());
@@ -251,7 +256,8 @@
             </label>
           {/if}
           {#if draft.kind === 'board'}
-            <label class="f"><span>Footprint</span><input class="input" bind:value={draft.footprint} placeholder="e.g. XIAO" /></label>
+            <label class="f"><span>Footprint</span><input class="input" bind:value={draft.footprint} placeholder="e.g. XIAO" list="ctl-footprints" /></label>
+            <datalist id="ctl-footprints">{#each footprints as f (f)}<option value={f}></option>{/each}</datalist>
             <label class="f"><span>Upload</span>
               <select class="input" bind:value={draft.board_flash}>
                 <option value="">As its chip ({chipFlash ?? 'no flash yet'})</option>
