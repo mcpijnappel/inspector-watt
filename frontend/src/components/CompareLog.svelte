@@ -17,8 +17,10 @@
     /** x under the mouse in the chart: the nearest lines get highlighted. */
     hoverX: number | null;
     onhover: (x: number | null) => void;
+    /** Where the lines are (chart x), for the timeline strip. */
+    onlines?: (a: number[], b: number[]) => void;
   };
-  let { sidA, sidB, cycA, cycB, d, view, hoverX, onhover }: Props = $props();
+  let { sidA, sidB, cycA, cycB, d, view, hoverX, onhover, onlines }: Props = $props();
 
   type Line = { x: number; text: string; key: string; level: string };
   type Row = { x: number; a: Line | null; b: Line | null };
@@ -78,13 +80,14 @@
       loading = true;
       try {
         const [la, lb] = await Promise.all([
-          api.sessionUart(a, Math.max(0, ca.t + v.a), ca.t + v.b, LIMIT),
-          api.sessionUart(b, Math.max(0, cb.t + v.a - off), cb.t + v.b - off, LIMIT),
+          api.sessionLines(a, Math.max(0, ca.t + v.a), ca.t + v.b, LIMIT),
+          api.sessionLines(b, Math.max(0, cb.t + v.a - off), cb.t + v.b - off, LIMIT),
         ]);
         if (t !== token) return;
         truncated = la.length >= LIMIT || lb.length >= LIMIT;
         linesA = la.map((l) => ({ x: l.t - ca.t, text: l.text, key: keyOf(l.text), level: levelOf(l.text) }));
         linesB = lb.map((l) => ({ x: l.t - cb.t + off, text: l.text, key: keyOf(l.text), level: levelOf(l.text) }));
+        onlines?.(linesA.map((l) => l.x), linesB.map((l) => l.x));
       } catch {
         /* the chart shows the error */
       } finally {
@@ -243,26 +246,26 @@
 {/snippet}
 
 <style>
-  .small { font-size: 13px; min-height: 0; }
-  .search { min-height: 32px; width: 200px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 10px; }
-  .note { padding: 6px 14px 0; font-size: 12px; }
-  .list { height: 360px; overflow: auto; margin: 8px 0 0; font-family: var(--mono); font-size: 12px; }
+  .small { font-size: var(--fs-body); min-height: 0; }
+  .search { min-height: 32px; width: 200px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 10px; }
+  .note { padding: 6px 14px 0; font-size: var(--fs-small); }
+  .list { height: 360px; overflow: auto; margin: 8px 0 0; font-family: var(--mono); font-size: var(--fs-small); }
   .sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; }
   .half + .half { border-left: 1px solid var(--line); }
   .row { display: grid; grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 2px 14px; align-items: baseline; }
   .row.one { grid-template-columns: 84px minmax(0, 1fr); }
   .row.head { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-family: var(--font); font-weight: 600; padding-top: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); z-index: 1; }
   .row:not(.head):hover, .row.hot { background: var(--sel); }
-  .row.onlya .txt:nth-child(2) { background: color-mix(in srgb, var(--cmp-a) 14%, transparent); }
-  .row.onlyb .txt:nth-child(3) { background: color-mix(in srgb, var(--cmp-b) 14%, transparent); }
+  .row.onlya .txt:nth-child(2) { background: color-mix(in srgb, var(--current) 14%, transparent); }
+  .row.onlyb .txt:nth-child(3) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .t { color: var(--faint); text-align: right; white-space: nowrap; }
-  .txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 3px; padding: 0 4px; }
+  .txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: var(--r-tag); padding: 0 4px; }
   .lv-W { color: var(--warn); }
   .lv-E { color: var(--rec); }
   .dt { font-style: normal; color: var(--faint); margin-left: 8px; }
   .sw { display: inline-block; width: 12px; height: 3px; margin-right: 6px; vertical-align: middle; }
-  .sw.a { background: var(--cmp-a); }
-  .sw.b { background: var(--cmp-b); }
+  .sw.a { background: var(--current); }
+  .sw.b { background: var(--accent); }
   .empty { padding: 16px 14px; color: var(--faint); font-family: var(--font); }
   @media (max-width: 720px) {
     .sides { grid-template-columns: minmax(0, 1fr); }

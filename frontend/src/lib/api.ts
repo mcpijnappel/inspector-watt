@@ -1,21 +1,34 @@
 // Typed access to the api service (/api/...) and, through it, the capture service (/api/device/...).
 
-export type Ppk2Status = {
+/** A signal an instrument provides; power also says whether it can be switched and its voltage set. */
+export type Provided = { kind: 'serial' | 'bus' | 'pins' | 'current' | 'voltage' | 'power'; id: string; label: string; can_switch?: boolean; can_set?: boolean };
+
+/** One instrument (GET /api/instruments): the PPK2, the UART adapter, the board's USB, a module's. */
+export type InstrumentInfo = {
+  id: string;
+  label: string;
+  /** The module it is (null: capture's own). */
+  module: string | null;
+  on_bench: boolean;
+  /** failing: set up for this bench, and not working. none: not on this bench. */
+  state: 'ok' | 'idle' | 'failing' | 'none';
+  /** Its state in a few words: "100 kS/s", "offline". */
+  detail: string;
+  error: string | null;
+  port: string | null;
+  provides: Provided[];
+};
+
+/** The current meter (a bench without one: null). */
+export type MeterStatus = {
+  id: string;
+  /** The instrument's name: "PPK2". */
+  label: string;
   port: string;
   connected: boolean;
   streaming: boolean;
   error: string | null;
-  mode: 'source' | 'ampere' | null;
-  voltage_mv: number | null;
-  voltage_set_by_us: boolean;
-  dut_power: boolean | null;
-  /** Last board power change: who did it (user, session start/stop, idle auto-off) and when (unix s). */
-  dut_changed: { on: boolean; by: 'user' | 'session' | 'idle' | 'limit' | 'flash' | 'agent'; at: number } | null;
   spike_filter: boolean;
-  /** Effective limit: the device's maximum, capped by the tracker's limit (hard_max_mv, a setting). */
-  max_voltage_mv: number;
-  hard_max_mv: number;
-  device: { id: number; name: string; max_mv: number } | null;
   stream: {
     samples: number;
     lost: number;
@@ -32,19 +45,60 @@ export type Ppk2Status = {
   };
 };
 
-export type UartStatus = { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number; lines: number };
+/** The board's power. by "other": something else powers it (USB, a battery, …) and nothing here can switch it. */
+export type PowerStatus = {
+  by: 'ppk2' | 'other';
+  can_switch: boolean;
+  can_set: boolean;
+  /** What powers it answers. */
+  connected: boolean;
+  /** null: unknown until it's switched from here. */
+  on: boolean | null;
+  /** Last power change: who did it (user, session start/stop, idle auto-off, …) and when (unix s). */
+  changed: { on: boolean; by: 'user' | 'session' | 'idle' | 'limit' | 'flash' | 'agent'; at: number } | null;
+  voltage_mv: number | null;
+  /** set: by the tracker; reported: what the instrument says it has. */
+  voltage_from: 'set' | 'reported' | null;
+  /** Effective limit: the board's maximum, capped by the tracker's limit (hard_max_mv, a setting). */
+  max_mv: number;
+  hard_max_mv: number;
+  board: { id: number; name: string; max_mv: number } | null;
+  mode: 'source' | 'ampere' | null;
+  /** The running recording couldn't give the board back the power it had. Until it's set, or the recording stops. */
+  not_restored: { after: 'dropout' | 'restart'; reason: string } | null;
+  /** While the PPK2 is away during a recording: what the board gets when it's back (on null: nothing, and why). */
+  after_dropout: { on: boolean | null; voltage_mv: number | null; reason: string | null } | null;
+};
+
+/** What a serial source is for: the main log (phases, resets, markers), an extra log, a bus, or live only. */
+export type SourceUse = 'main' | 'extra' | 'bus' | 'off';
+/** One serial source (the UART adapter, the board's USB, a module's), as capture has it now. */
+export type SourceStatus = { id: string; kind: 'serial'; label: string; use: SourceUse; lines: number };
+/** A serial port read all the time (the UART adapter). readable: the share of the last 10 s' bytes that is text (null: none came). */
+export type SerialPortStatus = SourceStatus & { port: string; connected: boolean; error: string | null; baud: number; bytes_read: number;
+  recent_bytes: number; readable: number | null };
+
+/** One of the signals a recording stores: current (id: the meter), voltage, serial (a log: its source), bus. */
+export type Signal = { kind: 'current' | 'voltage' | 'serial' | 'bus'; id: string; label: string };
+/** How much of the current is kept; null: a recording without current. */
+export type SessionKind = 'detail' | 'soak' | null;
 
 export type ActiveSession = {
   id: number;
   name: string;
-  kind: 'detail' | 'soak';
+  kind: SessionKind;
+  /** What it records, fixed at its start (lib/signals.ts). */
+  signals: Signal[];
   started_at: string;
   config: Record<string, unknown>;
   s0: number;
   processed_samples: number;
   duration_s: number;
+  /** Seconds with current (the duration also counts gaps): averages divide by this. */
+  measured_s: number;
   lag_s: number;
-  charge_c: number;
+  /** null: it records no current. */
+  charge_c: number | null;
   awake: boolean;
   wakes: number;
   segments: number;
@@ -57,8 +111,8 @@ export type ActiveSession = {
 
 export type SessionStatus = { active: boolean; db_ok: boolean; error: string | null; session?: ActiveSession };
 
-/** The board's own USB port (console + flashing). Closed unless someone opens the console. */
-export type UsbStatus = {
+/** The board's own USB port (console + flashing). Closed unless someone opens the console (or its use keeps it open). */
+export type UsbStatus = SourceStatus & {
   port: string;
   /** The port exists: the board is awake (it disappears in deep sleep). */
   present: boolean;
@@ -69,22 +123,40 @@ export type UsbStatus = {
   held: boolean;
   error: string | null;
   opened_at: number | null;
-  lines: number;
   /** A key menu the firmware printed (e.g. its debug menu), waiting for a key. */
   menu: { title: string; options: { key: string; label: string }[]; at: number; prompt: string } | null;
 };
 
-export type FlashQuestion = { kind: 'recording'; session_id: number; session_name: string; options: { choice: FlashChoice; label: string }[] };
-export type FlashChoice = 'keep' | 'stop' | 'after' | 'cancel';
+/** waiting_choice: what to do with the running recording (switching: the upload is for another board, so the
+ * recording can't keep running). waiting_bench: switch the bench to the board the upload is for? (auto: the upload
+ * said yes, the tracker does it by itself). */
+export type FlashQuestion =
+  | { kind: 'recording'; session_id: number; session_name: string; switching?: boolean; options: { choice: FlashChoice; label: string }[] }
+  | { kind: 'bench'; controller_id: number; to: string; from: string | null; auto: boolean; options: { choice: FlashChoice; label: string }[] };
+export type FlashChoice = 'keep' | 'stop' | 'after' | 'cancel' | 'switch';
+/** The board an upload is for, found by its upload token. */
+export type FlashJobBoard = { controller_id: number; label: string; name: string; mcu: string | null; family: string | null; chip: string };
+/** What the tracker last flashed on a board (a controller), stamped on the sessions recorded on it. */
+export type Firmware = { project?: string | null; env?: string | null; version?: string | null; git?: string | null; source?: string | null;
+  host?: string | null; at: string; chip?: string | null; mac?: string | null; job?: number };
+/** A board with its upload token, for Settings → Firmware upload and the controller cards. */
+export type FlashBoard = { controller_id: number; name: string; label: string; token: string; firmware: Firmware | null; project_id: number; project: string;
+  revision_id: number; revision: string; retired: boolean; type: string; mcu: string | null; flash_family: 'esp32' | 'rp2' | null;
+  default_power: 'ppk2' | 'usb' | null; on_bench: boolean };
 export type FlashJob = {
   id: number;
-  status: 'queued' | 'waiting_choice' | 'waiting_recording' | 'waiting_wake' | 'preparing' | 'waking' | 'flashing' | 'done' | 'failed' | 'cancelled';
+  status: 'queued' | 'waiting_choice' | 'waiting_recording' | 'waiting_bench' | 'waiting_wake' | 'preparing' | 'waking' | 'flashing' | 'done' | 'failed' | 'cancelled';
   created: number;
   finished: number | null;
   progress: number;
   error: string | null;
   question: FlashQuestion | null;
   choice: FlashChoice | null;
+  /** waiting_bench's answer: switch or cancel. */
+  bench_choice: 'switch' | 'cancel' | null;
+  /** The board it's for (by its upload token); bench: not the board on the bench (switch: yes | ask). */
+  board: FlashJobBoard | null;
+  bench: { switch: 'yes' | 'ask'; from: string | null } | null;
   /** The recording that got a 'flash' event. */
   session_id: number | null;
   power_cycled: boolean;
@@ -101,7 +173,7 @@ export type FlashJob = {
   /** skipped: already on the board, not written (null: not flashed yet). */
   images: { offset: number | null; bytes: number; skipped: boolean | null }[];
   bytes: number;
-  /** PPK2 stream indices of the flash (live chart shading). */
+  /** Stream indices of the flash (live chart shading). */
   start_idx: number | null;
   end_idx: number | null;
   /** waiting_wake: when it power-cycles the board instead (unix time). */
@@ -114,9 +186,16 @@ export type FlashJob = {
 };
 
 export type Status = {
-  ppk2: Ppk2Status;
-  uart: UartStatus;
-  usb?: UsbStatus;
+  /** The instruments capture itself knows; GET /api/instruments adds the modules'. */
+  instruments: InstrumentInfo[];
+  meter: MeterStatus | null;
+  power: PowerStatus;
+  /** What runs the timeline: the current meter's samples, or the PC's clock. */
+  timeline: { clock: 'meter' | 'pc'; since_idx: number; reason: string | null; suspends: number };
+  /** The serial sources by id: `uart` (the UART adapter, if this bench has one), `usb` (the board's own), modules'. */
+  sources: Record<string, SourceStatus> & { uart?: SerialPortStatus; usb?: UsbStatus };
+  /** The id of the source that is the main log, or null. */
+  main_log: string | null;
   /** The running or last flash job, without its log. */
   flash?: FlashJob | null;
   buffer: { generation: number; start_idx: number; end_idx: number; end_wall: number | null; sample_period_s: number; capacity: number };
@@ -144,6 +223,17 @@ export type SessionForm = {
   battery?: BatteryForm | null;
 };
 
+/** A recording without current: only what applies. without_current: this bench has a meter, but it isn't connected. */
+export type PlainForm = { name: string; notes: string; max_duration_s: number | null; without_current?: boolean };
+/** What a recording started now would store (GET /api/record/signals); recorded: in words. */
+export type RecordSignals = { meter: 'ready' | 'offline' | 'none'; signals: Signal[]; recorded: string[] };
+/** The phases and cycles in the live buffer, in stream seconds (GET /api/live/cycles). phases: [rule, t, end_t]. */
+export type LiveCycles = {
+  profile: { id: number; name: string } | null; rules: { name: string; color: string }[];
+  cycles: { t: number; end_t: number; closed: boolean; wake: string | null; phases: [number, number, number][] }[];
+  last_cycle_s: number | null; lines_per_min: number; end_s: number;
+};
+
 export type BatteryForm = {
   mode: 'charge' | 'time';
   chemistry: string;
@@ -158,18 +248,155 @@ export type BatteryForm = {
   floor_mv: number;
 };
 
-/** A device (board) on the bench: its defaults, its voltage limit and the phase rules new sessions get. */
-export type DeviceForm = {
-  name: string;
-  notes: string;
-  voltage_mv: number;
-  max_mv: number;
-  wake_threshold_ua: number;
-  /** Its debug UART's speed: the UART runs at it while this device is on the bench. */
-  uart_baud: number;
-  profile_id: number | null;
+/** Settings a revision or a controller may set over its project's. */
+export type Overrides = { wake_threshold_ua?: number | null; log_baud?: number | null; streams?: Record<string, StreamUse> | null;
+  /** A revision only: one of the project's batteries (its id); none: the project's default. */
+  battery?: string | null };
+/** One of a project's batteries. */
+export type ProjectBattery = { id?: string; name: string; capacity_mah: number; default: boolean };
+/** The battery a revision's estimates use, and who picked it. */
+export type BatteryUsed = { id: string; name: string; capacity_mah: number; from: 'project' | 'revision' };
+export type StreamUse = { use: SourceUse; baud?: number };
+/** A stream use as a level sets it: a revision or controller may change only the use, or only the speed. */
+export type StreamSet = { use?: SourceUse; baud?: number };
+export type Level = 'project' | 'revision' | 'controller';
+/** The settings that apply to a controller, and where each comes from. */
+export type Resolved = { profile_id: number | null; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
+export type ResolvedFrom = { profile_id: Level; wake_threshold_ua: Level; log_baud: Level; streams: Record<string, Level>; stream_baud: Record<string, Level> };
+/** One row of Hardware › Logs & buses: a serial source or a bus this bench has (or that a level names). */
+export type StreamSource = {
+  id: string; kind: 'serial' | 'bus'; label: string; module: string | null;
+  /** Where it comes from: the UART adapter's port, the analyzer's pins, … */
+  comes_from: string;
+  /** On this bench now (a module installed, a port set up). */
+  present: boolean;
+  /** It has a speed to set (a UART). */
+  speed: boolean;
+  /** Capture's status of a serial source (null: not there now); a bus: its module's health and whether it's wired. */
+  status: (SourceStatus & Record<string, unknown>) | { health: { ok: boolean; detail: string } | null; wired: boolean } | null;
 };
-export type Device = DeviceForm & { id: number; profile_name?: string | null; sessions?: number };
+/** One level of Hardware › Logs & buses: what it sets, and what applies there (with where each value comes from). */
+export type StreamLevel = {
+  level: Level; id: number; name: string; on_bench: boolean;
+  set: Record<string, StreamSet>; log_baud_set: number | null;
+  log_baud: number; log_baud_from: Level;
+  streams: Record<string, StreamUse>;
+  /** Where each use comes from ("default": the tracker's own). */
+  from: Record<string, Level | 'default'>;
+  /** Where each speed comes from ("log": the log speed; "default": none, the module's own). */
+  baud_from: Record<string, Level | 'log' | 'default'>;
+};
+export type StreamsView = { project: { id: number; name: string }; revision: { id: number; name: string; status: Revision['status'] };
+  levels: StreamLevel[]; sources: StreamSource[] };
+export type StreamsIn = { level: Level; id?: number; streams: Record<string, StreamSet>; log_baud: number | null };
+export type PowerOption = { name: string; min_mv: number | null; max_mv: number | null; charger: boolean };
+/** A controller library entry as a project's controller shows it. */
+/** kind generic: a Generic board (Scratch only), no library entry (id null). */
+export type CtlType = { id: number | null; kind: 'mcu' | 'module' | 'board' | 'generic'; name: string; vendor: string; mcu: string | null; family: string | null;
+  flash_family: string | null; footprint: string; usb: CtlUsb[]; default_power: 'ppk2' | 'usb' | null };
+export type ControllerForm = { revision_id: number; name: string; type_id: number | null; power_input: string; voltage_mv: number; max_mv: number | null; notes: string; overrides: Overrides };
+/** A project's controller: one real board ("C6 #1"). */
+export type ProjectController = ControllerForm & {
+  id: number; type: CtlType; inputs: PowerOption[]; limit_mv: number | null; settings: Resolved; from: ResolvedFrom;
+  sessions: number; last_session: { id: number; name: string; started_at: string } | null; on_bench: boolean;
+  /** What the tracker last flashed on it (null: never). */
+  firmware: Firmware | null;
+};
+/** One part of a revision: a sensor (or switch, memory, ...) from the sensor library, or a plain part. */
+export type Sensor = { id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string };
+/** As the project shows it: where it sits, and how it changed against the revision before. */
+export type SensorView = Sensor & { id: string; place: string; status?: 'same' | 'moved' | 'replaced' | 'added'; was?: string };
+export type PowerIn = { name: string; min_mv: number | null; max_mv: number };
+/** What a pin does in a revision's pin map (api pins.py KINDS). */
+export const PIN_KINDS = ['i2c_sda', 'i2c_scl', 'spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs', 'uart_tx', 'uart_rx', 'output', 'input', 'interrupt', 'analog', 'other'] as const;
+export type PinKind = (typeof PIN_KINDS)[number];
+/** A warning a person marked fine: holds while the use stays on `pin`. */
+export type PinFine = { check: string; reason: string; pin?: string | null };
+/** One use in a revision's pin map: what a pin does in this hardware design. `for`: the parts (sensor ids) it serves. */
+export type PinUse = {
+  id?: string; pin: string; name: string; kind: PinKind; for: string[]; wake?: boolean; notes: string;
+  /** who wrote it; an agent's entry is not checked until a person ticks it */
+  source?: 'you' | 'agent'; agent?: string; checked?: boolean; fine?: PinFine[];
+};
+export type PinUseView = PinUse & { id: string; status?: 'same' | 'moved' | 'added'; was?: string };
+export type PinCheck = { code: string; level: 'warn' | 'note'; use: string | null; pin: string | null; message: string; fine: string | null; point?: string };
+/** An outside point of the design (level 2): a connector's pin or a test point you can clip on. `signal`: a use's id
+ *  (it carries what that pin does), 3v3, gnd, or another name (5V, EN). */
+export type PinPoint = {
+  id?: string; at: string; group: string; signal: string; notes: string;
+  source?: 'you' | 'agent'; agent?: string; checked?: boolean;
+};
+/** As the map shows it: what it carries (a use's name, 3V3, GND or the name) and the pin behind it. */
+export type PinPointView = PinPoint & { id: string; label: string; use: string | null; pin: string | null; kind: PinKind | null };
+/** A library entry's pin with what its GPIO can do (and the board's own parts on it). */
+export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; gpio_notes?: string; onboard?: string[] };
+/** The controllers of a revision on one library entry: its pins, its drawing and the design checks on it. */
+export type PinBoard = {
+  type_id: number | null; name: string; kind: CtlKind | 'generic'; mcu: string | null; footprint?: string; controllers: string[];
+  layout: PinLayout | null; pins: PinPin[]; checks: PinCheck[];
+};
+export type PinMapView = {
+  revision: { id: number; name: string }; before: string | null; uses: PinUseView[]; gone: { name: string; pin: string; kind: PinKind }[];
+  points: PinPointView[]; sensors: { id: string; label: string; bus: string }[]; boards: PinBoard[];
+  /** checks that hold whatever the board (a pin used twice, I2C parts without SDA / SCL) */
+  checks: PinCheck[];
+};
+/** One channel of the logic analyzer, for the board on the bench (GET /api/bench/wiring). */
+export type Clip = {
+  /** stored D0-D7; name: "ch 0".."ch 7" */
+  channel: string; name: string; signal: string; label: string; short: string;
+  use: { id: string; name: string; pin: string } | null;
+  /** where its clip goes: the outside point that carries the signal, else the pin; null: not known */
+  at: string | null; on: 'point' | 'pin' | null;
+  /** what the check of the wires says (its bus's state), null: nothing checks it */
+  reads: string | null;
+  move: { from: string; to: string } | null;
+};
+export type ClipMove = { channel: string; name: string; from: string; to: string };
+export type BenchWiring = {
+  analyzer: boolean; board: string | null; revision: string | null; clips: Clip[]; ground: string | null; moves: ClipMove[];
+  checks: { code: string; level: 'warn' | 'note'; channel: string | null; message: string }[];
+  check: import('./buswords').WiringCheck;
+};
+export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'; notes: string; overrides: Overrides; power: PowerIn | null };
+export type Revision = RevisionForm & {
+  id: number; project_id: number; created_at: string;
+  /** Its own phase rules; null: it follows the project's. */
+  profile_id: number | null; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
+  clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
+  /** null: the project has no batteries yet. */
+  battery: BatteryUsed | null;
+};
+export type ProjectForm = { name: string; notes: string; wake_threshold_ua: number; log_baud: number; streams: Record<string, StreamUse> };
+/** A project: one sensor node across its hardware revisions (current first). scratch: the built-in Scratch project.
+ *  profile_id: its own phase rules (phases: their names). */
+export type Project = ProjectForm & { id: number; scratch: boolean; profile_id: number; phases: string[]; batteries: ProjectBattery[]; revisions: Revision[]; sessions: number; updated_at: string };
+export type ProjectSummary = ProjectForm & {
+  id: number; scratch: boolean; profile_id: number; batteries: ProjectBattery[]; revisions: { id: number; name: string; status: Revision['status'] }[]; current: string | null;
+  controllers: { id: number; revision_id: number; name: string; type_id: number | null; type_name: string }[]; all_controllers: number;
+  sessions: number; last_session_at: string | null;
+};
+/** The board on the bench: a project's controller, the settings that apply, its limit; label "Project · controller". */
+export type Bench = {
+  controller: { id: number; name: string; power_input: string; voltage_mv: number; max_mv: number | null; limit_mv: number | null; notes: string; inputs: PowerOption[]; type: CtlType };
+  revision: { id: number; name: string; status: Revision['status'] };
+  project: { id: number; name: string; scratch: boolean };
+  settings: Resolved; from: ResolvedFrom; battery: BatteryUsed | null; label: string;
+};
+/** A group of the bench menu: one project revision that isn't retired. */
+export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status']; scratch: boolean;
+  controllers: { id: number; name: string; type: string; kind: CtlType['kind']; power_input: string; voltage_mv: number; limit_mv: number | null; on_bench: boolean }[] };
+/** The project's home: per controller, the numbers of its last session with current. */
+export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null;
+  session: { id: number; name: string; started_at: string; duration_s: number; avg_a: number | null; status: string; voltage_mv?: number;
+    sleep_a?: number | null; sleep_phase?: string | null; wake_c?: number | null; wakes?: number | null; battery_days?: number | null; profile?: string;
+    phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null;
+  /** Its last session, when that's one without current: the numbers are from the last one with. */
+  newer: { id: number; name: string; started_at: string } | null };
+export type PartSeen = { state: 'answered' | 'no_answer' | 'not_seen'; values?: Record<string, string> };
+export type Overview = { project: { id: number; name: string }; revision: { id: number; name: string }; capacity_mah: number | null; controllers: OverviewRow[];
+  /** The revision's bus parts as its newest recording with decoded I2C saw them (null: no bus module or no such recording). */
+  sensors: { session: { id: number; name: string; controller: string | null }; parts: Record<string, PartSeen> } | null };
 
 /** A battery type the emulation knows: curve per cell as [state of charge %, mV], empty to full. */
 export type Chemistry = { id: string; label: string; note: string; cells: number[]; cutoff_mv: number; floor_mv: number; curve: [number, number][] };
@@ -179,7 +406,8 @@ export type BatteryStatus = BatteryForm & { voltage_mv: number; soc: number | nu
 
 export type Preset = { id: number; name: string; config: Partial<SessionForm> };
 
-export type UartLine = { seq: number; wall: number; sample_idx: number | null; text: string };
+/** gap: not a line; from sample_idx to end_idx lines were lost (lib/loggaps.ts). */
+export type LogLine = { source: string; seq: number; wall: number; sample_idx: number | null; text: string; gap?: { end_idx: number; reason: string } };
 
 export type BufferWindow = {
   generation: number;
@@ -207,21 +435,31 @@ export type Batteries = { sizes_mah: number[]; selected_mah: number };
 export type SessionSummary = {
   id: number;
   name: string;
-  kind: 'detail' | 'soak';
+  kind: SessionKind;
+  /** What it recorded, and that in words (["current", "log", "I2C"]). */
+  signals: Signal[];
+  recorded: string[];
   status: 'running' | 'stopped' | 'interrupted';
   started_at: string;
   stopped_at: string | null;
   n_samples: number;
   sample_period_s?: number;
-  charge_c: number;
+  /** null: it has no current. */
+  charge_c: number | null;
   config: Record<string, unknown>;
   notes: string;
   duration_s: number;
   avg_current_a: number | null;
   profile_id?: number | null;
-  device_id?: number | null;
-  device_name?: string | null;
-  wakes?: number;
+  project_id?: number | null;
+  revision_id?: number | null;
+  controller_id?: number | null;
+  project_name?: string | null;
+  revision_name?: string | null;
+  controller_name?: string | null;
+  /** null: no current to find them in (cycles then: how many its log has). */
+  wakes?: number | null;
+  cycles?: number;
   raw_bytes?: number;
   /** Modules that added to the session (analyzer: its decoded bus messages and stretches); null: none. */
   modules?: Record<string, ModuleUse> | null;
@@ -252,16 +490,19 @@ export type ResetGroup = {
   times: number[];
 };
 export type SessionDetail = SessionSummary & {
+  /** Its revision's battery now (the project's default without a revision). */
+  battery: BatteryUsed | null;
   events: Record<string, number>;
   raw: Record<string, { files: number; bytes: number; seconds: number }>;
-  uart_lines: number;
+  /** The serial logs stored with it, the main log first. */
+  log_sources: { id: string; label: string; lines: number; main: boolean }[];
   resets: { count: number; groups: ResetGroup[] };
 };
 
 export type Trace = {
-  tier: 'raw' | '10ms' | '1s' | '1m' | '1h';
+  tier: 'raw' | '10ms' | '1s' | '1m' | '1h' | 'none';
   bucket_s: number;
-  source: 'parquet' | 'live' | 'db';
+  source: 'parquet' | 'live' | 'db' | 'none';
   raw_available?: boolean;
   coverage?: number;
   start_s: number;
@@ -277,12 +518,12 @@ export type SessionStats = {
   end_s: number;
   duration_s: number;
   mean_a: number | null;
-  charge_c: number;
+  charge_c: number | null;
   min_a: number | null;
   max_a: number | null;
   coverage: number;
   exact: boolean;
-  wakes: { n: number; avg_duration_s: number | null; avg_charge_c: number | null; max_peak_a: number | null; charge_c: number | null; charge_share: number };
+  wakes: { n: number | null; avg_duration_s: number | null; avg_charge_c: number | null; max_peak_a: number | null; charge_c: number | null; charge_share: number | null };
 };
 
 export type SessionEvent = {
@@ -297,7 +538,7 @@ export type SessionEvent = {
   data: Record<string, unknown>;
 };
 
-export type SessionUartLine = { t: number; sample_idx: number | null; wall: string; text: string };
+export type SessionLogLine = { t: number; sample_idx: number | null; wall: string; text: string; source: string };
 
 export type Rule = { name: string; color: string; match: 'contains' | 'regex'; pattern: string; snap: boolean };
 /** A cycle type: begins at a phase, optionally ends at one (before it or including it), must have / may not have
@@ -307,8 +548,11 @@ export type CycleType = {
   /** Only cycles that begin in a wake with one of these wake reasons. */
   woken_by?: string[];
 };
-/** wake_pattern: regex for the log line that says what woke the board (first group = the reason); null = default. */
-export type Profile = { id: number; name: string; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null; updated_at?: string };
+/** Phase rules and cycle types: a preset in the Library (project_id null), a project's own rules, or a revision's own
+ *  (named after them). wake_pattern: regex for the log line that says what woke the board (first group = the reason);
+ *  null = default. */
+export type Profile = { id: number; name: string; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null; updated_at?: string;
+  project_id: number | null; revision_id: number | null; project_name: string | null; revision_name: string | null };
 /** A cycle type's cycles in a session: [start, end) indices into all phases of all cycles, in order. */
 export type TypeResult = {
   name: string;
@@ -320,33 +564,33 @@ export type TypeResult = {
   error: string | null;
 };
 
-/** [rule, t, end_t, charge_c, mean_a, peak_a, coverage] */
-export type PhaseRow = [number, number, number, number, number | null, number | null, number];
-export type CycleRow = { i: number; t: number; end_t: number; closed: boolean; complete: boolean; charge_c: number; mean_a: number | null; phases: PhaseRow[]; wake?: string | null };
+/** [rule, t, end_t, charge_c, mean_a, peak_a, coverage]; charge null: the session has no current */
+export type PhaseRow = [number, number, number, number | null, number | null, number | null, number];
+export type CycleRow = { i: number; t: number; end_t: number; closed: boolean; complete: boolean; charge_c: number | null; mean_a: number | null; phases: PhaseRow[]; wake?: string | null };
 /** One phase averaged over a type's usable cycles: duration and mean current over the cycles that have it
  *  (in_cycles), charge per cycle over all of them, so the rows add up. */
 export type PhaseAvg = {
   phase: string; rule: number; in_cycles: number; duration_s: number | null; mean_a: number | null;
-  charge_per_cycle_c: number; share: number | null; times_per_cycle?: number; peak_a: number | null;
+  charge_per_cycle_c: number | null; share: number | null; time_share: number | null; times_per_cycle?: number; peak_a: number | null;
 };
 type Spread = { mean: number | null; typical: number | null; p10: number | null; p90: number | null };
 /** A cycle type's averages, worked out by the api (the same numbers the MCP tools give). */
 export type TypeSummary = {
   type: string; kind: 'wake' | 'period' | 'stretch'; error: string | null;
   cycles: number; usable: number; duration_s: Spread; charge_c: Spread; mean_a: number | null;
-  /** The cycle with the median charge (index within the type). */
+  /** The cycle with the median charge, without current the median duration (index within the type). */
   typical_index: number | null;
   /** What woke its usable cycles: reason -> count, most first. */
   woken_by: Record<string, number>;
   phases: PhaseAvg[];
 };
 export type PhasesResult = {
-  profile: { id: number; name: string; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null } | null;
+  profile: { id: number; name: string; project_id: number | null; revision_id: number | null; rules: Rule[]; types: CycleType[]; wake_pattern?: string | null } | null;
   cycles: CycleRow[];
   types: TypeResult[];
   /** All wakes first, then the profile's types in order. */
   stats: TypeSummary[];
-  /** The sleep phase (lowest average current over all wakes); -1 when there is none. */
+  /** The sleep phase (lowest average current over all wakes); -1 when there is none (always so without current). */
   sleep_rule: number;
 };
 /** Battery life from the measured mix of wakes, and a what-if. */
@@ -367,7 +611,7 @@ export type Measurement = {
   auto_stream: boolean;
   /** The tracker's voltage limit (mV): changed only through setMaxVoltage, never by agents. */
   max_voltage_mv: number;
-  /** Stop writing raw data below this much free disk. */
+  /** Stop writing raw data and bus messages below this much free disk. */
   min_free_gb: number;
   /** Raw precision of new recordings (23 = lossless). */
   raw_mantissa_bits: number;
@@ -392,14 +636,35 @@ export type ModuleSetting = {
   min?: number;
   max?: number;
 };
+/** A stretch of a session the analyzer decoded, or missed (why). not_stored: it was decoded, but couldn't be stored. */
+export type BusWindow = { start_idx: number; end_idx: number | null; messages: number; missed?: string; not_stored?: boolean };
 /** A session's stored bus messages (GET /api/sessions/{id}/bus). */
 export type SessionBus = {
   messages: import('./bus.svelte').BusEvent[];
   more: boolean;
-  windows: { start_idx: number; end_idx: number | null; messages: number; missed?: string }[];
-  device_id: number | null;
+  windows: BusWindow[];
+  revision_id: number | null;
 };
 /** A module (modules/<name>/): installed or not, and what it says about itself. */
+/** A port that's plugged in (capture's ports.py). access: may Inspector Watt open it (blocked: not by the container). */
+export type FoundPort = {
+  id: string; kind: 'ppk2' | 'board' | 'uart' | 'analyzer' | 'unknown'; name: string; ids: string; serial: string | null; socket: string;
+  node: string; access: 'ok' | 'refused' | 'blocked' | 'gone'; by: 'serial' | 'socket'; used_by?: string | null;
+};
+/** set: it was set here (port null: .env's), else it's as .env has it. now: the port it means, if that's one that was found. */
+export type PortSetting = { on: boolean; set: boolean; port: string | null; env: string; env_there: boolean; now: FoundPort | null; there: boolean };
+export type SetupStep = { id: string; ok: boolean; why: string | null };
+/** Settings › Instruments (GET /api/setup): an instrument, its port, and how far its guide is. */
+export type SetupInstrument = InstrumentInfo & {
+  tone: 'ok' | 'idle' | 'warn' | 'bad'; text: string; action: 'open' | 'continue' | 'setup';
+  steps: SetupStep[]; begun: boolean; finished: boolean; installed?: boolean;
+  /** Of one of capture's own (a module has none). */
+  setting: PortSetting | null;
+  choices: FoundPort[];
+};
+export type Setup = { first_start: boolean; sim: boolean; instruments: SetupInstrument[] };
+export type AnalyzerEdges = { seconds: number; pins: Record<string, { edges: number; high: boolean }> };
+
 export type ModuleInfo = {
   name: string;
   title: string;
@@ -415,7 +680,9 @@ export type ModuleInfo = {
   values: Record<string, unknown>;
 };
 export type StorageRow = { id: number; name: string; kind: string; status: string; started_at: string; duration_s: number; raw_bytes: number; raw_files: number; raw_seconds: number; raw_kinds: string[] };
-export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null; raw_bytes: number; min_free_gb: number | null; sessions: StorageRow[] };
+export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null; raw_bytes: number; min_free_gb: number | null;
+  /** Deleted sessions whose data is still being removed. */
+  removing: number; sessions: StorageRow[] };
 export type AgentRequest = {
   id: number;
   /** Hash of the agent's MCP session id. */
@@ -461,6 +728,52 @@ export type ChipTable = { name: string; vendor?: string; kind?: string; category
 export type Chip = { id: number; name: string; body: ChipTable; source: 'built-in' | 'you' | 'agent'; agent: string | null; checked: boolean; built_in: boolean; updated_at: string; boards: string[] };
 export type BoardChip = { name?: string; type?: string; switch?: boolean };
 
+/** Controller library: MCUs, modules and dev boards (see api/src/api/controllers.py). */
+export type CtlKind = 'mcu' | 'module' | 'board';
+/** What a GPIO can do: a fixed list (the same as api controllers.CAN). */
+export const CTL_CAN = ['adc', 'dac', 'touch', 'pwm', 'wake', 'strap', 'usb', 'jtag', 'swd', 'flash', 'input_only', 'nfc', 'xtal', 'reset'] as const;
+export type CtlCan = (typeof CTL_CAN)[number];
+/** The default bus functions a board marks on a pin (the same as api controllers.DEFAULTS). */
+export const CTL_DEFAULTS = ['i2c_sda', 'i2c_scl', 'uart_tx', 'uart_rx', 'spi_sck', 'spi_miso', 'spi_mosi', 'spi_cs', 'usb_dp', 'usb_dm'] as const;
+export type CtlDefault = (typeof CTL_DEFAULTS)[number];
+export const CTL_BUSES = ['i2c', 'spi', 'qspi', 'pdm', 'i2s', 'dvp', 'uart', 'analog', 'gpio'] as const;
+export type CtlBus = (typeof CTL_BUSES)[number];
+export type CtlGpio = { name: string; can?: CtlCan[]; adc?: string; notes?: string };
+export type CtlPin = { pin: string; gpio?: string | null; label?: string; default?: CtlDefault[]; notes?: string };
+export type CtlPower = { name: string; pin?: string; min_mv?: number | null; max_mv?: number | null; charger?: boolean; notes?: string };
+export type CtlUsb = { connector: string; kind?: 'native' | 'bridge' | ''; bridge?: string; needs_vbus?: boolean | null; notes?: string };
+export type CtlPart = { name: string; gpio?: string[]; chip?: string; bus?: CtlBus | ''; address?: number | null; notes?: string };
+export type CtlSide = 'left' | 'right' | 'top' | 'bottom' | 'back';
+export type CtlUsbSide = 'top' | 'bottom' | 'left' | 'right' | '';
+/** Where a board's pins sit, seen from the top: left / right top to bottom, top / bottom left to right, back underneath. */
+export type CtlLayout = Partial<Record<CtlSide, string[]>> & { usb?: CtlUsbSide };
+/** A board's drawing as the api resolves it (its own layout, else its footprint's): every side, and `other` = its
+ *  pins that aren't on an edge (their place isn't known). Names that aren't pins of the board (GND, NC) are drawn as is. */
+export type PinLayout = Record<CtlSide, string[]> & { usb: CtlUsbSide; other: string[]; from: 'entry' | 'footprint' | 'name'; source: string };
+export type CtlBody = {
+  kind: CtlKind; name: string; vendor?: string; url?: string; datasheet?: string; datasheet_url?: string; notes?: string;
+  // mcu
+  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[];
+  // mcu, module
+  voltage?: { min_mv: number; max_mv: number } | null;
+  // module, board
+  based_on?: string; memory?: string; pins?: CtlPin[];
+  // board
+  footprint?: string; layout?: CtlLayout; power_inputs?: CtlPower[]; usb?: CtlUsb[]; flash?: { family?: 'esp32' | 'rp2' | 'none' | null; default_power?: 'ppk2' | 'usb' | null }; onboard?: CtlPart[];
+};
+/** A library entry as the list has it (no pin tables). */
+export type CtlSummary = {
+  id: number; kind: CtlKind; name: string; vendor: string; based_on: string | null; mcu: string | null; family: string | null;
+  /** The flash family that applies (a board's own, else its MCU's), where it's set, and the MCU's. */
+  flash_family: 'esp32' | 'rp2' | null; flash_from: 'board' | 'mcu' | null; mcu_flash_family: 'esp32' | 'rp2' | null;
+  footprint: string; source: 'built-in' | 'you' | 'agent'; agent: string | null;
+  /** A dev board's power inputs (none for an MCU or module). */
+  power_inputs: PowerOption[];
+  checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
+};
+/** One entry in full: its body, and for a module or board its MCU's GPIOs and (a board) its module. */
+export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
+
 /** now / min / avg / max over the chosen period */
 export type Mmm = { now: number; min: number; avg: number; max: number };
 export type ServiceUse = {
@@ -503,22 +816,25 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
 export const api = {
   /** viewer: this poll comes from an open browser, which keeps the board from switching off when idle. */
   status: (viewer = false) => req<Status>('GET', `/api/device/status${viewer ? '?viewer=true' : ''}`),
-  setSource: (voltage_mv: number) => req<Ppk2Status>('POST', '/api/device/ppk2/source', { voltage_mv }),
-  setDut: (on: boolean) => req<Ppk2Status>('POST', '/api/device/ppk2/dut', { on }),
-  setStream: (on: boolean) => req<Ppk2Status>('POST', '/api/device/ppk2/stream', { on }),
+  instruments: () => req<InstrumentInfo[]>('GET', '/api/instruments'),
+  /** The board's power: its voltage, on or off, or both (the voltage is set first). */
+  power: (change: { voltage_mv?: number; on?: boolean }) => req<PowerStatus>('POST', '/api/device/power', change),
+  setStream: (on: boolean) => req<MeterStatus>('POST', '/api/device/meter/stream', { on }),
   chemistries: () => req<Chemistry[]>('GET', '/api/device/battery/chemistries'),
-  setBaud: (baud: number) => req<UartStatus>('PUT', '/api/device/uart/config', { baud }),
+  setBaud: (source: string, baud: number) => req<SerialPortStatus>('PUT', `/api/device/sources/${source}/config`, { baud }),
   window: (start: number, end: number, points: number) =>
     req<BufferWindow>('GET', `/api/device/buffer/window?start=${start}&end=${end}&points=${points}`),
-  uartLines: (afterSeq: number, limit: number) =>
-    req<UartLine[]>('GET', `/api/device/uart/lines?after_seq=${afterSeq}&limit=${limit}`),
+  sourceLines: (source: string, afterSeq: number, limit = 1000) =>
+    req<LogLine[]>('GET', `/api/device/sources/${source}/lines?after_seq=${afterSeq}&limit=${limit}`),
   rangeStats: (start: number, end: number) => req<RangeStats>('GET', `/api/device/buffer/stats?start=${start}&end=${end}`),
-  saveBuffer: (name: string, start_idx: number, end_idx: number, notes = '') =>
-    req<{ saved: number; duration_s: number }>('POST', '/api/device/sessions/save-buffer', { name, start_idx, end_idx, notes }),
+  saveBuffer: (name: string, start_idx: number, end_idx: number, notes = '', without_current = false) =>
+    req<{ saved: number; duration_s: number }>('POST', '/api/device/sessions/save-buffer', { name, start_idx, end_idx, notes, ...(without_current ? { without_current } : {}) }),
   getSetting: <T>(key: string) => req<T | null>('GET', `/api/settings/${key}`),
   putSetting: <T>(key: string, value: T) => req<T>('PUT', `/api/settings/${key}`, { value }),
 
-  startSession: (form: SessionForm) => req<SessionStatus>('POST', '/api/sessions', form),
+  recordSignals: () => req<RecordSignals>('GET', '/api/record/signals'),
+  liveCycles: () => req<LiveCycles>('GET', '/api/live/cycles'),
+  startSession: (form: SessionForm | PlainForm) => req<SessionStatus>('POST', '/api/sessions', form),
   stopSession: (dut_off = false) => req<{ stopped: number }>('POST', '/api/sessions/stop', { dut_off }),
   lastConfig: () => req<{ name: string | null; config: Partial<SessionForm> } | null>('GET', '/api/last-session-config'),
 
@@ -531,8 +847,9 @@ export const api = {
   sessionStats: (id: number, start?: number, end?: number) =>
     req<SessionStats>('GET', `/api/sessions/${id}/stats${start == null ? '' : `?start_s=${start}&end_s=${end}`}`),
   events: (id: number, kind?: string) => req<SessionEvent[]>('GET', `/api/sessions/${id}/events?limit=20000${kind ? `&kind=${kind}` : ''}`),
-  sessionUart: (id: number, start: number, end: number, limit = 2000, q = '') =>
-    req<SessionUartLine[]>('GET', `/api/sessions/${id}/uart?start_s=${start}&end_s=${end}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
+  /** One serial log of a session; source: its id (default: the main log). */
+  sessionLines: (id: number, start: number, end: number, limit = 2000, q = '', source?: string) =>
+    req<SessionLogLine[]>('GET', `/api/sessions/${id}/lines?start_s=${start}&end_s=${end}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}${source ? `&source=${encodeURIComponent(source)}` : ''}`),
 
   phases: (id: number, profileId?: number) => req<PhasesResult>('GET', `/api/sessions/${id}/phases${profileId ? `?profile_id=${profileId}` : ''}`),
   battery: (id: number, w: BatteryWhatIf = {}, signal?: AbortSignal) => {
@@ -547,18 +864,52 @@ export const api = {
   },
   testRules: (id: number, rules: Rule[], wake_pattern?: string | null) =>
     req<{ cycles: number; found: number[]; woken_by: Record<string, number> }>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null }),
-  testTypes: (id: number, types: CycleType[]) => req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types }),
-  devices: () => req<Device[]>('GET', '/api/devices'),
-  createDevice: (d: DeviceForm) => req<Device>('POST', '/api/devices', d),
-  updateDevice: (id: number, d: DeviceForm) => req<Device>('PUT', `/api/devices/${id}`, d),
-  deleteDevice: (id: number) => req<{ deleted: number }>('DELETE', `/api/devices/${id}`),
-  activeDevice: () => req<Device | null>('GET', '/api/devices/active'),
-  setActiveDevice: (id: number | null) => req<Device | null>('PUT', '/api/devices/active', { id }),
+  /** Cycle types on a session, with phase rules that needn't be saved yet. */
+  testTypes: (id: number, types: CycleType[], rules: Rule[], wake_pattern?: string | null) =>
+    req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types, rules, wake_pattern: wake_pattern || null }),
+  projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
+  project: (id: number) => req<Project>('GET', `/api/projects/${id}`),
+  /** preset_id: the preset its phase rules start as a copy of (null: none). */
+  createProject: (p: ProjectForm & { revision: string; preset_id: number | null }) => req<Project>('POST', '/api/projects', p),
+  updateProject: (id: number, p: ProjectForm) => req<Project>('PUT', `/api/projects/${id}`, p),
+  projectStreams: (id: number, rev?: number | null) => req<StreamsView>('GET', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`),
+  setProjectStreams: (id: number, body: StreamsIn, rev?: number | null) =>
+    req<StreamsView>('PUT', `/api/projects/${id}/streams${rev != null ? `?revision_id=${rev}` : ''}`, body),
+  /** Its sessions move to Scratch, or with 'delete' go too, for good. */
+  deleteProject: (id: number, sessions: 'scratch' | 'delete' = 'scratch') =>
+    req<{ deleted: number; sessions_deleted: number; sessions_moved: number; to: number | null }>('DELETE', `/api/projects/${id}?sessions=${sessions}`),
+  /** Scratch's controller for a library entry (made the first time), or its Generic board (type_id null) with the
+   *  voltage and max given: put it on the bench with bench.switchTo. */
+  scratchBoard: (b: { type_id: number | null; voltage_mv?: number; max_mv?: number }) => req<ProjectController>('POST', '/api/scratch/board', b),
+  /** Move a session to another project, revision (default: its current one) and controller (null: not known). */
+  moveSession: (id: number, to: { project_id: number; revision_id?: number | null; controller_id?: number | null }) =>
+    req<SessionSummary>('POST', `/api/sessions/${id}/move`, to),
+  newRevision: (pid: number, name: string, copy_from: number | null) => req<Project>('POST', `/api/projects/${pid}/revisions`, { name, copy_from }),
+  updateRevision: (rid: number, r: RevisionForm) => req<Project>('PUT', `/api/revisions/${rid}`, r),
+  deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),
+  setSensors: (rid: number, s: Sensor[]) => req<Sensor[]>('PUT', `/api/revisions/${rid}/sensors`, s),
+  pins: (rid: number) => req<PinMapView>('GET', `/api/revisions/${rid}/pins`),
+  /** points left out: they stay as they are. */
+  setPins: (rid: number, uses: PinUse[], points?: PinPoint[]) => req<PinMapView>('PUT', `/api/revisions/${rid}/pins`, { uses, ...(points ? { points } : {}) }),
+  benchWiring: () => req<BenchWiring>('GET', '/api/bench/wiring'),
+  clipsMoved: () => req<BenchWiring>('POST', '/api/bench/wiring/moved'),
+  addController: (pid: number, c: ControllerForm) => req<Project>('POST', `/api/projects/${pid}/controllers`, c),
+  updateProjectController: (pid: number, cid: number, c: ControllerForm) => req<Project>('PUT', `/api/projects/${pid}/controllers/${cid}`, c),
+  deleteProjectController: (pid: number, cid: number) => req<Project>('DELETE', `/api/projects/${pid}/controllers/${cid}`),
+  overview: (pid: number, revisionId: number | null) =>
+    req<Overview>('GET', `/api/projects/${pid}/overview${revisionId != null ? `?revision_id=${revisionId}` : ''}`),
+  /** All of a project's batteries at once. */
+  setBatteries: (pid: number, b: ProjectBattery[]) => req<Project>('PUT', `/api/projects/${pid}/batteries`, b),
+  bench: () => req<Bench | null>('GET', '/api/bench'),
+  benchChoices: () => req<BenchChoice[]>('GET', '/api/bench/choices'),
+  setBench: (controllerId: number | null) => req<Bench | null>('PUT', '/api/bench', { controller_id: controllerId }),
   profiles: () => req<Profile[]>('GET', '/api/profiles'),
   createProfile: (name: string, rules: Rule[], types: CycleType[] = [], wake_pattern = '') => req<Profile>('POST', '/api/profiles', { name, rules, types, wake_pattern }),
   updateProfile: (id: number, patch: { name?: string; rules?: Rule[]; types?: CycleType[]; wake_pattern?: string }) => req<Profile>('PUT', `/api/profiles/${id}`, patch),
   deleteProfile: (id: number) => req<{ deleted: number }>('DELETE', `/api/profiles/${id}`),
-  setSessionProfile: (id: number, profile_id: number) => req<SessionSummary>('PATCH', `/api/sessions/${id}`, { profile_id }),
+  /** Give a revision its own phase rules (a copy of the project's), or let it follow the project again. */
+  ownRules: (rid: number) => req<Project>('POST', `/api/revisions/${rid}/rules`),
+  projectRules: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}/rules`),
 
   measurement: () => req<Measurement>('GET', '/api/measurement'),
   setMeasurement: (m: { idle_power_off_s?: number; spike_filter?: boolean; flash_when_asleep?: 'wait' | 'always' | 'cycle'; flash_wake_wait_s?: number;
@@ -566,17 +917,31 @@ export const api = {
   /** The tracker's voltage limit: the UI asks for a confirmation first; the api refuses it to agents. */
   setMaxVoltage: (mv: number) => req<Measurement>('PUT', '/api/measurement/max-voltage', { max_voltage_mv: mv }),
   storage: () => req<Storage>('GET', '/api/storage'),
+  setup: () => req<Setup>('GET', '/api/setup'),
+  setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
+  setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),
+  firstStart: (body: { on: string[] } | { skip: true }) => req<Setup>('POST', '/api/setup/first-start', body),
+  analyzerCheck: () => req<import('./buswords').WiringCheck>('GET', '/api/modules/analyzer/check'),
+  analyzerEdges: () => req<AnalyzerEdges>('GET', '/api/modules/analyzer/edges'),
   modules: () => req<ModuleInfo[]>('GET', '/api/modules'),
   setModuleSettings: (name: string, values: Record<string, unknown>) => req<Record<string, unknown>>('PUT', `/api/modules/${name}/settings`, values),
   /** A module's latest events (Live), after the last one seen. */
-  busChips: (deviceId: number) => req<Record<string, BoardChip>>('GET', `/api/devices/${deviceId}/bus-chips`),
-  setBusChips: (deviceId: number, chips: Record<string, BoardChip>) => req<Record<string, BoardChip>>('PUT', `/api/devices/${deviceId}/bus-chips`, chips),
+  /** A revision's bus parts the way the Bus panel names chips ({"m:68": {name, type}}). */
+  busChips: (revisionId: number) => req<Record<string, BoardChip>>('GET', `/api/revisions/${revisionId}/bus-chips`),
+  setBusChips: (revisionId: number, chips: Record<string, BoardChip>) => req<Record<string, BoardChip>>('PUT', `/api/revisions/${revisionId}/bus-chips`, chips),
   chips: () => req<Chip[]>('GET', '/api/chips'),
   createChip: (t: ChipTable) => req<Chip>('POST', '/api/chips', t),
   updateChip: (id: number, t: ChipTable) => req<Chip>('PUT', `/api/chips/${id}`, t),
   checkChip: (id: number, checked: boolean) => req<Chip>('POST', `/api/chips/${id}/check?checked=${checked}`),
   restoreChip: (id: number) => req<Chip>('POST', `/api/chips/${id}/restore`),
   deleteChip: (id: number) => req<{ deleted: number; boards: string[] }>('DELETE', `/api/chips/${id}`),
+  controllers: () => req<CtlSummary[]>('GET', '/api/controllers'),
+  controller: (id: number) => req<Ctl>('GET', `/api/controllers/${id}`),
+  createController: (b: CtlBody) => req<Ctl>('POST', '/api/controllers', b),
+  updateController: (id: number, b: CtlBody) => req<Ctl>('PUT', `/api/controllers/${id}`, b),
+  checkController: (id: number, checked: boolean) => req<Ctl>('POST', `/api/controllers/${id}/check?checked=${checked}`),
+  restoreController: (id: number) => req<Ctl>('POST', `/api/controllers/${id}/restore`),
+  deleteController: (id: number) => req<{ deleted: number }>('DELETE', `/api/controllers/${id}`),
   /** The logic analyzer's messages stored with a session (start_idx: the session's sample index), and the stretches
    *  it decoded or missed. */
   sessionBus: (id: number, startS?: number, endS?: number) =>
@@ -600,12 +965,11 @@ export const api = {
   health: () => req<Health>('GET', '/api/health'),
   resources: (periodS: number) => req<Resources>('GET', `/api/health/resources?period=${periodS}`),
   analyzerStatus: () => req<{ stream: { running: boolean; rate: number; buffer_s: number; buffered_s: number; error: string | null; restarts: number } | null; devices: { driver: string; conn: string | null; description: string }[] }>('GET', '/api/modules/analyzer/status'),
-  ppk2Metadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/ppk2/metadata'),
+  meterMetadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/meter/metadata'),
 
   usb: () => req<UsbStatus>('GET', '/api/device/usb'),
   usbOpen: (on: boolean) => req<UsbStatus>('POST', '/api/device/usb/open', { on }),
-  usbLines: (afterSeq: number, limit = 1000) => req<UartLine[]>('GET', `/api/device/usb/lines?after_seq=${afterSeq}&limit=${limit}`),
-  usbSend: (text: string) => req<{ sent_bytes: number }>('POST', '/api/device/usb/send', { text, eol: '\n' }),
+  usbSend: (text: string) => req<{ sent_bytes: number }>('POST', '/api/device/sources/usb/send', { text, eol: '\n' }),
   usbKey: (key: string) => req<{ sent_bytes: number }>('POST', '/api/device/usb/key', { key }),
   flashJob: (id: number, after = 0) => req<FlashJob>('GET', `/api/flash/${id}?after=${after}`),
   flashJobs: () => req<FlashJob[]>('GET', '/api/flash/jobs'),
@@ -613,8 +977,8 @@ export const api = {
   flashCancel: (id: number) => req<FlashJob>('POST', `/api/flash/${id}/cancel`),
   flashNow: (id: number) => req<FlashJob>('POST', `/api/flash/${id}/now`),
   /** ota_port: the Arduino OTA endpoint's UDP port (null: switched off). */
-  flashSettings: () => req<{ token: string | null; ota_port: number | null }>('GET', '/api/flash/settings'),
-  newFlashToken: () => req<{ token: string | null }>('POST', '/api/flash/token'),
+  flashSettings: () => req<{ boards: FlashBoard[]; ota_port: number | null }>('GET', '/api/flash/settings'),
+  newFlashToken: (controllerId: number) => req<FlashBoard>('POST', `/api/flash/boards/${controllerId}/token`),
 
   presets: () => req<Preset[]>('GET', '/api/presets'),
   savePreset: (name: string, config: Partial<SessionForm>) => req<Preset>('POST', '/api/presets', { name, config }),

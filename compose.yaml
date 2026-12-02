@@ -46,23 +46,26 @@ services:
     cgroup_parent: ${CGROUP_PREFIX:-pst}-capture.slice
     user: "${UID:-1000}:${GID:-1000}"  # files in ./data belong to you; device ACLs are granted to this uid
     environment:
-      PPK2_PORT: ${PPK2_PORT:-/host-dev/ppk2}
-      UART_PORT: ${UART_PORT:-/host-dev/dut-uart}
-      USB_PORT: ${USB_PORT:-/host-dev/dut-usb}  # the board's own USB (console + flashing); opened only on demand
+      # Empty in .env (e.g. PPK2_PORT=): not on this bench. Not set at all: the udev rule's name for it.
+      PPK2_PORT: ${PPK2_PORT-/host-dev/ppk2}
+      UART_PORT: ${UART_PORT-/host-dev/dut-uart}
+      USB_PORT: ${USB_PORT-/host-dev/dut-usb}  # the board's own USB (console + flashing); opened only on demand
       RING_SECONDS: ${RING_SECONDS:-300}
       DATABASE_URL: *database-url
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     # The whole host /dev is mounted (not just the device nodes), so the udev symlinks /dev/ppk2 and
-    # /dev/dut-uart keep working after a replug renumbers ttyACM*. The cgroup rules allow only USB CDC ACM
-    # serial devices (major 166) and raw USB devices (major 189: picotool flashing an RP2040/RP2350 in its
-    # boot loader; libusb looks for them under /dev/bus/usb, so that's mounted where it looks).
+    # /dev/dut-uart keep working after a replug renumbers ttyACM*. The cgroup rules allow only USB serial ports
+    # (major 166: ttyACM*; major 188: ttyUSB*, the FTDI, CP210x and CH340 adapters) and raw USB devices (major 189:
+    # picotool flashing an RP2040/RP2350 in its boot loader; libusb looks for them under /dev/bus/usb, so that's
+    # mounted where it looks). Which of them it may really open is up to the host's udev rules (host-setup/setup.sh).
     volumes:
       - /dev:/host-dev:ro
       - /dev/bus/usb:/dev/bus/usb:ro
       - ${DATA_DIR:-./data}:/data:z
     device_cgroup_rules:
       - "c 166:* rmw"
+      - "c 188:* rw"
       - "c 189:* rmw"
     security_opt:
       - label=disable  # SELinux: let the container open the host's tty devices
@@ -88,7 +91,6 @@ services:
       DATA_DIR: /data
       MCP_URL: http://mcp:8300
       MCP_TOKEN: ${MCP_TOKEN:-}  # only the first time: LAN access for agents is then managed in Settings → Agents
-      FLASH_TOKEN: ${FLASH_TOKEN:-}  # only the first time: the upload token (random if empty)
       OTA_PUBLIC_PORT: ${OTA_PORT:-3232}  # shown in Settings → Firmware upload (inside, it's always 3232)
       CGROUP_PREFIX: ${CGROUP_PREFIX:-pst}
     volumes:
@@ -131,6 +133,7 @@ services:
       context: ./frontend
       additional_contexts:
         tools: ./tools  # pst_flash.py, the upload client, offered as a download (Settings → Firmware upload)
+        hostsetup: ./host-setup  # setup.sh and the stand-alone compose file (Settings → Instruments)
     restart: unless-stopped
     cgroup_parent: ${CGROUP_PREFIX:-pst}-web.slice
     depends_on:

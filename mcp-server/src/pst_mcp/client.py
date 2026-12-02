@@ -16,16 +16,16 @@ class ApiError(Exception):
     pass
 
 
-# Writes the MCP server may do: phase-rule profiles and their tests, and linking a session to a profile.
+# Writes the MCP server may do: phase rules (presets and projects' own) and their tests.
 WRITABLE = ("/api/profiles", "/api/sessions/")
 WRITE_SUFFIXES = ("/phases/test", "/types/test")
 
 
 # The hardware tools' calls (only via Api.hardware, after the user allowed the agent session).
 HARDWARE = {
-    ("POST", "/api/device/ppk2/source"), ("POST", "/api/device/ppk2/dut"), ("POST", "/api/device/ppk2/stream"),
+    ("POST", "/api/device/power"), ("POST", "/api/device/meter/stream"),
     ("POST", "/api/sessions"), ("POST", "/api/sessions/stop"), ("POST", "/api/device/sessions/save-buffer"),
-    ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"), ("POST", "/api/device/usb/send"),
+    ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"), ("POST", "/api/device/sources/usb/send"),
 }
 
 
@@ -41,23 +41,28 @@ def allowed(method: str, path: str) -> bool:
         return method == "GET"  # never add, renew or delete tokens, or switch LAN / hardware control
     if method == "GET":
         return True
-    # The sensor library and a board's chip list (the api refuses these unless Settings → Agents allows them);
+    # The chip library and a board's chip list (the api refuses these unless Settings → Agents allows them);
     # never checking or deleting a chip table. Decoding the analyzer's buffer only reads it.
     if path == "/api/chips":
         return method == "POST"
     if re.fullmatch(r"/api/chips/\d+", path):
         return method == "PUT"
-    if re.fullmatch(r"/api/devices/\d+/bus-chips", path):
+    # The controller library the same way: add or change MCUs, modules and dev boards; never check, restore or delete.
+    if path == "/api/controllers":
+        return method == "POST"
+    if re.fullmatch(r"/api/controllers/\d+", path):
+        return method == "PUT"
+    # A project revision's parts list (sensors) and pin map; projects, revisions and their boards stay read-only.
+    if re.fullmatch(r"/api/revisions/\d+/(sensors|bus-chips|pins)", path):
         return method == "PUT"
     if path == "/api/modules/analyzer/decode":
         return method == "POST"
-    if path.startswith("/api/device/") or path in ("/api/sessions", "/api/sessions/stop") or path.startswith("/api/devices"):
+    if path.startswith("/api/device/") or path in ("/api/sessions", "/api/sessions/stop") or path == "/api/bench":
         return False
     if path.startswith("/api/profiles"):
         return method in ("POST", "PUT")
     if path.startswith("/api/sessions/"):
-        # tests of rules on a session, or PATCH {profile_id} to link one
-        return (method == "POST" and path.endswith(WRITE_SUFFIXES)) or method == "PATCH"
+        return method == "POST" and path.endswith(WRITE_SUFFIXES)  # tests of rules on a session
     return False
 
 

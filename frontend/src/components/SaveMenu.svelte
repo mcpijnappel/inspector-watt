@@ -1,10 +1,13 @@
 <script lang="ts">
   // Keep live data that wasn't recorded: the last few minutes, or the selected range.
+  import { bench } from '../lib/bench.svelte';
+  import { sessionHref } from '../lib/router.svelte';
   import { api } from '../lib/api';
   import { autoName } from '../lib/format';
   import { live, PERIOD } from '../lib/live.svelte';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
+  import { recordMode } from '../lib/signals';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -27,6 +30,8 @@
   let busy = $state(false);
   let error = $state('');
   let saved = $state<{ id: number; s: number } | null>(null);
+  /** Nothing is measured now (no meter, or it isn't connected): a part without current is saved without. */
+  const noCurrent = $derived(recordMode(live.status) !== 'current');
   const recording = $derived(!!live.status?.session?.active);
 
   async function save(e: SubmitEvent) {
@@ -36,7 +41,7 @@
     busy = true;
     error = '';
     try {
-      const r = await api.saveBuffer(name.trim() || autoName('live'), Math.round(c.a / PERIOD), Math.round(c.b / PERIOD));
+      const r = await api.saveBuffer(name.trim() || autoName('live'), Math.round(c.a / PERIOD), Math.round(c.b / PERIOD), '', noCurrent);
       saved = { id: r.saved, s: r.duration_s };
     } catch (err) {
       error = (err as Error).message;
@@ -51,7 +56,7 @@
     <p class="muted">A session is recording, so this data is already being stored.</p>
   {:else if saved}
     <p>Saved {saved.s.toFixed(1)} s as session #{saved.id}.</p>
-    <div class="row"><a class="btn" href="#/sessions/{saved.id}" onclick={onclose}>Open</a><button class="btn ghost" type="button" onclick={onclose}>Close</button></div>
+    <div class="row"><a class="btn" href={sessionHref({ id: saved.id, project_id: bench.projectId })} onclick={onclose}>Open</a><button class="btn ghost" type="button" onclick={onclose}>Close</button></div>
   {:else}
     <form onsubmit={save}>
       <div class="title">Save live data as a session</div>
@@ -62,7 +67,7 @@
         {/each}
       </fieldset>
       <label class="field">Name<input class="input" type="text" bind:value={name} /></label>
-      <div class="hint">Full 10 µs resolution plus the serial log. The live buffer keeps the last 5 minutes.</div>
+      <div class="hint">{live.noMeter ? 'The serial log.' : noCurrent ? `The serial log, with the current where ${live.status?.meter?.label} measured it.` : 'Full 10 µs resolution plus the serial log.'} The live buffer keeps the last 5 minutes.</div>
       {#if error}<div class="error">{error}</div>{/if}
       <div class="row"><button class="btn ghost" type="button" onclick={onclose}>Cancel</button><button class="btn primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div>
     </form>

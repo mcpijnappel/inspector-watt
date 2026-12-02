@@ -7,6 +7,10 @@ shows its debug menu at boot and doesn't deep-sleep, and the port vanishes whene
 
 Opening keeps DTR and RTS as the kernel sets them (both on). Clearing them one after the other passes through
 RTS on + DTR off, which resets the chip.
+
+It is also a serial source (`usb`, see sources.py). With its use "off" it is the console only, open on demand. With
+any other use (a main or extra log) the port is kept open whenever the board's USB is there, so the firmware sees
+USB connected all that time.
 """
 
 from __future__ import annotations
@@ -16,14 +20,21 @@ import os
 import re
 import threading
 import time
+from typing import Callable
 
 import serial
 
-from .uart import LineLog, LineSplitter, decode_line
+from . import hostclock
+from .instruments import FAILING, IDLE, OK, entry
+from .lines import LineSplitter, decode_line
+from .sources import Source, SourceError
+from .timeline import Timeline
 
 log = logging.getLogger(__name__)
 
+PROVIDES = [{"kind": "serial", "id": "usb", "label": "USB"}]
 READ_TIMEOUT_S = 0.05
+REFUSED_S = 1.0  # right after the board woke, opening the port can fail for a moment
 POLL_S = 0.1  # how often to look for the port while it's wanted but missing (the boot menu waits only ~5 s)
 BAUD = 115200  # ignored by USB-Serial/JTAG
 
@@ -33,7 +44,7 @@ MENU_OPTION = re.compile(r"^\s*\[(\S{1,8})\]\s+(.+?)\s*$")
 MENU_SEPARATOR = re.compile(r"^\s*-*\s*$")
 
 
-class UsbError(RuntimeError):
+class UsbError(SourceError):
     pass
 
 
@@ -66,17 +77,22 @@ class MenuParser:
         self._building = None
 
 
-class UsbManager:
-    def __init__(self, port: str, sim_factory=None):
-        self.port = port
+class UsbManager(Source):
+    def __init__(self, port: str, sim_factory=None, timeline: Timeline | None = None, use: str = "off",
+                 path: Callable[[str], str | None] = lambda port: port or None):
+        super().__init__("usb", "USB", use, log_size=5000)
+        self.port = port  # a port setting (ports.py), "" = none; it can change while this runs (set_port)
+        self.path_of = path  # (port setting) -> what to open now, None: not plugged in
+        self._moved = False
         self.sim_factory = sim_factory  # () -> a fake serial port, for "sim://"
-        self.log = LineLog(maxlen=5000)
+        self.timeline = timeline  # None: lines without a stream index
         self.menu = MenuParser()
         self.wanted = False  # someone has the console open
         self.held = False  # flashing: the port belongs to esptool, never open it here
         self.connected = False
         self.error: str | None = None
         self.opened_at: float | None = None
+        self._refused_at: float | None = None  # since when the port is there but can't be opened (host time)
         self._ser = None
         self._lock = threading.Lock()
         self._splitter = LineSplitter(byte_time_s=0.0)
@@ -94,14 +110,37 @@ class UsbManager:
 
     def present(self) -> bool:
         """The port exists: the board is powered and awake (it disappears in deep sleep)."""
-        if self.port.startswith("sim://"):
+        path = self.path()
+        if path is None:
+            return False
+        if path.startswith("sim://"):
             return self.sim_factory is not None and self.sim_factory.present
-        return os.path.exists(self.port)
+        return os.path.exists(path)
+
+    @property
+    def sim(self) -> bool:
+        return self.sim_factory is not None
+
+    def path(self) -> str | None:
+        """What the port setting means now (None: the port isn't there)."""
+        return self.path_of(self.port) if self.port else None
+
+    def shown_port(self) -> str:
+        return (self.path() or self.port) if self.port else ""
+
+    def set_port(self, port: str) -> None:
+        """Another port, or none (""): closed, and the new one opened when it's wanted."""
+        self.port = port
+        self.wanted = False
+        self._moved = True
 
     def _open(self):
-        if self.port.startswith("sim://"):
+        path = self.path()
+        if path is None:
+            raise OSError("not plugged in")
+        if path.startswith("sim://"):
             return self.sim_factory.open()
-        return serial.Serial(self.port, BAUD, timeout=READ_TIMEOUT_S, exclusive=True)
+        return serial.Serial(path, BAUD, timeout=READ_TIMEOUT_S, exclusive=True)
 
     def _close(self) -> None:
         with self._lock:
@@ -116,15 +155,39 @@ class UsbManager:
         self.menu.clear()
 
     def _emit(self, lines) -> None:
-        for _mono, wall, raw in lines:
+        for t, wall, raw in lines:
             text = decode_line(raw)
-            self.log.add(wall, _mono, None, text)
+            self.log.add(wall, t, self.timeline.stamp(t) if self.timeline else None, text)
             self.menu.feed(text, wall)
+
+    def _refused(self, why: str | None = None) -> None:
+        """The port is there, but can't be opened (why; None: no longer): what the board says then is lost. Not the
+        moment after the board woke, when it can't be opened yet."""
+        if self.timeline is None:
+            return
+        now = hostclock.now()
+        if why is None:
+            self._refused_at = None
+            self.back(self.timeline)
+        elif self._refused_at is None:
+            self._refused_at = now
+        elif now - self._refused_at >= REFUSED_S:
+            self.gone(self.timeline, f"the board's USB couldn't be opened ({why})", self._refused_at)
+
+    @property
+    def keep_open(self) -> bool:
+        """Open the port whenever the board's USB is there: the console is open, or its lines are used."""
+        return self.wanted or self.use != "off"
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            if self._moved:
+                self._moved = False
+                self._close()
+                self.error = None
             if self._ser is None:
-                if not self.wanted or self.held or not self.present():
+                if not self.keep_open or self.held or not self.present():
+                    self._refused()  # closed on purpose, or the board sleeps: nothing more is lost
                     self._stop.wait(POLL_S)
                     continue
                 try:
@@ -134,14 +197,16 @@ class UsbManager:
                         self.connected = True
                         self.opened_at = time.time()
                         self.error = None
+                    self._refused()
                     log.info("Board USB opened on %s", self.port)
                 except Exception as e:  # vanished again, busy, no permission, ...
                     if self.error != str(e):
                         log.warning("Board USB not available: %s", e)
                     self.error = str(e)
+                    self._refused(self.error)
                     self._stop.wait(POLL_S)
                 continue
-            if not self.wanted or self.held:
+            if not self.keep_open or self.held:
                 self._close()
                 log.info("Board USB closed")
                 continue
@@ -154,9 +219,9 @@ class UsbManager:
                 log.info("Board USB gone: %s", e)
                 self._close()
                 continue
-            now = time.monotonic()
+            now = hostclock.now()
             if data:
-                self._emit(self._splitter.feed(data, now, time.time()))
+                self._emit(self._splitter.feed(data, now, hostclock.wall()))
             self._emit(self._splitter.flush_stale(now))
 
     # commands --------------------------------------------------------------------------------------------
@@ -183,15 +248,30 @@ class UsbManager:
         self.menu.clear()
         return n
 
-    def status(self) -> dict:
+    def state(self) -> dict:
         return {
-            "port": self.port,
+            "port": self.shown_port(),
             "present": self.present(),
             "wanted": self.wanted,
             "connected": self.connected,
             "held": self.held,
             "error": self.error,
             "opened_at": self.opened_at,
-            "lines": self.log.last_seq + 1,
             "menu": self.menu.menu,
         }
+
+    def instrument(self) -> dict:
+        """The board's USB, as one of the bench's instruments. Its port disappears while the board deep-sleeps: that's
+        not an error, and neither is a closed console."""
+        present = self.present()
+        if self.error and (self.wanted or (self.keep_open and present)):
+            state, detail = FAILING, "console failing" if self.wanted else "can't be opened"
+        elif self.held:
+            state, detail = OK, "flashing"
+        elif self.wanted:
+            state, detail = OK, "console open" if present else "console open · asleep"
+        elif self.keep_open and present:
+            state, detail = OK, "open"  # its lines are used as a log
+        else:
+            state, detail = IDLE, "closed" if present else "asleep"
+        return entry(self.id, "Board USB", self.shown_port(), PROVIDES, state, detail, self.error if state == FAILING else None)

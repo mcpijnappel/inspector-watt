@@ -119,7 +119,20 @@ export function fmtSpan(s: number): string {
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
 
+/** Span in seconds, to the millisecond: a session without current has the PC's clock, its lines aren't placed finer. */
+export function fmtSpanMs(s: number): string {
+  return s < 1 ? `${Math.round(s * 1e3)} ms` : fmtSpan(s);
+}
+
+/** "1 log line", "8 log lines". */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 /** A device port as the host names it: the containers see the host's /dev under /host-dev. */
 export function devPath(p: string | null | undefined): string {
   return p ? p.replace(/^\/host-dev\//, '/dev/') : '–';
+}
+
+/** A session's board for people: "Project · controller" (what's left of it), or null. */
+export function boardOf(s: { project_name?: string | null; controller_name?: string | null }): string | null {
+  return [s.project_name, s.controller_name].filter(Boolean).join(' · ') || null;
 }

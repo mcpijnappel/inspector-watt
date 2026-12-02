@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from capture.api import create_app
 from capture.config import Config
+from capture.power import Power
 from capture.flash import Flasher, FlashError, FlashRequest, Image
 
 
@@ -23,7 +24,7 @@ def client():
     cfg = Config(ppk2_port="sim://", uart_port="sim://", usb_port="sim://", ring_seconds=10, max_voltage_mv=4200,
                  auto_stream=False)
     with TestClient(create_app(cfg)) as c:
-        wait_for(lambda: c.get("/status").json()["ppk2"]["connected"])
+        wait_for(lambda: c.get("/status").json()["meter"]["connected"])
         yield c
 
 
@@ -50,8 +51,8 @@ def test_flash_awake_dut(client):
 def asleep_and_on(client):
     svc = client.app.state.svc
     svc.usb.sim_factory.present = False
-    client.post("/ppk2/source", json={"voltage_mv": 3700})
-    client.post("/ppk2/dut", json={"on": True})
+    client.post("/power", json={"voltage_mv": 3700})
+    client.post("/power", json={"on": True})
     return svc
 
 
@@ -61,8 +62,8 @@ def test_flash_asleep_dut_power_cycles(client):
     wait_for(lambda: client.get(f"/flash/{j['id']}").json()["status"] == "done")
     j = client.get(f"/flash/{j['id']}").json()
     assert j["power_cycled"]
-    st = client.get("/status").json()["ppk2"]
-    assert st["dut_power"] and st["dut_changed"]["by"] == "flash"
+    st = client.get("/status").json()["power"]
+    assert st["on"] and st["changed"]["by"] == "flash"
 
 
 def test_flash_waits_for_the_next_wake(client):
@@ -101,7 +102,7 @@ def test_always_wait_never_power_cycles(client):
     svc.usb.sim_factory.present = True
     wait_for(lambda: client.get(f"/flash/{j['id']}").json()["status"] == "done")
     assert not client.get(f"/flash/{j['id']}").json()["power_cycled"]
-    client.post("/ppk2/dut", json={"on": False})  # off: it would never wake
+    client.post("/power", json={"on": False})  # off: it would never wake
     svc.usb.sim_factory.present = False
     j = client.post("/flash", json=body(when_asleep="always")).json()
     wait_for(lambda: client.get(f"/flash/{j['id']}").json()["status"] == "failed")
@@ -167,8 +168,8 @@ class FakeSessions:
 
 
 def flasher_with(sessions):
-    svc = types.SimpleNamespace(ring=types.SimpleNamespace(end=100), ppk2=None)
-    usb = types.SimpleNamespace(port="sim://", present=lambda: True, hold=lambda: None, release=lambda: None,
+    svc = types.SimpleNamespace(ring=types.SimpleNamespace(end=100), power=Power(4200))
+    usb = types.SimpleNamespace(port="sim://", sim=True, path=lambda: "sim://", shown_port=lambda: "sim://", present=lambda: True, hold=lambda: None, release=lambda: None,
                                 sim_factory=types.SimpleNamespace(flashed=0, wake=lambda: None, mac="9c:9e:6e:00:00:01",
                                                                   flash={}))
     return Flasher(svc, usb, sessions)
@@ -218,6 +219,95 @@ def test_recording_stop_and_cancel():
     f.answer(job.id, "cancel")
     wait_for(lambda: job.done)
     assert job.status == "cancelled" and not sm.stopped and f.usb.sim_factory.flashed == 0
+
+
+# the board it's for (the api, from the upload token) and the switch-the-bench question -------------------------
+C6 = {"controller_id": 4, "label": "Garden node · C6 #2", "name": "C6 #2", "mcu": "ESP32-C6", "family": "esp32",
+      "chip": "esp32c6"}
+
+
+def bench_req(switch="ask", on_recording="ask", board=C6):
+    return FlashRequest([Image(0x10000, b"app")], "esp32c6", meta={"git": "abc"}, on_recording=on_recording,
+                        board=board, bench={"switch": switch, "from": "Garden node · C6 #1"})
+
+
+def test_the_upload_chip_must_fit_the_board():
+    f = flasher_with(None)
+    for board, msg in (({**C6, "chip": "esp32c3", "mcu": "ESP32-C3"}, "chip is ESP32-C3"),
+                       ({**C6, "family": "rp2", "chip": "rp2040", "mcu": "RP2040"}, "chip is RP2040"),
+                       ({**C6, "family": None, "chip": "", "mcu": "nRF52840"}, "can't flash")):
+        with pytest.raises(FlashError, match=msg):
+            f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", board=board))
+    job = f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", board={**C6, "chip": ""}))  # family only
+    wait_for(lambda: job.done)
+    assert job.status == "done" and job.to_dict()["board"]["label"] == "Garden node · C6 #2"
+    with pytest.raises(FlashError, match="needs the board"):
+        f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", bench={"switch": "ask"}))
+    with pytest.raises(FlashError, match="yes or ask"):
+        f.submit(bench_req(switch="no"))
+
+
+def test_another_board_waits_for_the_bench_switch():
+    f = flasher_with(None)
+    job = f.submit(bench_req())
+    wait_for(lambda: job.status == "waiting_bench")
+    q = job.to_dict()["question"]
+    assert (q["kind"], q["to"], q["from"], q["auto"], q["controller_id"]) == ("bench", "Garden node · C6 #2", "Garden node · C6 #1", False, 4)
+    assert [o["choice"] for o in q["options"]] == ["switch", "cancel"] and f.usb.sim_factory.flashed == 0
+    with pytest.raises(FlashError, match="switch or cancel"):
+        f.answer(job.id, "keep")
+    f.answer(job.id, "switch")  # the api switched the bench
+    wait_for(lambda: job.done)
+    assert job.status == "done" and job.bench_choice == "switch"
+    # cancelled, or nobody answers: refused
+    job = f.submit(bench_req(switch="yes"))
+    wait_for(lambda: job.status == "waiting_bench")
+    assert job.question["auto"]
+    f.answer(job.id, "cancel")
+    wait_for(lambda: job.done)
+    assert job.status == "cancelled" and f.usb.sim_factory.flashed == 1
+    job = f.submit(bench_req())
+    wait_for(lambda: job.status == "waiting_bench")
+    f.cancel(job.id)
+    wait_for(lambda: job.done)
+    assert job.status == "cancelled"
+
+
+def test_switching_the_bench_needs_the_recording_stopped():
+    sm = FakeSessions()
+    f = flasher_with(sm)
+    job = f.submit(bench_req())
+    wait_for(lambda: job.status == "waiting_choice")  # the recording question comes first, without "keep"
+    assert [o["choice"] for o in job.question["options"]] == ["stop", "after", "cancel"] and job.question["switching"]
+    with pytest.raises(FlashError, match="recording stopped"):
+        f.answer(job.id, "keep")
+    f.answer(job.id, "stop")
+    wait_for(lambda: job.status == "waiting_bench")
+    assert sm.stopped and job.choice == "stop"
+    f.answer(job.id, "switch")
+    wait_for(lambda: job.done)
+    assert job.status == "done" and not sm.events
+    # "keep" from the upload: asked instead; on USB power it isn't skipped either
+    sm = FakeSessions()
+    f = flasher_with(sm)
+    job = f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", on_recording="keep", power="usb", board=C6,
+                                bench={"switch": "yes", "from": None}))
+    wait_for(lambda: job.status == "waiting_choice")
+    f.answer(job.id, "after")
+    wait_for(lambda: job.status == "waiting_recording")
+    sm.active = None
+    wait_for(lambda: job.status == "waiting_bench")
+    f.answer(job.id, "switch")
+    wait_for(lambda: job.done)
+    assert job.status == "done"
+
+
+def test_a_flash_in_a_recording_names_the_board():
+    sm = FakeSessions()
+    f = flasher_with(sm)
+    job = f.submit(FlashRequest([Image(0x10000, b"app")], "esp32c6", on_recording="keep", board=C6))
+    wait_for(lambda: job.done)
+    assert sm.events[0][3]["board"] == "Garden node · C6 #2"
 
 
 # images already on the chip (--skip-flashed) ----------------------------------------------------------------
@@ -331,7 +421,7 @@ def test_esp_image_helpers():
     # Arduino builds: the description is the precompiled framework's, so it says nothing about the sketch
     req = FlashRequest([Image(None, app_image(project="arduino-lib-builder", version="8cabf2c"))],
                        options={"app_only": True}, meta={})
-    EspBackend(types.SimpleNamespace(port="sim://")).check(req)
+    EspBackend(types.SimpleNamespace(port="sim://", sim=True, path=lambda: "sim://", shown_port=lambda: "sim://")).check(req)
     assert "version" not in req.meta and req.chip == "esp32c6"
     # a merged image (esptool merge-bin): bootloader at 0, partition table at 0x8000, app at 0x10000
     merged = bytearray(b"\xff" * 0x13000)

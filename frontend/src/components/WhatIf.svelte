@@ -1,13 +1,27 @@
 <script lang="ts">
   // Battery life from the measured mix of wakes, with "what if" changes: sleep longer, drop a phase, a cycle type
-  // more or less often. The api works the numbers out (the same as the MCP battery tool); this only asks.
-  import BatteryPicker from './BatteryPicker.svelte';
-  import { api, type Battery, type PhasesResult } from '../lib/api';
+  // more or less often, another battery size (it starts at the revision's battery). The api works the numbers out (the
+  // same as the MCP battery tool); this only asks.
+  import { api, type Battery, type BatteryUsed, type PhasesResult } from '../lib/api';
+  import { batteryHours, batteryText } from '../lib/battery';
   import { ALL, avgRows, statsFor } from '../lib/cycletypes';
   import { fmtAmps, fmtLife } from '../lib/format';
+  import { projects } from '../lib/projectlist.svelte';
   import { settings } from '../lib/settings.svelte';
 
-  let { result, sid }: { result: PhasesResult; sid: number } = $props();
+  let { result, sid, battery, project }: { result: PhasesResult; sid: number; battery: BatteryUsed | null; project: number | null } = $props();
+
+  // the battery: the revision's to start with; others to try are the project's, the saved sizes, or any size
+  $effect(() => { projects.ensure(); void settings.load(); });
+  let pick = $state(''); // '' the revision's, 'b:<id>' another of the project's, 's:<mAh>' a saved size, 'other'
+  let otherMah = $state('');
+  const others = $derived((projects.byId(project)?.batteries ?? []).filter((b) => b.id !== battery?.id));
+  const sizes = $derived(settings.batteries.sizes_mah.filter((m) => m !== battery?.capacity_mah && !others.some((b) => b.capacity_mah === m)));
+  const mah = $derived.by(() => {
+    if (pick === 'other') return parseFloat(otherMah.replace(',', '.')) || null;
+    if (pick.startsWith('s:')) return Number(pick.slice(2));
+    return (others.find((b) => `b:${b.id}` === pick) ?? battery)?.capacity_mah ?? null;
+  });
 
   const rules = $derived(result.profile?.rules ?? []);
   const all = $derived(statsFor(result, ALL));
@@ -53,7 +67,7 @@
   });
   const now = $derived(bat?.measured?.mean_a ?? null);
   const whatIf = $derived(bat?.what_if?.mean_a ?? null);
-  const hours = (a: number | null) => (a ? settings.batteries.selected_mah / (a * 1000) : NaN);
+  const hours = (a: number | null) => (a ? batteryHours(mah ? { capacity_mah: mah } : null, a) : NaN);
 
   function toggle(rule: number) {
     skipped = skipped.includes(rule) ? skipped.filter((r) => r !== rule) : [...skipped, rule];
@@ -66,7 +80,15 @@
 </script>
 
 <section class="panel" aria-label="Battery life">
-  <div class="panel-head"><h2>Battery life</h2><span class="spacer"></span><BatteryPicker /></div>
+  <div class="panel-head"><h2>Battery life</h2><span class="spacer"></span>
+    {#if pick === 'other'}<span class="othersize"><input type="text" inputmode="decimal" bind:value={otherMah} placeholder="2500" aria-label="Battery size in mAh" /><span class="muted">mAh</span></span>{/if}
+    <select class="typesel" bind:value={pick} aria-label="Battery to try">
+      <option value="">{battery ? batteryText(battery) : 'Pick a battery…'}</option>
+      {#if others.length}<optgroup label="The project's other batteries">{#each others as b (b.id)}<option value="b:{b.id}">{batteryText(b)}</option>{/each}</optgroup>{/if}
+      {#if sizes.length}<optgroup label="Saved sizes">{#each sizes as m (m)}<option value="s:{m}">{m} mAh</option>{/each}</optgroup>{/if}
+      <option value="other">Another size…</option>
+    </select>
+  </div>
   {#if !sleepPhase}
     <p class="empty">Needs complete cycles with phases (phase rules).</p>
   {:else}
@@ -129,21 +151,23 @@
 <style>
   .body { padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 12px; }
   .result { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
-  .label { font-size: 12px; color: var(--muted); }
-  .big { font-size: 24px; font-weight: 700; }
+  .label { font-size: var(--fs-small); color: var(--muted); }
+  .big { font-size: var(--fs-number); font-weight: 700; }
   .accent { color: var(--accent); }
-  .sub { font-size: 12px; color: var(--faint); }
-  .arrow { font-size: 22px; color: var(--faint); }
-  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
-  .pill { min-height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: transparent; cursor: pointer; font-size: 13px; }
+  .sub { font-size: var(--fs-small); color: var(--faint); }
+  .arrow { font-size: var(--fs-number); color: var(--faint); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-body); }
+  .pill { min-height: 32px; padding: 0 10px; border-radius: var(--r-control); border: 1px solid var(--line); background: transparent; cursor: pointer; font-size: var(--fs-body); }
   .pill[aria-pressed='true'] { border: 2px solid var(--accent); background: var(--sel); font-weight: 600; }
   .custom { display: inline-flex; gap: 4px; }
-  .typesel { min-height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 8px; font: inherit; }
-  .every { width: 56px; min-height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 8px; font-family: var(--mono); color: var(--text); }
-  .custom input { width: 64px; min-height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 8px; font-family: var(--mono); }
-  .skips { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .othersize { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-body); }
+  .othersize input { width: 72px; min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); padding: 0 8px; font-family: var(--mono); color: var(--text); }
+  .typesel { min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 8px; font: inherit; }
+  .every { width: 56px; min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); padding: 0 8px; font-family: var(--mono); color: var(--text); }
+  .custom input { width: 64px; min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); padding: 0 8px; font-family: var(--mono); }
+  .skips { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-body); }
   .check { min-height: 28px; }
-  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); }
   .empty { padding: 16px; color: var(--faint); margin: 0; }
   .bad { color: var(--rec); }
 </style>

@@ -174,17 +174,15 @@
         </details>
       </section>
 
-      {#if bus.analyzer}<!-- the sensor library is there only with a bus-decoding module (Settings watches the list) -->
-      <h3 class="s-sub">Sensor library</h3>
+      <h3 class="s-sub">Library</h3>
       <section class="panel s-card">
         <div class="s-row single">
-          <div class="txt"><strong class="state">Agents may edit the sensor library</strong>
-            <span class="hint">Add or change the tables of chips and sensors (e.g. from a datasheet) and put them on a board. What they save is marked "not checked" until you check it in Settings → Devices & sensors → Sensor library. They can't check or delete tables.</span></div>
-          <input type="checkbox" checked={st.library} disabled={busy} aria-label="Agents may edit the sensor library"
+          <div class="txt"><strong class="state">Agents may edit the library</strong>
+            <span class="hint">Add or change controllers (MCUs, modules and dev boards, e.g. from the maker's pinout page), a project revision's parts list{#if bus.analyzer}, and the tables of chips and sensors{/if}. What they save is marked "not checked" until you check it in the Library. They can't check, restore or delete entries.</span></div>
+          <input type="checkbox" checked={st.library} disabled={busy} aria-label="Agents may edit the library"
             onchange={(e) => setLibrary((e.target as HTMLInputElement).checked)} />
         </div>
       </section>
-      {/if}
 
       <h3 class="s-sub">Recent agent actions</h3>
       <section class="panel">
@@ -233,7 +231,7 @@
   .lanrow { border-top: 1px solid var(--line); padding-bottom: 0; }
   .single { padding: 0; }
   .tokens { display: flex; flex-direction: column; gap: 8px; }
-  .tok { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .tok { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-panel); }
   .tokhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
   .tokname { display: flex; flex-direction: column; gap: 1px; margin-right: 6px; }
   .addtok { display: flex; gap: 8px; max-width: 420px; }
@@ -247,6 +245,6 @@
   .tools { gap: 0; }
   .tool { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; padding: 8px 0; align-items: baseline; }
   .tool + .tool { border-top: 1px solid var(--line); }
-  .tool code { font-family: var(--mono); font-size: 12px; }
+  .tool code { font-family: var(--mono); font-size: var(--fs-small); }
   @media (max-width: 560px) { .tool { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
 </style>

@@ -14,6 +14,8 @@ services:
     environment:
       API_URL: http://api:8000
       ANALYZER_DRIVER: ${ANALYZER_DRIVER:-fx2lafw}  # sigrok driver; the simulator uses "demo"
+      ANALYZER_DEMO_UART: ${ANALYZER_DEMO_UART:-}  # the simulator: a made-up board log on a pin of the demo device (D7:115200)
+      ANALYZER_DEMO_I2C: ${ANALYZER_DEMO_I2C:-}  # and a made-up I2C bus on two of them, SDA:SCL (D0:D1)
       DATA_DIR: /data
     # The analyzer is a raw USB device (major 189): libusb looks for it under /dev/bus/usb.
     volumes:

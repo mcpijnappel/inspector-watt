@@ -19,13 +19,14 @@ from .config import Config
 from .ppk2 import SAMPLE_PERIOD_S
 from .recorder import SessionConfig
 from .ringbuffer import bin_stats, to_json_list
-from .service import CaptureService, DeviceError
+from .instruments import DeviceError
+from .service import CaptureService
+from .sources import USES, SourceError
 from . import battery
 from .flash import Flasher, FlashError, FlashRequest, Image
 from .modules import ModuleEvents
 from .sessions import SessionError, SessionManager
 from .store import Store
-from .usb import UsbError
 
 log = logging.getLogger(__name__)
 
@@ -34,13 +35,28 @@ MAX_BINS_PER_FRAME = 5000
 MAX_WINDOW_POINTS = 100_000
 
 
-class VoltageIn(BaseModel):
-    voltage_mv: int = Field(ge=800, le=5000)
+class PowerIn(BaseModel):
+    """The board's power: set its voltage, switch it, or both (the voltage first)."""
+    voltage_mv: int | None = Field(None, ge=800, le=5000)
+    on: bool | None = None
+    # who switched: the web UI, an agent (MCP), or an upload that switches the bench
+    by: str = Field("user", pattern="^(user|agent|flash)$")
+
+
+class InstrumentIn(BaseModel):
+    """An instrument on this bench or not, and its port setting (ports.py): null: .env's, "": not picked yet."""
+    on: bool
+    port: str | None = Field(None, max_length=300)
+
+
+class SimPortIn(BaseModel):
+    node: str = Field(max_length=20)  # "ttyUSB0"
+    plugged: bool = True
+    access: bool = True
 
 
 class OnOffIn(BaseModel):
     on: bool
-    by: str = Field("user", pattern="^(user|agent)$")  # who switched (board power): the web UI or an agent (MCP)
 
 
 class SettingsIn(BaseModel):
@@ -87,6 +103,8 @@ class FlashIn(BaseModel):
     full_flash: bool = False
     power: str = ""  # ppk2 | usb; "": the family's default (esp32: ppk2, rp2: usb)
     meta: dict = {}
+    board: dict | None = None  # the board it's for (the api, from the upload token); its chip is checked
+    bench: dict | None = None  # not the board on the bench: {switch: yes | ask, from} (the api)
 
     def request(self) -> FlashRequest:
         try:
@@ -96,7 +114,7 @@ class FlashIn(BaseModel):
         options = {"flash_mode": self.flash_mode, "flash_freq": self.flash_freq, "flash_size": self.flash_size,
                    "app_only": self.app_only} if self.family == "esp32" else {}
         return FlashRequest(images, self.chip, self.family, options, self.meta, self.on_recording,
-                            self.when_asleep, self.full_flash, self.power)
+                            self.when_asleep, self.full_flash, self.power, self.board, self.bench)
 
 
 class ModuleEventIn(BaseModel):
@@ -104,6 +122,40 @@ class ModuleEventIn(BaseModel):
     t: float  # unix time (this machine's clock)
     end_t: float | None = None
     data: dict = {}
+
+
+class ModuleLineIn(BaseModel):
+    t: float  # unix time (this machine's clock) of the line's first byte
+    text: str = Field("", max_length=4096)
+    gap: str | None = Field(None, min_length=1, max_length=300)  # not a line: what came from t to end_t is lost, and why
+    end_t: float | None = None
+
+
+class ReadingIn(BaseModel):
+    since: float  # unix times
+    upto: float | None = None
+
+
+class AwayIn(BaseModel):
+    since: float  # unix time
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class ModuleLinesIn(BaseModel):
+    source: str = Field(min_length=3, max_length=60, pattern=r"^[a-z0-9_-]+:[a-z0-9_-]+$")  # "analyzer:uart0"
+    label: str | None = Field(None, max_length=60)  # what the module calls it (its manifest)
+    lines: list[ModuleLineIn] = Field(max_length=2000)
+    # the module's run and the number of the first line in it: lines sent again aren't added twice
+    run: str | None = Field(None, max_length=40)
+    first: int = Field(0, ge=0)
+    away: AwayIn | None = None  # it can't read the source now
+    reading: ReadingIn | None = None  # since when this run of it reads the source and how far it got; None: it doesn't
+
+
+class StreamIn(BaseModel):
+    use: str = Field(pattern=f"^({'|'.join(USES)})$")
+    baud: int | None = Field(None, ge=300, le=12_000_000)
+    label: str | None = Field(None, max_length=60)
 
 
 class ModuleEventsIn(BaseModel):
@@ -117,9 +169,14 @@ class ChoiceIn(BaseModel):
     choice: str
 
 
+class BusIn(BaseModel):
+    id: str = Field(min_length=1, max_length=80)  # "analyzer:i2c"
+    label: str = Field(min_length=1, max_length=80)
+
+
 class SessionIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    kind: str = Field(pattern="^(detail|soak)$")
+    kind: str | None = Field(None, pattern="^(detail|soak)$")  # needed when it records current
     notes: str = ""
     voltage_mv: int | None = Field(None, ge=800, le=5000)
     dut_power: bool = True
@@ -132,6 +189,8 @@ class SessionIn(BaseModel):
     uart_baud: int | None = None
     max_duration_s: float | None = Field(None, gt=0)
     battery: BatteryIn | None = None
+    without_current: bool = False  # the bench has a meter, but it isn't connected: record the rest
+    buses: list[BusIn] = []  # what modules store with it (the api says)
 
     def config(self) -> SessionConfig:
         return SessionConfig(kind=self.kind, voltage_mv=self.voltage_mv, dut_power=self.dut_power,
@@ -156,11 +215,10 @@ class BatteryIn(BaseModel):
     floor_mv: int = Field(2500, ge=800, le=5000)
 
 
-class DeviceIn(BaseModel):
+class BenchIn(BaseModel):
     id: int | None = None
     name: str | None = None
     max_mv: int | None = Field(None, ge=800, le=5000)
-    uart_baud: int | None = Field(None, ge=300, le=12_000_000)  # its debug UART's speed
 
 
 class StopIn(BaseModel):
@@ -172,6 +230,7 @@ class SaveRangeIn(BaseModel):
     start_idx: int
     end_idx: int
     notes: str = ""
+    without_current: bool = False  # nothing was measured in it: the lines only (a bench with a meter has to say so)
 
 
 def create_app(cfg: Config | None = None) -> FastAPI:
@@ -213,16 +272,15 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     def device_call(fn, *args):
         try:
-            fn(*args)
-        except DeviceError as e:
+            return fn(*args)
+        except (DeviceError, SourceError) as e:
             raise refuse(e) from e
 
     def buffer_info() -> dict:
         r = svc.ring
         end = r.end
-        off = svc.clock.offset
-        # Unix time of sample `end`, so clients can turn stream indices into clock times.
-        end_wall = None if off is None else time.time() - (time.monotonic() - (off + end * SAMPLE_PERIOD_S))
+        # Unix time of index `end`, so clients can turn stream indices into clock times.
+        end_wall = svc.timeline.wall_at(end)
         return {"generation": r.generation, "start_idx": r.start, "end_idx": end, "end_wall": end_wall,
                 "sample_period_s": SAMPLE_PERIOD_S, "capacity": r.capacity}
 
@@ -230,8 +288,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def status(viewer: bool = False):
         if viewer:  # polled by an open browser: someone is watching
             svc.idle.viewer_seen()
-        return {"ppk2": svc.ppk2.status(), "uart": svc.uart.status(), "usb": svc.usb.status(),
-                "flash": flash_brief(), "buffer": buffer_info(), "idle_power_off": svc.idle.status(),
+        return {"instruments": svc.instruments(), "meter": svc.meter.status(), "power": svc.power.status(), "sources": svc.streams_status(), "main_log": svc.main_log,
+                "flash": flash_brief(), "buffer": buffer_info(), "timeline": svc.timeline.status(),
+                "idle_power_off": svc.idle.status(),
                 "session": sessions.status() if sessions else None, "time": time.time()}
 
     @app.get("/sessions/current")
@@ -241,15 +300,17 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.post("/sessions")
     def start_session(body: SessionIn):
         try:
-            return require_sessions().start_session(body.name, body.config(), body.notes)
-        except (SessionError, DeviceError) as e:
+            return require_sessions().start_session(body.name, body.config(), body.notes,
+                                                    [{"kind": "bus", **b.model_dump()} for b in body.buses],
+                                                    body.without_current)
+        except (SessionError, DeviceError, SourceError) as e:
             raise refuse(e) from e
 
     @app.post("/sessions/save-buffer")
     def save_buffer(body: SaveRangeIn):
         """Keep a piece of the live buffer (stream indices) as a session, e.g. after watching without recording."""
         try:
-            return require_sessions().save_range(body.name, body.start_idx, body.end_idx, body.notes)
+            return require_sessions().save_range(body.name, body.start_idx, body.end_idx, body.notes, body.without_current)
         except SessionError as e:
             raise refuse(e) from e
 
@@ -260,42 +321,69 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except SessionError as e:
             raise refuse(e) from e
 
-    @app.get("/ppk2/metadata")
-    def metadata():
-        cal = svc.ppk2.calibration
-        if cal is None:
-            raise HTTPException(409, "PPK2 not connected yet")
-        return {"raw": cal.raw, "parsed": cal.to_dict()}
+    @app.get("/instruments")
+    def list_instruments():
+        """What's on the bench (and what could be): each instrument, how it's doing, and the signals it provides.
+        Modules' come from the api (GET /api/instruments)."""
+        return svc.instruments()
 
-    @app.post("/ppk2/source")
-    def set_source(body: VoltageIn):
-        device_call(svc.ppk2.set_source_voltage, body.voltage_mv)
-        return svc.ppk2.status()
+    @app.get("/setup")
+    def setup():
+        """Which instruments this bench has and their ports (Settings › Instruments), and what's plugged in."""
+        return svc.setup_status()
 
-    @app.post("/ppk2/dut")
-    def set_dut(body: OnOffIn):
-        device_call(svc.ppk2.set_dut_power, body.on, body.by)
-        if sessions:
-            # Mark it in a running recording: the boot after a power-on is then the tracker's own, not "power lost".
-            sessions.note_event("power_on" if body.on else "power_off", svc.ring.end, by=body.by)
-        return svc.ppk2.status()
+    @app.put("/setup/{id}")
+    def set_instrument(id: str, body: InstrumentIn):
+        """Put an instrument on this bench, take it off, or give it another port: now, without a restart. Only the api
+        calls this (it keeps it in its database too). Refused while recording, flashing, or while the PPK2 powers the
+        board."""
+        def change():
+            return svc.set_instrument(id, body.on, body.port)
+        try:
+            flasher.while_idle(lambda: sessions.while_idle(change) if sessions else change())
+        except (DeviceError, SourceError, SessionError, FlashError) as e:
+            raise refuse(e) from e
+        return svc.setup_status()
 
-    @app.put("/ppk2/device")
-    def set_device(body: DeviceIn):
-        """The device on the bench: its voltage limit (max_mv null = no device: the tracker's limit only) and its UART
-        speed."""
-        device_call(svc.set_device, body.model_dump() if body.max_mv else None)
-        return svc.ppk2.status()
+    @app.post("/power")
+    def set_power(body: PowerIn):
+        if body.voltage_mv is None and body.on is None:
+            raise HTTPException(422, "give voltage_mv, on, or both")
+        if body.voltage_mv is not None and body.on is False:
+            raise HTTPException(422, "switching off takes no voltage")
+        if body.voltage_mv is not None:
+            device_call(svc.power.set_voltage, body.voltage_mv)
+        if body.on is not None:
+            try:
+                svc.power.switch(body.on, body.by)
+            except DeviceError as e:
+                # The PPK2 is away during a recording: the board stays off when it's back.
+                if body.on or not sessions or not sessions.keeps_off():
+                    raise refuse(e) from e
+            if sessions:
+                # Mark it in a running recording: the boot after a power-on is then the tracker's own, not "power lost".
+                sessions.note_event("power_on" if body.on else "power_off", svc.ring.end, by=body.by)
+        return svc.power.status()
 
-    @app.post("/ppk2/stream")
+    @app.put("/bench")
+    def set_bench(body: BenchIn):
+        """The board on the bench: its voltage limit (max_mv null = no board: the tracker's limit only)."""
+        device_call(svc.set_board, body.model_dump() if body.max_mv else None)
+        return svc.power.status()
+
+    @app.get("/meter/metadata")
+    def meter_metadata():
+        return device_call(svc.meter.metadata)
+
+    @app.post("/meter/stream")
     def set_stream(body: OnOffIn):
-        device_call(svc.ppk2.start_stream if body.on else svc.ppk2.stop_stream)
-        return svc.ppk2.status()
+        device_call(svc.meter.start_stream if body.on else svc.meter.stop_stream)
+        return svc.meter.status()
 
-    @app.post("/ppk2/spike-filter")
+    @app.post("/meter/spike-filter")
     def set_spike_filter(body: OnOffIn):
-        svc.ppk2.set_spike_filter(body.on)
-        return svc.ppk2.status()
+        svc.meter.set_spike_filter(body.on)
+        return svc.meter.status()
 
     def all_settings() -> dict:
         return {**svc.settings(), **(sessions.settings() if sessions else {})}
@@ -318,7 +406,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return battery.chemistries()
 
     # modules: their events onto the timeline (and into the running recording) ------------------------------
-    module_events = ModuleEvents(svc.clock, sessions)
+    module_events = ModuleEvents(svc.timeline, sessions)
     app.state.module_events = module_events
 
     @app.post("/modules/events")
@@ -337,22 +425,44 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                            limit: int = Query(2000, le=5000)):
         return module_events.live(after_seq, module, since_idx, limit)
 
-    @app.get("/uart/lines")
-    def uart_lines(after_seq: int = -1, limit: int = Query(1000, le=10000)):
-        return [line.to_dict() for line in svc.uart.log.after(after_seq, limit)]
+    @app.post("/modules/lines")
+    def add_module_lines(body: ModuleLinesIn):
+        """Lines a module decoded (the analyzer's UART pin): into its source's log, on the timeline. Stored with
+        a recording when the source's use is main or extra."""
+        src = device_call(svc.external, body.source, body.label)
+        return src.push([ln.model_dump() for ln in body.lines], body.run, body.first,
+                        body.away and body.away.model_dump(), body.reading and body.reading.model_dump())
 
-    @app.put("/uart/config")
-    def uart_config(body: BaudIn):
-        device_call(svc.uart.set_baud, body.baud)
-        return svc.uart.status()
-
-    @app.post("/uart/send")
-    def uart_send(body: SendIn):
+    # serial sources: the UART adapter, the board's USB, modules' (sources.py) ------------------------------
+    def source(sid: str):
         try:
-            n = svc.uart.send(body.text, body.eol)
-        except DeviceError as e:
-            raise HTTPException(409, str(e)) from e
-        return {"sent_bytes": n}
+            return svc.source(sid)
+        except SourceError as e:
+            raise HTTPException(404, str(e)) from e
+
+    @app.get("/sources")
+    def list_sources():
+        return list(svc.streams_status().values())
+
+    @app.put("/streams")
+    def put_streams(body: dict[str, StreamIn]):
+        """The use (main | extra | bus | off) and speed of every source, from the api. Unnamed sources go off."""
+        device_call(svc.apply_streams, {k: v.model_dump(exclude_none=True) for k, v in body.items()})
+        return list_sources()
+
+    @app.get("/sources/{sid}/lines")
+    def source_lines(sid: str, after_seq: int = -1, limit: int = Query(1000, le=10000)):
+        return [line.to_dict() for line in source(sid).log.after(after_seq, limit)]
+
+    @app.put("/sources/{sid}/config")
+    def source_config(sid: str, body: BaudIn):
+        src = source(sid)
+        device_call(src.set_baud, body.baud)
+        return src.status()
+
+    @app.post("/sources/{sid}/send")
+    def source_send(sid: str, body: SendIn):
+        return {"sent_bytes": device_call(source(sid).send, body.text, body.eol)}
 
     # the board's own USB: console (opened on demand) and flashing -----------------------------------------------
     def flash_brief() -> dict | None:
@@ -374,24 +484,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         svc.usb.set_wanted(body.on)
         return svc.usb.status()
 
-    @app.get("/usb/lines")
-    def usb_lines(after_seq: int = -1, limit: int = Query(1000, le=5000)):
-        return [line.to_dict() for line in svc.usb.log.after(after_seq, limit)]
-
-    @app.post("/usb/send")
-    def usb_send(body: SendIn):
-        try:
-            return {"sent_bytes": svc.usb.send(body.text, body.eol)}
-        except UsbError as e:
-            raise refuse(e) from e
-
     @app.post("/usb/key")
     def usb_key(body: KeyIn):
-        """Answer a menu: the key alone, no line end (the firmware reads one character)."""
-        try:
-            return {"sent_bytes": svc.usb.send(body.key, "")}
-        except UsbError as e:
-            raise refuse(e) from e
+        """Answer a menu: the key alone, no line end (the firmware reads one character). Its lines and sending a
+        line: /sources/usb/lines and /sources/usb/send."""
+        return {"sent_bytes": device_call(svc.usb.send, body.key, "")}
 
     if svc.usb.sim_factory is not None:
         @app.post("/sim/usb")
@@ -399,6 +496,20 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             """Simulator only: the board's USB port there (awake) or gone (asleep), for trying uploads to a sleeping board."""
             svc.usb.sim_factory.present = body.on
             return svc.usb.status()
+
+    if svc.finder.sim:
+        @app.post("/sim/ppk2")
+        def sim_ppk2(body: OnOffIn):
+            """Simulator only: the PPK2 plugged in or unplugged, for trying what a recording does without it."""
+            svc.sim_ppk2.present = body.on
+            return svc.instruments()[0]
+
+        @app.post("/sim/ports")
+        def sim_ports(body: SimPortIn):
+            """Simulator only: a port unplugged, or one this PC gives no access to (Settings › Instruments)."""
+            for nodes, out in ((svc.finder.unplugged, not body.plugged), (svc.finder.refused, not body.access)):
+                (nodes.add if out else nodes.discard)(body.node)
+            return svc.setup_status()
 
     @app.post("/flash")
     def flash_start(body: FlashIn):
@@ -483,14 +594,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.websocket("/live")
     async def live(ws: WebSocket, bin_us: int = 1000):
-        """Pushes new data ~25x/s: {"type":"ppk", start, bin_samples, min, max, mean, logic} binned to `bin_us`,
-        {"type":"uart", lines:[...]}, and {"type":"status", ...} once per second."""
+        """Pushes new data ~25x/s: {"type":"current", start, bin_samples, min, max, mean, logic} binned to `bin_us`,
+        {"type":"lines", source, lines:[...]} per serial source, and {"type":"status", ...} once per second."""
         await ws.accept()
         bin_samples = max(1, round(bin_us * 1e-6 / SAMPLE_PERIOD_S))
         ring = svc.ring
         gen = ring.generation
         cursor = ring.end - ring.end % bin_samples
-        uart_seq = svc.uart.log.last_seq
+        seqs = {sid: src.log.last_seq for sid, src in list(svc.sources.items())}
         next_status = 0.0
         try:
             while True:
@@ -502,19 +613,21 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 if nbins > 0:
                     start, cur, logic = ring.read(cursor, cursor + nbins * bin_samples)
                     mn, mx, mean, lor = bin_stats(cur, logic, bin_samples)
-                    await ws.send_json({"type": "ppk", "generation": gen, "start": start, "bin_samples": bin_samples,
+                    await ws.send_json({"type": "current", "generation": gen, "start": start, "bin_samples": bin_samples,
                                         "sample_period_s": SAMPLE_PERIOD_S, "min": to_json_list(mn),
                                         "max": to_json_list(mx), "mean": to_json_list(mean), "logic": lor.tolist()})
                     cursor = start + len(mn) * bin_samples
-                lines = svc.uart.log.after(uart_seq, 500)
-                if lines:
-                    uart_seq = lines[-1].seq
-                    await ws.send_json({"type": "uart", "lines": [ln.to_dict() for ln in lines]})
+                for sid, src in list(svc.sources.items()):
+                    lines = src.log.after(seqs.get(sid, -1), 500)
+                    if lines:
+                        seqs[sid] = lines[-1].seq
+                        await ws.send_json({"type": "lines", "source": sid, "lines": [ln.to_dict() for ln in lines]})
                 now = time.monotonic()
                 if now >= next_status:
                     next_status = now + 1.0
-                    await ws.send_json({"type": "status", "ppk2": svc.ppk2.status(), "uart": svc.uart.status(),
-                                        "usb": svc.usb.status(), "flash": flash_brief()})
+                    await ws.send_json({"type": "status", "instruments": svc.instruments(),
+                                        "meter": svc.meter.status(), "power": svc.power.status(),
+                                        "sources": svc.streams_status(), "main_log": svc.main_log, "flash": flash_brief()})
         except (WebSocketDisconnect, RuntimeError):
             return
 

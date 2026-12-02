@@ -1,5 +1,11 @@
 <script lang="ts">
-  // Compare two cycles (same or different sessions): overlay, alignment with fine-tuning, per-phase differences.
+  // Compare two cycles (same or different sessions of this project): overlay, alignment with fine-tuning, per-phase
+  // differences. The A and B pickers list the project's sessions grouped by revision (components/SessionPicker.svelte).
+  // Opened with one session (a=<sid>, from the Sessions tab): A = a typical cycle of it, B = the next one. Two sessions:
+  // a typical cycle of each. Nothing given: the newest session of the project that has cycles.
+  //
+  // A session without current: durations are compared, charge only when both have it; with neither, the timeline strip
+  // (phases and log lines of A over B) takes the overlay's place.
   //
   // Chart x = seconds since A's cycle start. B is drawn at (seconds since B's cycle start) + offset, so a
   // positive offset moves B later. Auto-align computes the offset; −/+ and the arrow keys fine-tune it.
@@ -7,26 +13,36 @@
   import CompareChart from '../components/CompareChart.svelte';
   import CompareLog from '../components/CompareLog.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import TimelineStrip from '../components/TimelineStrip.svelte';
+  import SessionPicker from '../components/SessionPicker.svelte';
+  import { otherColor } from '../lib/palette';
   import type { BusEvent } from '../lib/bus.svelte';
   import type { Chips } from '../lib/busfold';
   import { library } from '../lib/chips.svelte';
   import { lanesPref, pairLanes, setLanesPref, type ChartScale } from '../lib/lanes';
   import { api, type CycleRow, type PhasesResult, type SessionSummary } from '../lib/api';
-  import { ALL, asCycleRow, avgRows, flatPhases, statsFor, typeViews, typicalIndex, usable, type FlatPhase, type TypeView, type UnitRow } from '../lib/cycletypes';
-  import { fmtAmps, fmtCharge, fmtSpan } from '../lib/format';
+  import { addCharge, ALL, asCycleRow, avgRows, flatPhases, statsFor, typeViews, typicalByDuration, typicalIndex, usable, type FlatPhase, type TypeView, type UnitRow } from '../lib/cycletypes';
+  import { fmtAmps, fmtCharge, fmtSpan as fmtSpanUs, fmtSpanMs } from '../lib/format';
+  import { hasCurrent } from '../lib/signals';
   import type { Range } from '../lib/live.svelte';
-  import { router } from '../lib/router.svelte';
-  import type { ChartBand, Series } from '../lib/types';
+  import { projects } from '../lib/projectlist.svelte';
+  import { compareHref, router, tabHref } from '../lib/router.svelte';
+  import type { ChartBand, Series, StripRow } from '../lib/types';
 
   type Side = { sid: number | null; cycle: number | null };
   type Key = 'a' | 'b';
   const STEPS: [number, string][] = [[1e-5, '10 µs'], [1e-3, '1 ms'], [1e-2, '10 ms'], [0.1, '100 ms']];
-  const GREY = '#8b949e';
   const KEYS: Key[] = ['a', 'b'];
 
   // state ----------------------------------------------------------------------------------------------------
   const q = router.route.query;
-  let sessions = $state<SessionSummary[]>([]);
+  /** The project Compare is in (keyed on the address, so it doesn't change while open). */
+  const pid = 'id' in router.route ? router.route.id : null;
+  let all = $state<SessionSummary[]>([]);
+  /** The project's sessions: the ones the pickers offer. */
+  const sessions = $derived(all.filter((s) => s.project_id === pid));
+  /** The project has no session with cycles to compare. */
+  let nothing = $state(false);
   let phases = $state<Record<number, PhasesResult>>({});
   let side = $state<Record<Key, Side>>({ a: parseSide(q.get('a')), b: parseSide(q.get('b')) });
   /** The cycle type both sides step through ('' = all wakes); side.cycle is an index in that type's list. */
@@ -64,6 +80,18 @@
 
   const d = $derived(autoD + nudge);
 
+  const sessA = $derived(all.find((s) => s.id === side.a.sid));
+  const sessB = $derived(all.find((s) => s.id === side.b.sid));
+  const curA = $derived(hasCurrent(sessA));
+  const curB = $derived(hasCurrent(sessB));
+  /** Both have current: charge is compared, the typical cycle goes by it. Else durations are, to the millisecond. */
+  const charged = $derived(curA && curB);
+  /** Anything to draw in the overlay. */
+  const drawn = $derived(curA || curB);
+  const fmtSpan = (s: number) => (charged ? fmtSpanUs(s) : fmtSpanMs(s));
+  let ticksA = $state.raw<number[]>([]);
+  let ticksB = $state.raw<number[]>([]);
+
   function parseSide(v: string | null): Side {
     const m = /^(\d+)(?::(\d+))?$/.exec(v ?? '');
     return m ? { sid: Number(m[1]), cycle: m[2] ? Number(m[2]) - 1 : null } : { sid: null, cycle: null };
@@ -99,45 +127,57 @@
     const vs = typeViews(r ?? null);
     return vs.find((v) => v.key === typeKey) ?? vs[0];
   }
-  function typical(r: PhasesResult, not = -1): number | null {
+  /** By charge; by duration when a side has none. */
+  function typical(r: PhasesResult): number | null {
     const v = viewFor(r);
-    return typicalIndex(v, statsFor(r, v?.key ?? ALL), not);
+    return charged ? typicalIndex(v, statsFor(r, v?.key ?? ALL)) : typicalByDuration(v);
   }
-  /** Default B in A's session: the next usable cycle after A (with the shown stretch, if one is shown). */
-  function nextAfter(r: PhasesResult, after: number): number | undefined {
+  /** B in A's session: the next cycle after A, so the two differ. Usable cycles first (with the shown stretch, if
+   *  one is shown), the one before A when A is the last; any other cycle when none is usable; A itself if it's alone. */
+  function nextWake(r: PhasesResult, after: number | null): number | null {
     const units = (viewFor(r)?.instances ?? []).map(asCycleRow);
+    if (!units.length) return null;
+    const a = after ?? -1;
     const has = (c: UnitRow) => !effShow.startsWith('type:') || !!stretch(c, r, effShow.slice(5));
-    return units.find((c, i) => c.complete && i > after && has(c))?.i;
+    const ok = (c: UnitRow) => c.complete && has(c);
+    const later = units.filter((c, i) => i > a);
+    const earlier = units.filter((c, i) => i < a).reverse();
+    const hit = later.find(ok) ?? earlier.find(ok) ?? later[0] ?? earlier[0];
+    return hit ? units.indexOf(hit) : a >= 0 ? a : 0;
+  }
+  /** B's cycle: the next one after A's in the same session, else a typical one. */
+  function cycleForB(rb: PhasesResult): number | null {
+    return side.b.sid === side.a.sid ? nextWake(rb, side.a.cycle) : typical(rb);
   }
 
   $effect(() => {
     untrack(async () => {
+      projects.ensure();
       try {
-        sessions = await api.sessions();
+        all = await api.sessions();
       } catch (e) {
         error = (e as Error).message;
         return;
       }
-      // No sessions given: the newest session with cycles, two typical cycles of it.
+      // Nothing given: the project's newest session with cycles.
       if (side.a.sid == null) {
         for (const s of sessions) {
           const r = await loadPhases(s.id);
           if (r?.cycles.length) {
             side.a = { sid: s.id, cycle: null };
-            if (side.b.sid == null) side.b = { sid: s.id, cycle: null };
             break;
           }
         }
+        if (side.a.sid == null) {
+          nothing = true;
+          return;
+        }
       }
-      if (side.b.sid == null) side.b = { ...side.a, cycle: null };
-      const [ra, rb] = await Promise.all([side.a.sid != null ? loadPhases(side.a.sid) : null, side.b.sid != null ? loadPhases(side.b.sid) : null]);
+      // One session given: B is in it too.
+      if (side.b.sid == null) side.b = { sid: side.a.sid, cycle: null };
+      const [ra, rb] = await Promise.all([loadPhases(side.a.sid), side.b.sid != null ? loadPhases(side.b.sid) : null]);
       if (ra && side.a.cycle == null) side.a.cycle = typical(ra);
-      if (rb && side.b.cycle == null) {
-        // Same session: the next usable cycle after A, so the two differ.
-        const same = side.b.sid === side.a.sid;
-        const next = same ? nextAfter(rb, side.a.cycle ?? -1) : undefined;
-        side.b.cycle = next ?? typical(rb, same ? (side.a.cycle ?? -1) : -1);
-      }
+      if (rb && side.b.cycle == null) side.b.cycle = cycleForB(rb);
     });
   });
 
@@ -167,20 +207,18 @@
     const rb = resB;
     if (!ra || !rb) return;
     side.a = { ...side.a, cycle: typical(ra) };
-    const same = side.b.sid === side.a.sid;
-    side.b = { ...side.b, cycle: (same ? nextAfter(rb, side.a.cycle ?? -1) : undefined) ?? typical(rb, same ? (side.a.cycle ?? -1) : -1) };
+    side.b = { ...side.b, cycle: cycleForB(rb) };
   }
-  const sessA = $derived(sessions.find((s) => s.id === side.a.sid));
-  const sessB = $derived(sessions.find((s) => s.id === side.b.sid));
 
   const sleepRule = (r: PhasesResult | undefined): number => r?.sleep_rule ?? -1;
-  /** Length of a cycle's awake part: up to its (last) sleep phase. */
+  /** Length of a cycle's awake part: up to its (last) sleep phase; the whole cycle when it begins asleep. */
   function awakeLen(c: CycleRow, r: PhasesResult): number {
     const sleep = [...c.phases].reverse().find((p) => p[0] === sleepRule(r));
-    return (sleep ? sleep[1] : c.end_t) - c.t;
+    const len = (sleep ? sleep[1] : c.end_t) - c.t;
+    return len > 0 ? len : c.end_t - c.t;
   }
   /** What's shown, as it applies to this type: periods and stretches have no awake part or inner stretch. */
-  const effShow = $derived(kind !== 'wake' && (show === 'awake' || show.startsWith('type:')) ? 'whole' : show);
+  const effShow = $derived(((kind !== 'wake' || !charged) && show === 'awake') || (kind !== 'wake' && show.startsWith('type:')) ? 'whole' : show);
   const flats = new WeakMap<PhasesResult, FlatPhase[]>();
   /** The stretch of a stretch type that begins in cycle c's (first) wake, as session seconds. */
   function stretch(c: UnitRow, r: PhasesResult, name: string): [number, number] | null {
@@ -238,11 +276,11 @@
   const view = $derived(zoom ?? full);
 
   $effect(() => {
-    const dev = sessA?.device_id;
+    const dev = sessA?.revision_id;
     if (dev != null && busA.length) api.busChips(dev).then((c) => (chipsA = c)).catch(() => {});
   });
   $effect(() => {
-    const dev = sessB?.device_id;
+    const dev = sessB?.revision_id;
     if (dev != null && busB.length) api.busChips(dev).then((c) => (chipsB = c)).catch(() => {});
   });
   const P = 1e-5;
@@ -251,6 +289,12 @@
     const ta = cycA.t, tb = cycB.t, off = d;
     return pairLanes([busA, busB], [chipsA, chipsB], [(i) => i * P - ta, (i) => i * P - tb + off]);
   });
+
+  /** The part of [a, b] (session seconds) the recording has, or null when none of it is recorded. */
+  function recorded(a: number, b: number): [number, number] | null {
+    const s = Math.max(0, a);
+    return b > s ? [s, b] : null;
+  }
 
   // Traces for the view, both sides. Debounced: nudging fires many changes.
   let traceToken = 0;
@@ -266,18 +310,21 @@
     const t = setTimeout(async () => {
       loading = true;
       try {
+        // A cycle can begin before the recording (t < 0): only the part from 0 on has data.
+        const wa = recorded(ca.t + v.a, ca.t + v.b);
+        const wb = recorded(cb.t + v.a - off, cb.t + v.b - off);
         const [ta, tb, ba, bb] = await Promise.all([
-          api.trace(sa, Math.max(0, ca.t + v.a), ca.t + v.b, 1500),
-          api.trace(sb, Math.max(0, cb.t + v.a - off), cb.t + v.b - off, 1500),
-          api.sessionBus(sa, Math.max(0, ca.t + v.a), ca.t + v.b).catch(() => null),
-          api.sessionBus(sb, Math.max(0, cb.t + v.a - off), cb.t + v.b - off).catch(() => null),
+          wa ? api.trace(sa, wa[0], wa[1], 1500) : null,
+          wb ? api.trace(sb, wb[0], wb[1], 1500) : null,
+          wa ? api.sessionBus(sa, wa[0], wa[1]).catch(() => null) : null,
+          wb ? api.sessionBus(sb, wb[0], wb[1]).catch(() => null) : null,
         ]);
         if (token !== traceToken) return;
         busA = ba?.messages ?? [];
         busB = bb?.messages ?? [];
         if (busA.length || busB.length) library.ensure();
-        traceA = { x: ta.x.map((x) => x - ca.t), y: ta.mean };
-        traceB = { x: tb.x.map((x) => x - cb.t + off), y: tb.mean };
+        traceA = ta ? { x: ta.x.map((x) => x - ca.t), y: ta.mean } : { x: [], y: [] };
+        traceB = tb ? { x: tb.x.map((x) => x - cb.t + off), y: tb.mean } : { x: [], y: [] };
         version++;
         error = '';
       } catch (e) {
@@ -306,6 +353,13 @@
     const v = Number(s?.config?.wake_threshold_a);
     return Number.isFinite(v) && v > 0 ? v : 5e-3;
   }
+  // What the current rises above can't be found on a side without it.
+  $effect(() => {
+    if (!charged && align === 'current') untrack(() => (align = 'start'));
+  });
+  $effect(() => {
+    if (!charged && step < 1e-3) untrack(() => (step = 1e-3));
+  });
   const threshold = $derived.by(() => {
     const v = parseFloat(thrText.replace(',', '.'));
     return Number.isFinite(v) && v > 0 ? v * 1e-3 : sessionThreshold(sessA);
@@ -335,7 +389,7 @@
   }
 
   async function lineTime(sid: number, c: CycleRow, text: string): Promise<number | null> {
-    const lines = await api.sessionUart(sid, c.t, c.end_t, 1, text);
+    const lines = await api.sessionLines(sid, c.t, c.end_t, 1, text);
     return lines.length ? lines[0].t - c.t : null;
   }
 
@@ -424,14 +478,16 @@
     if (align === 'line' && lineText) p.set('line', lineText);
     if (align === 'current' && thrText) p.set('thr', thrText);
     if (nudge) p.set('n', String(nudge));
-    const hash = `#/compare?${p.toString()}`;
+    const hash = compareHref(p.toString(), router.inProject ? router.projectId : null);
     if (location.hash !== hash) history.replaceState(null, '', hash);
   });
 
   // picking --------------------------------------------------------------------------------------------------
+  /** A session for one side: a typical cycle of it; the next one after the other side's when both are the same session. */
   async function pickSession(k: Key, sid: number) {
     const r = await loadPhases(sid);
-    side[k] = { sid, cycle: r ? typical(r) : null };
+    const o = side[k === 'a' ? 'b' : 'a'];
+    side[k] = { sid, cycle: r ? (o.sid === sid ? nextWake(r, o.cycle) : typical(r)) : null };
   }
   function stepCycle(k: Key, dir: number) {
     const units = k === 'a' ? unitsA : unitsB;
@@ -459,7 +515,10 @@
     if (!st?.usable) return { dur: null, charge: null, mean: null, n: 0 };
     return { dur: st.duration_s.mean, charge: st.charge_c.mean, mean: st.mean_a, n: st.usable };
   }
+  /** delta: B − A, in charge, or in time when a side has no charge. */
   type Row = { name: string; color: string; a: Val; b: Val; delta: number | null; big: boolean; main: boolean };
+  const amount = (v: Val) => (charged ? v.charge : v.dur);
+  const fmtDelta = (v: number) => (charged ? fmtCharge(v) : fmtSpan(v));
 
   function phaseVals(r: PhasesResult | undefined, c: CycleRow | null, name: string): Val {
     const k = r?.profile?.rules.findIndex((x) => x.name === name) ?? -1;
@@ -470,7 +529,7 @@
     }
     // Every time it occurs (a period has several boots and sleeps).
     const ps = c?.phases.filter((x) => x[0] === k) ?? [];
-    return ps.length ? { dur: ps.reduce((a, p) => a + p[2] - p[1], 0), charge: ps.reduce((a, p) => a + p[3], 0), times: ps.length } : { dur: null, charge: null };
+    return ps.length ? { dur: ps.reduce((a, p) => a + p[2] - p[1], 0), charge: addCharge(ps.map((p) => ({ charge: p[3] }))), times: ps.length } : { dur: null, charge: null };
   }
   function totalVals(r: PhasesResult | undefined, c: CycleRow | null): Val {
     if (tableMode === 'avg') return r === resA ? avgTotal(viewA, resA) : avgTotal(viewB, resB);
@@ -481,26 +540,38 @@
   const totB = $derived(totalVals(resB, cycB));
   const rows = $derived.by<Row[]>(() => {
     const names = [...rulesA.map((r) => r.name), ...rulesB.map((r) => r.name).filter((n) => !rulesA.some((r) => r.name === n))];
-    const bigAt = Math.max(5e-4, Math.abs(totA.charge ?? 0) * 0.05);
+    const bigAt = Math.max(charged ? 5e-4 : 5e-3, Math.abs(amount(totA) ?? 0) * 0.05);
     const out = names.map((name) => {
       const a = phaseVals(resA, cycA, name);
       const b = phaseVals(resB, cycB, name);
-      const delta = a.charge != null && b.charge != null ? b.charge - a.charge : null;
-      const color = rulesA.find((r) => r.name === name)?.color ?? rulesB.find((r) => r.name === name)?.color ?? GREY;
+      const va = amount(a), vb = amount(b);
+      const delta = va != null && vb != null ? vb - va : null;
+      const color = rulesA.find((r) => r.name === name)?.color ?? rulesB.find((r) => r.name === name)?.color ?? otherColor();
       return { name, color, a, b, delta, big: delta != null && Math.abs(delta) >= bigAt, main: false };
     }).filter((r) => !typeKey || r.a.dur != null || r.b.dur != null); // a type: only its own phases
-    const total = (totB.charge ?? 0) - (totA.charge ?? 0);
+    const total = (amount(totB) ?? 0) - (amount(totA) ?? 0);
     const top = out.filter((r) => r.big).sort((x, y) => Math.abs(y.delta ?? 0) - Math.abs(x.delta ?? 0))[0];
     if (top && Math.abs(top.delta ?? 0) >= Math.abs(total) * 0.4) top.main = true;
     return out;
   });
-  const totalDelta = $derived(totA.charge != null && totB.charge != null ? totB.charge - totA.charge : null);
+  const totalDelta = $derived.by(() => {
+    const a = amount(totA), b = amount(totB);
+    return a != null && b != null ? b - a : null;
+  });
 
   const summary = $derived.by(() => {
-    if (totalDelta == null || !totA.charge) return null;
+    const total = amount(totA);
+    if (totalDelta == null || !total) return null;
     const unit = typeKey ? `${typeKey}${kind === 'stretch' ? '' : kind === 'period' ? ' period' : ''}` : 'cycle';
     const per = tableMode === 'avg' ? `per average ${unit}` : `per ${unit}`;
-    const pct = (totalDelta / totA.charge) * 100;
+    const pct = (totalDelta / total) * 100;
+    if (!charged) {
+      if (Math.abs(pct) < 1) return { head: `A and B take about as long ${per}`, detail: `(${fmtSpan(Math.abs(totalDelta))} apart).`, tail: '' };
+      const top = rows.find((r) => r.main);
+      const part = top ? Math.abs((top.delta ?? 0) / totalDelta) * 100 : 0;
+      return { head: `B takes ${fmtSpan(Math.abs(totalDelta))} (${Math.abs(pct).toFixed(0)} %) ${totalDelta < 0 ? 'less' : 'longer'}`, detail: `${per}.`,
+        tail: top ? `${part >= 90 ? 'Almost all' : part >= 60 ? 'Most' : 'A large part'} of it is ${top.name}: it lasts ${fmtSpan(top.a.dur ?? 0)} in A and ${fmtSpan(top.b.dur ?? 0)} in B.` : '' };
+    }
     if (Math.abs(pct) < 1) return { head: `A and B use about the same charge ${per}`, detail: `(${fmtCharge(Math.abs(totalDelta))} apart).`, tail: '' };
     const head = `B uses ${fmtCharge(Math.abs(totalDelta))} (${Math.abs(pct).toFixed(0)} %) ${totalDelta < 0 ? 'less' : 'more'}`;
     const main = rows.find((r) => r.main);
@@ -520,19 +591,23 @@
   // chart decorations ----------------------------------------------------------------------------------------
   function strips(c: CycleRow | null, r: PhasesResult | undefined, off: number): ChartBand[] {
     if (!c || !r) return [];
-    return c.phases.map((p) => ({ a: p[1] - c.t + off, b: p[2] - c.t + off, color: r.profile?.rules[p[0]]?.color ?? GREY }));
+    return c.phases.map((p) => ({ a: p[1] - c.t + off, b: p[2] - c.t + off, color: r.profile?.rules[p[0]]?.color ?? otherColor(), label: r.profile?.rules[p[0]]?.name }));
   }
   const stripsA = $derived(strips(cycA, resA, 0));
   const stripsB = $derived(strips(cycB, resB, d));
+  const stripRows = $derived<StripRow[]>([{ label: 'A phases', spans: stripsA, color: '--current' }, { label: 'B phases', spans: stripsB, color: '--accent' },
+    { label: 'A log', ticks: ticksA, color: '--current' }, { label: 'B log', ticks: ticksB, color: '--accent' }]);
 
-  const fmtOffset = (s: number) => `${s >= 0 ? '+' : '−'}${Math.abs(s) < 1 ? `${(Math.abs(s) * 1e3).toFixed(2)} ms` : `${Math.abs(s).toFixed(5)} s`}`;
-  const cycleText = (c: CycleRow | null) => (c ? `${fmtCharge(c.charge_c)} · ${fmtSpan(c.end_t - c.t)} · ${fmtAmps(c.mean_a)}` : '–');
+  const fmtOffset = (s: number) => `${s >= 0 ? '+' : '−'}${Math.abs(s) < 1 ? `${(Math.abs(s) * 1e3).toFixed(charged ? 2 : 0)} ms` : `${Math.abs(s).toFixed(charged ? 5 : 3)} s`}`;
+  const cycleText = (c: CycleRow | null) => (!c ? '–' : charged ? `${fmtCharge(c.charge_c)} · ${fmtSpan(c.end_t - c.t)} · ${fmtAmps(c.mean_a)}` : fmtSpan(c.end_t - c.t));
+  const tick = (v: number) => (view.b - view.a < 1 ? `${Math.round(v * 1e3)} ms` : `${+v.toFixed(view.b - view.a < 20 ? 1 : 0)} s`);
   const avgLabel = (v: TypeView | undefined) => {
     const n = v ? usable(v).length : 0;
     return `average of ${n} ${typeKey || (n === 1 ? 'cycle' : 'cycles')}`;
   };
   const avgText = (v: TypeView | undefined, r: PhasesResult | undefined) => {
     const t = avgTotal(v, r);
+    if (!charged) return t.dur != null ? fmtSpan(t.dur) : '–';
     return t.charge != null ? `${fmtCharge(t.charge)} · ${fmtSpan(t.dur ?? 0)} · ${fmtAmps(t.mean)}` : '–';
   };
 </script>
@@ -540,6 +615,14 @@
 <svelte:window onkeydown={onkey} />
 
 <div class="page">
+  <nav class="crumb" aria-label="Breadcrumb"><a href={pid != null ? tabHref(pid, 'sessions') : '#/'}>Sessions</a> › Compare</nav>
+  {#if nothing}
+    <section class="panel empty">
+      <h1>Compare</h1>
+      <p class="muted">None of {projects.byId(pid)?.name ?? 'this project'}'s sessions has cycles to compare yet. Record one, or set up the phase rules in Phases. Then tick a session in Sessions and press Compare selected.</p>
+      <a class="btn" href={pid != null ? tabHref(pid, 'sessions') : '#/'}>Open Sessions</a>
+    </section>
+  {:else}
   <div class="head">
     <h1>Compare</h1>
     <select class="typesel" value={typeKey} onchange={(e) => setType((e.target as HTMLSelectElement).value)} aria-label="Cycle type" title="Which kind of cycles to compare (cycle types are set per phase profile)">
@@ -553,14 +636,12 @@
         {@const units = k === 'a' ? unitsA : unitsB}
         <div class="pick" aria-label="Cycle {k.toUpperCase()}" role="group">
           <span class="sw {k}"></span><strong>{k.toUpperCase()}</strong>
-          <select aria-label="Session {k.toUpperCase()}" value={side[k].sid} onchange={(e) => pickSession(k, Number((e.target as HTMLSelectElement).value))}>
-            {#each sessions as s (s.id)}<option value={s.id}>#{s.id} {s.name}</option>{/each}
-          </select>
+          <SessionPicker side={k.toUpperCase()} {sessions} project={projects.byId(pid)} value={side[k].sid} onpick={(sid) => pickSession(k, sid)} />
           {#if units.length}
             <button class="btn icon small ghost" type="button" aria-label="Previous cycle {k.toUpperCase()}" disabled={!side[k].cycle} onclick={() => stepCycle(k, -1)}>‹</button>
             <span class="mono cyc">{unitName} {(side[k].cycle ?? 0) + 1} / {units.length}</span>
             <button class="btn icon small ghost" type="button" aria-label="Next cycle {k.toUpperCase()}" disabled={(side[k].cycle ?? Infinity) >= units.length - 1} onclick={() => stepCycle(k, 1)}>›</button>
-            {#if c && !c.complete}<span class="warn" title="Incomplete cycle: data has a gap, or the session ended in it">⚠</span>{/if}
+            {#if c && !c.complete}<span class="warn" title="Incomplete cycle: data has a gap, the board's power was switched in it, or the session ended in it">⚠</span>{/if}
           {:else if r}
             <span class="faint">no {typeKey || 'cycles'}</span>
           {/if}
@@ -589,25 +670,25 @@
 
   <section class="panel" aria-label="Overlay">
     <div class="panel-head">
-      <h2>{showLabel}, average current</h2>
+      <h2>{showLabel}{drawn ? ', average current' : ''}</h2>
       <label class="alignsel">Show
         <select value={effShow} onchange={(e) => setShow((e.target as HTMLSelectElement).value)}>
-          {#if kind === 'wake'}<option value="awake">Awake part</option>{/if}
+          {#if kind === 'wake' && charged}<option value="awake">Awake part</option>{/if}
           <option value="whole">{wholeLabel}</option>
           {#each sharedPhases as n (n)}<option value="phase:{n}">Phase: {n}</option>{/each}
           {#each sharedStretches as n (n)}<option value="type:{n}">{n}</option>{/each}
         </select>
       </label>
-      <div class="seg" role="group" aria-label="Scale">
+      {#if drawn}<div class="seg" role="group" aria-label="Scale">
         <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
         <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
-      </div>
+      </div>{/if}
       <span class="spacer"></span>
       <label class="alignsel">Align on
         <select bind:value={align}>
           <option value="start">Cycle start</option>
           {#each sharedPhases as n (n)}<option value="phase:{n}">Phase start: {n}</option>{/each}
-          <option value="current">Current rises above…</option>
+          {#if charged}<option value="current">Current rises above…</option>{/if}
           <option value="line">A log line containing…</option>
           <option value="manual">Manual only</option>
         </select>
@@ -633,7 +714,7 @@
       <button class="btn icon" type="button" aria-label="Move B later" onclick={() => nudgeBy(1)}>+</button>
       <span class="muted">step</span>
       <div class="seg" role="group" aria-label="Step">
-        {#each STEPS as [s, label] (s)}
+        {#each charged ? STEPS : STEPS.slice(1) as [s, label] (s)}
           <button type="button" aria-pressed={step === s} onclick={() => { step = s; savePref('pst.cmp.step', String(s)); }}>{label}</button>
         {/each}
       </div>
@@ -646,26 +727,28 @@
     {#if showNote}<div class="note">{showNote}</div>{/if}
 
     <div class="chartwrap" class:busy={loading}>
-      <CompareChart a={traceA} b={traceB} {version} {log} {view} {stripsA} {stripsB} onzoom={(r) => (zoom = r)} height={380}
+      {#if drawn}<CompareChart a={traceA} b={traceB} {version} {log} {view} {stripsA} {stripsB} onzoom={(r) => (zoom = r)} height={380}
         cursorX={logHover} onhover={(x) => (chartHover = x)} shade={laneHover} onscale={(sc) => (scale = sc)} />
+      {:else}<TimelineStrip rows={stripRows} {view} {version} onselect={(r) => (zoom = r)} cursorX={logHover} onhover={(x) => (chartHover = x)} highlights={laneHover ? [laneHover] : []}
+        xLabel={tick} label="Phases and log lines of A and B" onscale={(sc) => (scale = sc)} />{/if}
       {#if lanes.length}<ChipLanes {lanes} {scale} onhover={(h) => (laneHover = h)} label="Chip lanes: A's bus messages over B's" />{/if}
     </div>
     <div class="legend">
       <span><i class="sw a"></i>A #{side.a.sid} {sessA?.name ?? ''} · cycle {(side.a.cycle ?? 0) + 1}</span>
       <span><i class="sw b"></i>B #{side.b.sid} {sessB?.name ?? ''} · cycle {(side.b.cycle ?? 0) + 1}</span>
-      <span class="faint">Coloured strips along the bottom: phases of A (upper) and B (lower)</span>
+      <span class="faint">{drawn ? `Coloured strips along the bottom: phases of A (upper) and B (lower)${charged ? '' : ` · ${curA ? 'B' : 'A'} has no current: durations are compared`}` : 'Neither has current: phases and log lines of A over B, durations are compared'}</span>
       {#if busA.length || busB.length}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes (A over B)</label>{/if}
     </div>
   </section>
 
   {#if cycA && cycB && side.a.sid != null && side.b.sid != null}
-    <CompareLog sidA={side.a.sid} sidB={side.b.sid} {cycA} {cycB} {d} {view} hoverX={chartHover} onhover={(x) => (logHover = x)} />
+    <CompareLog sidA={side.a.sid} sidB={side.b.sid} {cycA} {cycB} {d} {view} hoverX={chartHover} onhover={(x) => (logHover = x)} onlines={(a, b) => { ticksA = a; ticksB = b; }} />
   {/if}
 
   <section class="panel tablewrap" aria-label="Per phase">
     <table>
       <thead>
-        <tr><th scope="col">Phase</th><th scope="col" class="num">A duration</th><th scope="col" class="num">B duration</th><th scope="col" class="num">A charge</th><th scope="col" class="num">B charge</th><th scope="col" class="num">B − A</th></tr>
+        <tr><th scope="col">Phase</th><th scope="col" class="num">A duration</th><th scope="col" class="num">B duration</th>{#if charged}<th scope="col" class="num">A charge</th><th scope="col" class="num">B charge</th>{/if}<th scope="col" class="num">B − A</th></tr>
       </thead>
       <tbody class="mono">
         {#each rows as r (r.name)}
@@ -677,10 +760,10 @@
             </td>
             <td class="num">{#if r.a.dur == null}not seen{:else}{#if r.a.seen != null && r.a.n != null && r.a.seen < r.a.n}<span class="faint inn">in {r.a.seen} of {r.a.n} · </span>{/if}{fmtSpan(r.a.dur)}{/if}</td>
             <td class="num">{#if r.b.dur == null}not seen{:else}{#if r.b.seen != null && r.b.n != null && r.b.seen < r.b.n}<span class="faint inn">in {r.b.seen} of {r.b.n} · </span>{/if}{fmtSpan(r.b.dur)}{/if}</td>
-            <td class="num">{fmtCharge(r.a.charge)}</td>
-            <td class="num">{fmtCharge(r.b.charge)}</td>
+            {#if charged}<td class="num">{fmtCharge(r.a.charge)}</td>
+            <td class="num">{fmtCharge(r.b.charge)}</td>{/if}
             <td class="num delta" class:sig={r.big} class:less={r.big && (r.delta ?? 0) < 0} class:more={r.big && (r.delta ?? 0) > 0}>
-              {r.delta == null ? '–' : `${r.delta > 0 ? '+' : '−'}${fmtCharge(Math.abs(r.delta))}`}
+              {r.delta == null ? '–' : `${r.delta > 0 ? '+' : '−'}${fmtDelta(Math.abs(r.delta))}`}
             </td>
           </tr>
         {/each}
@@ -688,72 +771,74 @@
           <td class="name">{tableMode === 'avg' ? `Average ${typeKey || 'cycle'}` : wholeLabel}</td>
           <td class="num">{totA.dur == null ? '–' : fmtSpan(totA.dur)}</td>
           <td class="num">{totB.dur == null ? '–' : fmtSpan(totB.dur)}</td>
-          <td class="num">{fmtCharge(totA.charge)}</td>
-          <td class="num">{fmtCharge(totB.charge)}</td>
-          <td class="num delta">{totalDelta == null ? '–' : `${totalDelta > 0 ? '+' : '−'}${fmtCharge(Math.abs(totalDelta))}`}</td>
+          {#if charged}<td class="num">{fmtCharge(totA.charge)}</td>
+          <td class="num">{fmtCharge(totB.charge)}</td>{/if}
+          <td class="num delta">{totalDelta == null ? '–' : `${totalDelta > 0 ? '+' : '−'}${fmtDelta(Math.abs(totalDelta))}`}</td>
         </tr>
       </tbody>
     </table>
   </section>
+  {/if}
 </div>
 
 <style>
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
-  h1 { margin: 0; font-size: 22px; font-weight: 700; }
+  h1 { margin: 0; font-size: var(--fs-title); }
   .pickers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 2px 6px 2px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
-  .pick select { max-width: 260px; min-height: 32px; border: 0; background: transparent; color: var(--text); }
-  .cyc { font-size: 13px; white-space: nowrap; }
-  .typesel { min-height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 10px; font: inherit; font-weight: 600; max-width: 240px; }
-  .inn { font-size: 11px; }
-  .times { font-weight: 400; font-size: 12px; }
+  .pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .crumb { font-size: var(--fs-body); color: var(--muted); margin-bottom: -8px; }
+  .crumb a { color: var(--muted); }
+  .empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; }
+  .cyc { font-size: var(--fs-body); white-space: nowrap; }
+  .typesel { min-height: 40px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 10px; font: inherit; font-weight: 600; max-width: 240px; }
+  .inn { font-size: var(--fs-caption); }
+  .times { font-weight: 400; font-size: var(--fs-small); }
   .warn { color: var(--warn); }
   .sw { display: inline-block; width: 14px; height: 3px; flex: 0 0 auto; vertical-align: middle; margin-right: 4px; }
-  .sw.a { background: var(--cmp-a); }
-  .sw.b { background: var(--cmp-b); }
-  .banner { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }
+  .sw.a { background: var(--current); }
+  .sw.b { background: var(--accent); }
+  .banner { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--line); background: var(--panel); }
   .banner.bad { border-color: var(--rec); color: var(--rec); background: var(--rec-bg); }
   .result { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 14px 16px; }
-  .lbl { font-size: 12px; color: var(--muted); }
-  .big { font-size: 20px; font-weight: 600; }
+  .lbl { font-size: var(--fs-small); color: var(--muted); }
+  .big { font-size: var(--fs-number); font-weight: 600; }
   .sentence { flex: 1 1 320px; margin: 0; line-height: 1.5; }
-  .alignsel { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-  .alignsel select, .linein { min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
+  .alignsel { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-body); color: var(--muted); }
+  .alignsel select, .linein { min-height: 34px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
   .linein { width: 220px; }
   .thr, form:has(.linein) { display: inline-flex; align-items: center; gap: 6px; }
   .thr .input-unit { width: 110px; min-height: 34px; }
-  .tune { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 14px 0; padding: 8px 10px; border-radius: 10px; background: var(--panel2); font-size: 13px; }
+  .tune { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 14px 0; padding: 8px 10px; border-radius: var(--r-panel); background: var(--raised); font-size: var(--fs-body); }
   .strong { font-weight: 600; }
-  .offset { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; min-width: 120px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-weight: 600; }
-  .small { font-size: 12px; }
-  .note { margin: 8px 14px 0; font-size: 13px; color: var(--warn); }
+  .offset { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; min-width: 120px; padding: 0 10px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); font-weight: 600; }
+  .small { font-size: var(--fs-small); }
+  .note { margin: 8px 14px 0; font-size: var(--fs-body); color: var(--warn); }
   .chartwrap { padding: 8px 12px 0 4px; transition: opacity 0.15s; }
   .chartwrap.busy { opacity: 0.7; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 6px 16px 12px; font-size: 12px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 6px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
   .lanetog { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .lanetog input { margin: 0; accent-color: var(--accent); }
   .tablewrap { overflow-x: auto; }
   table { width: 100%; min-width: 600px; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 12px 8px; }
+  th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 12px 8px; }
   th:first-child, td:first-child { padding-left: 16px; }
   th:last-child, td:last-child { padding-right: 16px; }
-  td { padding: 9px 8px; border-top: 1px solid var(--line); font-size: 13px; }
+  td { padding: 9px 8px; border-top: 1px solid var(--line); font-size: var(--fs-body); }
   .num { text-align: right; white-space: nowrap; }
   .name { font-family: var(--font); font-weight: 600; }
-  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; }
-  tr.main { background: var(--hl); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); margin-right: 8px; }
+  tr.main { background: var(--sel); }
   tr.picked td { background: var(--sel); }
   .rowpick { border: 0; background: none; padding: 0; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; text-align: left; display: inline-flex; align-items: center; }
   .rowpick:hover { text-decoration: underline; }
   .delta { color: var(--muted); }
   .delta.sig { font-weight: 700; }
-  .delta.less { color: var(--less); }
-  .delta.more { color: var(--more); }
+  .delta.less { color: var(--accent); }
+  .delta.more { color: var(--current); }
   tr.total td { border-top-width: 2px; font-weight: 700; }
   tr.total .delta { color: var(--text); }
   @media (max-width: 720px) {
     .page { padding: 12px; gap: 12px; }
-    .pick select { max-width: 160px; }
   }
 </style>

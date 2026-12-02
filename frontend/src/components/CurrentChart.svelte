@@ -7,7 +7,9 @@
   import { fmtAmpsAxis, fmtRel } from '../lib/format';
   import { theme } from '../lib/theme.svelte';
   import type { ChartBand, ChartCursor } from '../lib/types';
+  import { hatch } from '../lib/hatch';
   import type { ChartScale } from '../lib/lanes';
+  import type { GapSpan } from '../lib/loggaps';
   import type { Range } from '../lib/live.svelte';
 
   type Props = {
@@ -18,6 +20,8 @@
     version: number;
     log?: boolean;
     markers?: number[];
+    /** Where lines of the log were lost: hatching in the band of the markers. */
+    gaps?: GapSpan[];
     /** Times of something that went wrong (unexpected resets): a red line over the full height. */
     alerts?: number[];
     cursor?: ChartCursor;
@@ -38,7 +42,7 @@
     onscale?: (s: ChartScale) => void;
   };
 
-  let { x, mn, mx, avg, version, log = true, markers = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale }: Props = $props();
+  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale }: Props = $props();
 
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
@@ -92,10 +96,10 @@
       const x0 = Math.max(left, start);
       const x1 = Math.min(left + width, Math.max(u.valToPos(hl.b, 'x', true), start + 3 * dpr));
       if (x1 <= x0) continue;
-      ctx.fillStyle = css('--flash-bg');
+      ctx.fillStyle = css('--firmware-bg');
       ctx.fillRect(x0, top, x1 - x0, h);
       if (start < left) continue;
-      ctx.fillStyle = css('--flash');
+      ctx.fillStyle = css('--firmware');
       ctx.fillRect(Math.round(start), top, Math.max(1, 1.5 * dpr), h);
       if (hl.label) {
         ctx.font = `600 ${11 * dpr}px ${css('--font') || 'sans-serif'}`;
@@ -125,6 +129,11 @@
     const dpr = devicePixelRatio || 1;
     const { top, left, width, height: h } = u.bbox;
     ctx.save();
+    for (const g of gaps) {
+      const a = Math.max(left, u.valToPos(g.a, 'x', true));
+      const b = Math.min(left + width, Math.max(u.valToPos(g.b, 'x', true), a + 3 * dpr));
+      if (b > a) hatch(ctx, a, top, b - a, 9 * dpr, css('--rec'), dpr);
+    }
     ctx.strokeStyle = css('--muted');
     ctx.lineWidth = dpr;
     for (const m of markers) {
@@ -227,9 +236,9 @@
         {},
         { stroke: 'transparent', points: { show: false } },
         { stroke: 'transparent', points: { show: false } },
-        { stroke: showAvg ? css('--trace') : 'transparent', width: 1.5, points: { show: false } },
+        { stroke: showAvg ? css('--current') : 'transparent', width: 1.5, points: { show: false } },
       ],
-      bands: showBand ? [{ series: [1, 2], fill: css('--trace-fill') }] : [],
+      bands: showBand ? [{ series: [1, 2], fill: css('--current-band') }] : [],
       axes: [
         {
           ...axis,
@@ -283,6 +292,7 @@
   $effect(() => {
     void cursor;
     void markers;
+    void gaps;
     void alerts;
     void selection;
     void bands;
@@ -312,10 +322,10 @@
   .chart { position: relative; min-width: 0; }
   .tip {
     position: absolute; top: 14px; margin-left: 10px; max-width: min(340px, 45%);
-    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 10px;
     box-shadow: var(--shadow); pointer-events: none;
   }
-  .small { font-size: 12px; }
-  .text { font-size: 12px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .small { font-size: var(--fs-small); }
+  .text { font-size: var(--fs-small); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   :global(.chart .u-wrap) { background: transparent; }
 </style>

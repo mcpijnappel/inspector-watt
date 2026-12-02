@@ -1,18 +1,17 @@
 <script lang="ts">
   // Measurement & safety: idle power-off, spike filter, measuring on connect and raw precision (applied in capture
-  // right away and kept), the tracker's voltage limit (behind a confirmation; agents can't change it), the battery
-  // sizes, and the settings that only change in .env.
+  // right away and kept), the tracker's voltage limit (behind a confirmation; agents can't change it), the
+  // record presets, and the settings that only change in .env.
   import { api, type Measurement } from '../../lib/api';
-  import { devPath, fmtDuration } from '../../lib/format';
+  import { fmtDuration } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
-  import { settings } from '../../lib/settings.svelte';
+  import PresetsCard from './PresetsCard.svelte';
   import SectionHead from './SectionHead.svelte';
 
   let m = $state<Measurement | null>(null);
   let error = $state('');
   let saved = $state('');
   let idleMin = $state('');
-  let newSize = $state('');
   let limitOpen = $state(false);
   let limitVolts = $state('');
   let limitBusy = $state(false);
@@ -22,15 +21,14 @@
   const bitsNote = (b: number) => (b >= 23 ? 'lossless' : `error ≤ ${(100 / 2 ** (b + 1)).toFixed(b >= 14 ? 4 : 3)} %`);
   const limitMv = $derived(Math.round(parseFloat(limitVolts.replace(',', '.')) * 1000));
   const limitValid = $derived(limitMv >= 800 && limitMv <= 5000);
-  const powered = $derived(!!live.status?.ppk2.dut_power);
-  const outMv = $derived(live.status?.ppk2.voltage_mv ?? null);
+  const powered = $derived(!!live.status?.power.on);
+  const outMv = $derived(live.status?.power.voltage_mv ?? null);
 
   $effect(() => {
     api.measurement().then((r) => {
       m = r;
       idleMin = String(r.idle_power_off_s / 60);
     }).catch((e) => (error = (e as Error).message));
-    void settings.load();
   });
 
   async function save(change: { idle_power_off_s?: number; spike_filter?: boolean; auto_stream?: boolean; raw_mantissa_bits?: number }, what: string) {
@@ -74,20 +72,12 @@
     if (!(v >= 0 && v <= 1440)) return void (error = 'Idle power-off: 0 to 1440 minutes (0 = never).');
     void save({ idle_power_off_s: Math.round(v * 60) }, 'idle');
   }
-  function addSize(e: SubmitEvent) {
-    e.preventDefault();
-    const v = parseFloat(newSize.replace(',', '.'));
-    if (v > 0) {
-      settings.addBattery(v);
-      newSize = '';
-    }
-  }
   const idleIn = $derived(live.status?.idle_power_off?.in_s ?? null);
   const idleChanged = $derived(m != null && parseFloat(idleMin.replace(',', '.')) * 60 !== m.idle_power_off_s);
 </script>
 
 <div class="s-section">
-  <SectionHead title="Measurement & safety" intro="How the tracker measures, and what keeps a forgotten board from running on." />
+  <SectionHead title="Measurement & safety" intro="For the bench itself, whatever project is on it: how it measures, and what keeps a forgotten board from running on." />
   {#if error}<div class="s-banner">{error}</div>{/if}
 
   {#if m}
@@ -96,7 +86,7 @@
         <div class="txt">
           <strong>Idle power-off</strong>
           <span class="muted small">Switch the board off when nothing records and no browser is open for this long. 0 = never.</span>
-          <span class="faint small">{m.idle_power_off_s === 0 ? 'Off.' : idleIn != null ? `Would switch off in ${fmtDuration(idleIn)} if nobody watches.` : 'Not counting now (board off, or recording).'}{saved === 'idle' ? ' Saved.' : ''}</span>
+          <span class="faint small">{live.status && !live.status.power.can_switch ? "Nothing on this bench can switch the board's power, so this does nothing here." : m.idle_power_off_s === 0 ? 'Off.' : idleIn != null ? `Would switch off in ${fmtDuration(idleIn)} if nobody watches.` : 'Not counting now (board off, or recording).'}{saved === 'idle' ? ' Saved.' : ''}</span>
         </div>
         <span class="input-unit"><input type="text" inputmode="decimal" bind:value={idleMin} aria-label="Idle power-off in minutes" size="4" /><span class="muted">min</span></span>
         <button class="btn small" type="submit" disabled={!idleChanged}>Save</button>
@@ -136,7 +126,7 @@
       <div class="item">
         <div class="txt">
           <strong>Voltage limit</strong>
-          <span class="muted small">Nothing goes above it, whatever a device says; each device can set a lower one in <a href="#/settings/devices">Devices</a>. Agents can't change it.</span>
+          <span class="muted small">Nothing goes above it, whatever a board says; each project's controller has its own lower one (<a href="#/projects">Projects</a>). Agents can't change it.</span>
           {#if saved === 'limit'}<span class="faint small">Saved.</span>{/if}
         </div>
         <span class="mono limit">{V(m.max_voltage_mv)}</span>
@@ -145,34 +135,18 @@
     </section>
   {/if}
 
-  <section class="panel card">
-    <div class="txt">
-      <strong>Battery sizes</strong>
-      <span class="muted small">For battery-life estimates on Live and session pages. The marked one is the default.</span>
-    </div>
-    <div class="sizes" role="group" aria-label="Battery sizes">
-      {#each settings.batteries.sizes_mah as s (s)}
-        <span class="size" class:on={settings.batteries.selected_mah === s}>
-          <button class="pick" type="button" aria-pressed={settings.batteries.selected_mah === s} onclick={() => settings.selectBattery(s)}>{s} mAh</button>
-          <button class="x" type="button" aria-label="Remove {s} mAh" disabled={settings.batteries.sizes_mah.length < 2} onclick={() => settings.removeBattery(s)}>×</button>
-        </span>
-      {/each}
-      <form class="add" onsubmit={addSize}>
-        <span class="input-unit"><input type="text" inputmode="decimal" bind:value={newSize} placeholder="2500" aria-label="New battery size in mAh" size="6" /><span class="muted">mAh</span></span>
-        <button class="btn small" type="submit">Add</button>
-      </form>
-    </div>
-  </section>
+  <p class="muted small">Battery sizes are in <a href="#/library/batteries">Library › Batteries</a>; each project picks its own in Hardware.</p>
+
+  <PresetsCard />
 
   {#if m}
     <details class="panel s-fold">
-      <summary>Set in .env (the live buffer and the ports: they need a restart)</summary>
+      <summary>Set in .env (the live buffer: it needs a restart)</summary>
       <div class="inner">
       <dl>
         <dt>Live buffer <code>RING_SECONDS</code></dt><dd class="mono">{m.fixed.ring_seconds} s <span class="faint">· what Live and "Save…" can reach back</span></dd>
-        <dt>Ports <code>PPK2_PORT</code> · <code>UART_PORT</code> · <code>USB_PORT</code></dt><dd class="mono">{devPath(m.fixed.ppk2_port)} · {devPath(m.fixed.uart_port)} · {devPath(m.fixed.usb_port)}</dd>
       </dl>
-      <p class="faint small">Change them in <code>.env</code>, then <code>./dc up -d capture</code>.</p>
+      <p class="faint small">The ports are in <a href="#/settings/instruments">Instruments</a>.</p>
       </div>
     </details>
   {/if}
@@ -204,31 +178,22 @@
 {/if}
 
 <style>
-  .limit { font-size: 14px; font-weight: 600; }
+  .limit { font-size: var(--fs-heading); font-weight: 600; }
   .bits { width: auto; min-height: 34px; }
-  .backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.45); display: grid; place-items: center; padding: 16px; }
+  .backdrop { position: fixed; inset: 0; z-index: 60; background: var(--backdrop); display: grid; place-items: center; padding: 16px; }
   .dialog { width: min(440px, 100%); padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--shadow); }
-  .dialog h3 { margin: 0; font-size: 16px; }
+  .dialog h3 { margin: 0; font-size: var(--fs-heading); }
   .warn { color: var(--warn); }
   .dactions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .card { padding: 4px 16px; display: flex; flex-direction: column; }
-  .card > .txt { padding-top: 10px; }
   .item { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
   .item + .item { border-top: 1px solid var(--line); }
   .txt { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
   .item input[type='checkbox'] { width: 18px; height: 18px; }
-  .sizes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0 14px; }
-  .size { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .size.on { border: 2px solid var(--accent); background: var(--sel); }
-  .pick, .x { border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 6px 10px; cursor: pointer; }
-  .size.on .pick { font-weight: 600; }
-  .x { padding: 6px 8px; color: var(--faint); border-left: 1px solid var(--line); }
-  .x:disabled { opacity: 0.4; cursor: default; }
-  .add { display: inline-flex; gap: 6px; align-items: center; }
   dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 0; }
-  dt, dd { margin: 0; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  dt, dd { margin: 0; padding: 9px 0; border-top: 1px solid var(--line); font-size: var(--fs-body); }
   dt:first-of-type, dt:first-of-type + dd { border-top: 0; }
   dd { overflow-wrap: anywhere; }
-  code { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  code { font-family: var(--mono); font-size: var(--fs-caption); color: var(--faint); }
   @media (max-width: 640px) { dl { grid-template-columns: minmax(0, 1fr); } dd { border-top: 0; padding-top: 0; } }
 </style>

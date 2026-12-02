@@ -1,7 +1,8 @@
 import numpy as np
+import pytest
 
-from api.phases import (Cycle, Phase, compile_wake, find_cycles, match_counts, mix_current, mix_parts, sleep_rule, snap_time, split_parts,
-                        type_instances, type_kind, type_summary, type_views)
+from api.phases import (Cycle, Phase, compile_wake, cycle_json, find_cycles, is_complete, log_coverage, mark_switched,
+                        match_counts, mix_current, mix_parts, sleep_rule, snap_time, split_parts, type_instances, type_kind, type_summary, type_views)
 
 RULES = [
     {"name": "Boot", "match": "contains", "pattern": "rst:0x"},
@@ -208,3 +209,63 @@ def test_types_by_wake_reason():
     views = type_views(cs, WAKE_RULES, [motion])
     assert type_summary(views[0], WAKE_RULES)["woken_by"] == {"Cold boot": 1, "Timer": 1, "GPIO": 1}
     assert type_summary(views[1], WAKE_RULES)["woken_by"] == {"GPIO": 1}
+
+
+# the board's power switched in a cycle --------------------------------------------------------------------------
+def boots(every=8.0, n=6):
+    """A board that starts over every 8 s."""
+    lines = [x for i in range(n) for x in ((i * every, "rst:0xc (SW_CPU)"), (i * every + 2, "Going to deep sleep"))]
+    return find_cycles(lines, RULES, n * every)
+
+
+@pytest.mark.parametrize("charged", [True, False])
+def test_a_cycle_with_a_power_switch_in_it_is_not_complete(charged):
+    # as on the bench: off at 20.34 s, on at 33.57 s, the first line of the next boot at 33.6 s
+    lines = [(0.0, "rst:0xc"), (7.0, "Going to deep sleep"), (7.98, "rst:0xc"), (14.6, "rst:0xc"), (33.6, "rst:0x1 (POWERON)"),
+             (41.6, "rst:0xc"), (49.6, "rst:0xc")]
+    cycles = find_cycles(lines, RULES, 52.0)
+    if charged:
+        for c in cycles:
+            for p in c.phases:
+                p.coverage, p.charge_c = 1.0, (p.end_t - p.t) * 0.06
+    else:
+        log_coverage(cycles, [])
+    before = type_summary(type_views(cycles, RULES, [], charged)[0], RULES)
+    assert before["usable"] == 5 and before["duration_s"]["mean"] == pytest.approx(49.6 / 5)
+    mark_switched(cycles, [(20.34, "power_off"), (33.57, "power_on")])
+    assert [is_complete(c) for c in cycles] == [True, True, False, True, True, False]
+    assert not cycle_json(2, cycles[2])["complete"]
+    t = {"name": "Wake", "begin": "Boot"}
+    s = type_summary(type_views(cycles, RULES, [t], charged)[0], RULES)
+    assert (s["usable"], s["skipped"]) == (4, {"incomplete": 2})
+    assert s["duration_s"]["mean"] == pytest.approx((7.98 + 6.62 + 8 + 8) / 4) and s["duration_s"]["p90"] < 8.01
+    assert type_instances(cycles, RULES, t)["gaps"] == 1  # the same for a saved type
+    assert s["typical_index"] != 2
+
+
+def test_the_boot_after_a_power_on_is_the_next_cycles():
+    for kind in ("power_on", "dut_restore"):
+        cycles = boots()
+        for c in cycles:
+            for p in c.phases:
+                p.coverage = 1.0
+        mark_switched(cycles, [(16.03, kind)])  # stamped just after the line that starts cycle 2
+        assert [is_complete(c) for c in cycles] == [True, False, True, True, True, False]
+    for kind in ("power_off", "dut_not_restored"):
+        cycles = boots()
+        for c in cycles:
+            for p in c.phases:
+                p.coverage = 1.0
+        mark_switched(cycles, [(16.03, kind), (0.0 - 1, kind), (400.0, kind)])  # and outside every cycle
+        assert [is_complete(c) for c in cycles] == [True, True, False, True, True, False]
+
+
+def test_a_stretch_before_the_power_switch_still_counts():
+    cycles = boots()
+    for c in cycles:
+        for p in c.phases:
+            p.coverage = 1.0
+    mark_switched(cycles, [(8 + 5.0, "power_off")])  # while it sleeps
+    awake = {"name": "Awake", "begin": "Boot", "end": {"phase": "Sleep"}}
+    assert len(type_instances(cycles, RULES, awake)["instances"]) == 6
+    assert not is_complete(cycles[1])

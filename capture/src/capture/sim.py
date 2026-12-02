@@ -37,9 +37,22 @@ def sim_current(t: np.ndarray, dut_on: bool, rng: np.random.Generator) -> np.nda
     return np.abs(i)
 
 
+class SimPPK2Device:
+    """The simulated PPK2 itself: `present` False = unplugged (tests and POST /sim/ppk2 set it)."""
+
+    def __init__(self):
+        self.present = True
+
+    def open(self, timeout: float) -> SimPPK2Serial:
+        if not self.present:
+            raise OSError("sim PPK2: no such device (unplugged)")
+        return SimPPK2Serial(timeout, self)
+
+
 class SimPPK2Serial:
-    def __init__(self, timeout: float = 0.05):
+    def __init__(self, timeout: float = 0.05, device: SimPPK2Device | None = None):
         self.timeout = timeout
+        self.device = device
         self._out = bytearray()
         self._streaming = False
         self._dut_on = False
@@ -75,6 +88,8 @@ class SimPPK2Serial:
     def read(self, size: int = 1) -> bytes:
         end = time.monotonic() + self.timeout
         while True:
+            if self.device is not None and not self.device.present:
+                raise OSError("sim PPK2: unplugged")
             if self._streaming and not self.stalled:
                 self._generate()
             if len(self._out) >= size or time.monotonic() >= end:

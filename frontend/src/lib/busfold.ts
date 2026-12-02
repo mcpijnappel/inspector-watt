@@ -20,17 +20,17 @@ export type Item = {
   t: number; // ms
   idx: number; // stream index of the message
   end: number; // stream index where it ended (a command: where its answer ended)
-  key: string; // m:68, 0:16, spi
+  key: string; // m:68, 0:16, spi, uart
   addr: number | null;
   port: string | null;
-  kind: 'probe' | 'reg' | 'set' | 'cmd' | 'write' | 'read' | 'switch' | 'spi';
+  kind: 'probe' | 'reg' | 'set' | 'cmd' | 'write' | 'read' | 'switch' | 'spi' | 'uart';
   ok?: boolean; // probe: answered
   nack: boolean;
   reg?: number[];
   w?: number[];
   r?: number[];
   wait?: number; // cmd: ms between the command and its answer
-  text?: string; // switch
+  text?: string; // switch; uart: the frame (text, or its bytes in hex)
   mosi?: number[];
   miso?: number[];
   sig: string;
@@ -118,6 +118,12 @@ export function toItems(events: BusEvent[], switches: Set<number>, msPerIdx: num
   for (let i = 0; i < events.length; i++) {
     const e = events[i], t = e.start_idx * msPerIdx;
     if (used.has(i)) continue;
+    if (e.kind === 'uart') {
+      // a frame of the analyzer's UART pin used as a bus (a GPS sentence, …): shown as it came
+      const text = e.data.text ?? e.data.hex ?? '';
+      out.push({ t, idx: e.start_idx, end: e.end_idx ?? e.start_idx, key: 'uart', addr: null, port: null, nack: false, kind: 'uart', text, sig: `uart|${text}` });
+      continue;
+    }
     if (e.kind === 'spi') {
       const mosi = e.data.mosi ?? [], miso = e.data.miso ?? [];
       const base = { t, idx: e.start_idx, end: e.end_idx ?? e.start_idx, key: 'spi', addr: null, port: null, nack: false };
@@ -132,6 +138,7 @@ export function toItems(events: BusEvent[], switches: Set<number>, msPerIdx: num
       } else out.push({ ...base, kind: 'spi', mosi, miso, sig: `spi|${hx(mosi.slice(0, 4))}` });
       continue;
     }
+    if (e.kind !== 'i2c') continue; // a bus this page doesn't know yet
     const a = e.data.addr ?? 0, parts = e.data.parts ?? [], nack = !!e.data.nack, st = states[i];
     if (isPortWrite(e, switches)) {
       if (showSwitch) out.push({ t, idx: e.start_idx, end: e.end_idx ?? e.start_idx, key: `m:${a}`, addr: a, port: null, kind: 'switch', nack, sig: `sw|${parts[0].bytes[0]}`,
@@ -245,6 +252,7 @@ export function summary(its: Item[], name: (it: Item) => string | undefined = ()
     else if (it.kind === 'probe') other.add(it.ok ? 'answers' : 'not found');
     else if (it.kind === 'read') other.add('read');
     else if (it.kind === 'spi') other.add('transfers');
+    else if (it.kind === 'uart') other.add('frames');
     else other.add(it.text ?? it.kind);
   }
   const list = (s: Set<string>, n = 6) => [...s].slice(0, n).join(', ') + (s.size > n ? ` +${s.size - n}` : '');

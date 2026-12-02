@@ -36,6 +36,11 @@ def _ch(pin: str) -> str:
     return pin[1:]
 
 
+def channel(pin: str) -> str:
+    """D3 -> "ch 3": as the analyzer's case has it, and as the app says it ("D3" is also a pin of a board)."""
+    return f"ch {_ch(pin)}"
+
+
 def run_sigrok(data: bytes, rate: int, decoder: str, annotations: str, run=subprocess.run) -> list[tuple[int, int, str]]:
     """(start sample, end sample, text) of each annotation."""
     with tempfile.NamedTemporaryFile(suffix=".bin") as f:
@@ -118,11 +123,14 @@ def decode(data: bytes, rate: int, wiring: dict, run=subprocess.run) -> dict:
     return out
 
 
+WIRING = ("i2c_", "spi_", "uart")  # the settings that name a pin
+
+
 def check_wiring(w: dict) -> None:
-    """Each pin used once; I2C needs both its pins."""
-    used = [v for k, v in w.items() if k.startswith(("i2c_", "spi_")) and v != "off"]
+    """Each channel used once (by a bus or the UART); I2C needs both its pins."""
+    used = [v for k, v in w.items() if k.startswith(WIRING) and v != "off"]
     if len(used) != len(set(used)):
-        raise DecodeError("a pin is used twice")
+        raise DecodeError("a channel is used twice")
     if (w.get("i2c_sda", "off") == "off") != (w.get("i2c_scl", "off") == "off"):
         raise DecodeError("I2C needs both SDA and SCL")
 

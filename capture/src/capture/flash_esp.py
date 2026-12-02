@@ -116,12 +116,17 @@ class EspBackend:
 
     def __init__(self, usb):
         self.usb = usb
-        self.sim = usb.port.startswith("sim://")
+
+    @property
+    def sim(self) -> bool:
+        return self.usb.sim
 
     def present(self) -> bool:
         return self.usb.present()
 
     def check(self, req: FlashRequest) -> None:
+        if not self.usb.port:
+            raise FlashError("this bench has no board USB (Settings › Instruments): there's nothing to flash through")
         unknown = set(req.options) - set(OPTIONS)
         if unknown:
             raise FlashError(f"unknown esp32 option(s): {', '.join(sorted(unknown))}")

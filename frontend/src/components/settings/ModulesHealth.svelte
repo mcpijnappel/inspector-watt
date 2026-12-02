@@ -2,6 +2,7 @@
   // One card per module on Settings → Health: installed or not, switched on, and what the module says about itself.
   // The logic analyzer also shows its device and stream.
   import { api, type ModuleInfo } from '../../lib/api';
+  import { chName } from '../../lib/buswords';
 
   type Stream = Awaited<ReturnType<typeof api.analyzerStatus>>;
   let mods = $state<ModuleInfo[] | null>(null);
@@ -35,7 +36,7 @@
       out.push(['Stream', s ? (s.running ? `${(s.rate / 1e6).toFixed(0)} MHz · ${s.buffered_s} of ${s.buffer_s} s kept` : s.error ?? 'starting') : 'not running', s?.running ? 'ok' : 'warn']);
       if (s) out.push(['Restarts', String(s.restarts), s.restarts ? 'warn' : '']);
       const v = m.values;
-      out.push(['Wiring', [v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C ${v.i2c_sda}/${v.i2c_scl}` : '', v.spi_clk !== 'off' ? `SPI clock ${v.spi_clk}` : ''].filter(Boolean).join(' · ') || 'nothing wired']);
+      out.push(['Wiring', [v.i2c_sda !== 'off' && v.i2c_scl !== 'off' ? `I2C ${chName(v.i2c_sda)}, ${chName(v.i2c_scl)}` : '', v.spi_clk !== 'off' ? `SPI clock ${chName(v.spi_clk)}` : '', v.uart0_rx && v.uart0_rx !== 'off' ? `UART ${chName(v.uart0_rx)}` : ''].filter(Boolean).join(' · ') || 'nothing wired']);
     }
     if (m.module?.version) out.push(['Version', m.module.version]);
     return out;
@@ -64,15 +65,15 @@
 
 <style>
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-  h3 { margin: 0; font-size: 14px; }
-  .small { font-size: 12px; }
+  h3 { margin: 0; font-size: var(--fs-heading); }
+  .small { font-size: var(--fs-small); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; padding: 12px 16px; }
-  .mod { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .mod { border: 1px solid var(--line); border-radius: var(--r-panel); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .mod.absent { border-style: dashed; }
   .mod.absent h4 { color: var(--muted); }
-  h4 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  h4 { margin: 0; font-size: var(--fs-heading); display: flex; align-items: center; gap: 8px; }
   dl { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0; }
-  dt, dd { margin: 0; padding: 5px 0; border-top: 1px solid var(--line); font-size: 12px; }
+  dt, dd { margin: 0; padding: 5px 0; border-top: 1px solid var(--line); font-size: var(--fs-small); }
   dt:first-of-type, dt:first-of-type + dd { border-top: 0; }
   dt { color: var(--muted); padding-right: 12px; }
   dd { text-align: right; overflow-wrap: anywhere; }

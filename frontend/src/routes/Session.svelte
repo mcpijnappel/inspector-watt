@@ -1,25 +1,32 @@
 <script lang="ts">
+  import { compareHref as compareLink, router, tabHref } from '../lib/router.svelte';
   import { untrack } from 'svelte';
   import BatteryPanel from '../components/BatteryPanel.svelte';
-  import BatteryPicker from '../components/BatteryPicker.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
   import BusPanel from '../components/BusPanel.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import { batteryHours, batteryText } from '../lib/battery';
   import type { BusEvent, BusSource } from '../lib/bus.svelte';
   import type { Chip as BoardChip, Chips } from '../lib/busfold';
   import { library } from '../lib/chips.svelte';
   import { lanesFor, lanesPref, setLanesPref, type ChartScale, type LaneWindow } from '../lib/lanes';
   import LogPanel from '../components/LogPanel.svelte';
+  import MoveSession from '../components/MoveSession.svelte';
   import PhaseTable from '../components/PhaseTable.svelte';
   import RulesEditor from '../components/RulesEditor.svelte';
   import WhatIf from '../components/WhatIf.svelte';
-  import { api, moduleBadges, type BatteryForm, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
-  import { fmtAmps, fmtBytes, fmtCharge, fmtLife, fmtSessionTime, fmtSpan, fmtStarted, splitLevel } from '../lib/format';
+  import { api, moduleBadges, type BatteryForm, type BusWindow, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
+  import TimelineStrip from '../components/TimelineStrip.svelte';
+  import { sessionWarnings, type SessionWiring } from '../lib/buswords';
+  import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
+  import { gapSpans, withGaps } from '../lib/loggaps';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
-  import { settings } from '../lib/settings.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
-  import type { ChartBand, ChartCursor, DraftRule } from '../lib/types';
+  import { hasCurrent } from '../lib/signals';
+  import type { ChartBand, ChartCursor, DraftRule, StripRow } from '../lib/types';
+  import { ruleOf } from '../lib/rules';
   import { outside as outsideClose } from '../lib/outside';
+  import { otherColor } from '../lib/palette';
 
   let { id }: { id: number } = $props();
 
@@ -58,11 +65,12 @@
   let linesCapped = $state(false);
   let selected = $state<LiveLine | null>(null);
   let events = $state<SessionEvent[]>([]);
+  let logGaps = $state.raw<SessionEvent[]>([]);
   let eventTab = $state<'wake' | 'other'>('wake');
 
   // the logic analyzer's messages stored with the session, for what the chart shows
   let busEvents = $state.raw<BusEvent[]>([]);
-  let busWindows = $state.raw<{ start_idx: number; end_idx: number | null; messages: number; missed?: string }[]>([]);
+  let busWindows = $state.raw<BusWindow[]>([]);
   let busMore = $state(false);
   let busChips = $state<Chips>({});
   let busShade = $state<{ a: number; b: number; label: string } | null>(null);
@@ -75,6 +83,7 @@
   let editName = $state('');
   let editNotes = $state('');
   let confirmDelete = $state(false);
+  let moving = $state(false);
 
   // phases
   let phasesRes = $state.raw<PhasesResult | null>(null);
@@ -130,16 +139,25 @@
   let token = 0;
   let selToken = 0;
 
+  /** It recorded current. Without: the timeline strip instead of the chart, durations instead of charges, and times to the
+   *  millisecond (its clock is the PC's). */
+  const cur = $derived(hasCurrent(s));
+  const fmtSessionTime = (t: number, sp = 60) => fmtTime(t, cur ? sp : Math.max(sp, 0.5));
+  const fmtSpan = (d: number) => (cur ? fmtSpanUs(d) : fmtSpanMs(d));
+  /** Wakes are found in the current: without it there's only the rest. */
+  const shownEvents = $derived(cur ? eventTab : 'other');
   const duration = $derived(s?.duration_s ?? 0);
   const P = $derived(s?.sample_period_s ?? 1e-5);
   /** The analyzer stored messages (or decoded stretches) with this session. */
   const hasBus = $derived(!!(s?.events.i2c || s?.events.spi || s?.events.bus_window));
   $effect(() => {
-    const dev = s?.device_id;
+    const dev = s?.revision_id;
     if (!hasBus) return;
     library.ensure();
     if (dev != null) api.busChips(dev).then((c) => (busChips = c)).catch(() => {});
   });
+  /** The analyzer's wires didn't look right when this was recorded. */
+  const wireWarnings = $derived(sessionWarnings((s?.config.bench as { wiring?: SessionWiring } | undefined)?.wiring, (t) => fmtClock(t).slice(0, 8)));
   const lanes = $derived(showLanes ? lanesFor(busEvents, busChips, (i) => i * P) : []);
   const laneWindows = $derived<LaneWindow[]>(busWindows.map((w) => ({ a: w.start_idx * P, b: (w.end_idx ?? w.start_idx) * P, missed: w.missed })));
   const busHighlights = $derived([busShade, laneHover].filter((h) => h != null));
@@ -147,6 +165,8 @@
     const done = busWindows.filter((w) => !w.missed).length, missed = busWindows.length - done;
     return `stored with the recording${busWindows.length ? ` · ${done} stretch${done === 1 ? '' : 'es'} decoded here${missed ? `, ${missed} missed` : ''}` : ''}`;
   });
+  const noBusText = (w: BusWindow) => (w.not_stored ? `No bus messages here. This part wasn't stored: ${w.missed}${w.missed?.includes('disk') ? ' (Settings › Storage)' : ''}.`
+    : `No bus messages here. The analyzer couldn't decode this part: ${w.missed}.`);
   const busSource = $derived<BusSource>({
     events: busEvents,
     chips: busChips,
@@ -155,15 +175,15 @@
     status: decodedText,
     summary: `${busEvents.length}${busMore ? '+ (the first ones: zoom in for all)' : ''} messages in view`,
     empty: busWindows.some((w) => w.missed)
-      ? `No bus messages here. The analyzer couldn't decode this part: ${busWindows.find((w) => w.missed)?.missed}.`
+      ? noBusText(busWindows.find((w) => w.missed)!)
       : busWindows.length ? 'No bus traffic in this part of the recording (the analyzer decoded it, the bus was quiet).'
-        : 'Nothing decoded in this part of the recording (only around wakes, see Settings → Modules: Decode in recordings).',
-    board: s?.device_name ?? undefined,
-    setChip: s?.device_id != null ? saveBusChip : undefined,
+        : !cur ? 'Nothing decoded in this part of the recording.' : 'Nothing decoded in this part of the recording (only around wakes, see Settings → Modules: Decode in recordings).',
+    board: s ? boardOf(s) ?? undefined : undefined,
+    setChip: s?.revision_id != null ? saveBusChip : undefined,
     onhover: (h) => (busShade = h ? { a: h.a * P, b: h.b * P, label: h.label } : null),
   });
   async function saveBusChip(key: string, chip: BoardChip) {
-    const dev = s?.device_id;
+    const dev = s?.revision_id;
     if (dev == null) return;
     const next = { ...busChips };
     const name = (chip.name ?? '').trim();
@@ -177,7 +197,7 @@
   const wholeView = $derived(view.a <= 1e-3 && view.b >= duration - 1e-3);
   const wakes = $derived(events.filter((e) => e.kind === 'wake'));
   // Resets come grouped from the session (one row per group), not one row each.
-  const others = $derived(events.filter((e) => e.kind !== 'wake' && e.kind !== 'reset'));
+  const others = $derived([...events.filter((e) => e.kind !== 'wake' && e.kind !== 'reset' && e.kind !== 'log_gap'), ...logGaps]);
   const resets = $derived(s?.resets ?? { count: 0, groups: [] });
   const resetTimes = $derived(resets.groups.flatMap((g) => g.times));
   /** Which reset of each group a click on its row shows next. */
@@ -208,7 +228,7 @@
     const before = insts.filter((c) => c.t1 <= e.t).at(-1);
     const after = insts.find((c) => c.t0 >= end);
     if (!before || !after) return null;
-    let h = `#/compare?a=${id}:${before.k + 1}&b=${id}:${after.k + 1}`;
+    let h = compareLink(`a=${id}:${before.k + 1}&b=${id}:${after.k + 1}`);
     if (tview?.key) h += `&type=${encodeURIComponent(tview.key)}`;
     return h;
   }
@@ -218,19 +238,31 @@
     for (const c of phasesRes?.cycles ?? []) if (c.wake) n[c.wake] = (n[c.wake] ?? 0) + 1;
     return Object.entries(n).sort((a, b) => b[1] - a[1]);
   });
-  const voltage = $derived(typeof s?.config.voltage_mv === 'number' ? `${((s.config.voltage_mv as number) / 1000).toFixed(2)} V` : 'voltage not set by this session');
+  const voltage = $derived(!cur ? '' : typeof s?.config.voltage_mv === 'number' ? `${((s.config.voltage_mv as number) / 1000).toFixed(2)} V` : 'voltage not set by this session');
+
+  async function loadEvents() {
+    // the log's gaps on their own: a long recording has more wakes than one answer holds
+    const [e, g] = await Promise.all([api.events(id).catch(() => null), s?.events.log_gap ? api.events(id, 'log_gap').catch(() => null) : []]);
+    if (e) events = e;
+    if (g) logGaps = g;
+  }
 
   async function loadSession(first = false) {
     try {
       const prevDur = s?.duration_s ?? 0;
       s = await api.session(id);
+      // a link that didn't know the session's project (Settings › Storage): open it inside its own
+      if (s.project_id != null && router.route.name === 'session' && router.route.id !== s.project_id) {
+        const q = router.route.query.toString();
+        location.replace(`#/p/${s.project_id}/sessions/${id}${q ? `?${q}` : ''}`);
+      }
       error = '';
       if (first) {
         view = { a: 0, b: Math.max(s.duration_s, 0.001) };
         void loadView();
         void loadOverview();
-        api.sessionStats(id).then((t) => (total = t)).catch(() => {});
-        api.events(id).then((e) => (events = e)).catch(() => {});
+        if (hasCurrent(s)) api.sessionStats(id).then((t) => (total = t)).catch(() => {});
+        void loadEvents();
         void loadPhases();
       } else if (s.status === 'running') {
         if (Date.now() - lastPhaseLoad > 15000) void loadPhases();
@@ -241,7 +273,7 @@
         }
         void loadOverview();
         api.sessionStats(id).then((t) => (total = t)).catch(() => {});
-        api.events(id).then((e) => (events = e)).catch(() => {});
+        void loadEvents();
       }
     } catch (e) {
       error = (e as Error).message;
@@ -275,7 +307,7 @@
   }
 
   async function loadOverview() {
-    if (!s || s.duration_s <= 0) return;
+    if (!s || s.duration_s <= 0 || !hasCurrent(s)) return;
     const t = await api.trace(id, 0, s.duration_s, 800).catch(() => null);
     if (!t) return;
     ox = t.x;
@@ -293,9 +325,9 @@
     const b = Math.min(Math.max(s.duration_s, a + 1e-4), view.b);
     try {
       const [t, st, u, bu] = await Promise.all([
-        api.trace(id, a, b, POINTS),
-        api.sessionStats(id, a, b).catch(() => null),
-        api.sessionUart(id, a, b, 2000).catch(() => []),
+        cur ? api.trace(id, a, b, POINTS) : null,
+        cur ? api.sessionStats(id, a, b).catch(() => null) : null,
+        api.sessionLines(id, a, b, 2000).catch(() => []),
         hasBus ? api.sessionBus(id, a, b).catch(() => null) : Promise.resolve(null),
       ]);
       if (my !== token) return;
@@ -303,14 +335,14 @@
       busWindows = bu?.windows ?? [];
       busMore = bu?.more ?? false;
       trace = t;
-      tx = t.x;
-      tmn = t.min;
-      tmx = t.max;
-      tavg = t.mean;
+      tx = t?.x ?? [];
+      tmn = t?.min ?? [];
+      tmx = t?.max ?? [];
+      tavg = t?.mean ?? [];
       version++;
       viewStats = st;
       linesCapped = u.length >= 2000;
-      lines = u.map((l, i) => ({ seq: i, wall: Date.parse(l.wall) / 1000, sample_idx: l.sample_idx, text: l.text, x: l.t }));
+      lines = u.map((l, i) => ({ source: l.source, seq: i, wall: Date.parse(l.wall) / 1000, sample_idx: l.sample_idx, text: l.text, x: l.t }));
     } catch (e) {
       if (my === token) error = (e as Error).message;
     } finally {
@@ -348,6 +380,7 @@
     selection = r;
     selStats = null;
     const my = ++selToken;
+    if (!cur) return; // how long it is, and what's in it: no need to ask
     const st = await api.sessionStats(id, r.a, r.b).catch(() => null);
     if (my === selToken) selStats = st;
   }
@@ -366,9 +399,23 @@
   }
 
   const markers = $derived(lines.map((l) => l.x).filter((x): x is number => x != null));
+  // where lines of the log on this page (the main one) were lost, among the lines in view
+  const gapRows = $derived.by<LiveLine[]>(() => {
+    const until = linesCapped ? (lines.at(-1)?.x ?? view.b) : view.b;
+    return logGaps.filter((e) => e.data.source === s?.config.main_log && e.end_t != null && e.end_t > view.a && e.t < until)
+      .map((e, i) => ({ source: String(e.data.source), seq: -1 - i, wall: 0, sample_idx: null, text: '', x: e.t, gap: { end: e.end_t!, reason: str(e.data.reason) } }));
+  });
+  const shownLines = $derived(withGaps(lines, gapRows));
+  const gaps = $derived(gapSpans(gapRows));
+  function pickLine(l: LiveLine) {
+    if (l.gap && l.x != null) void select({ a: Math.max(0, l.x), b: Math.min(duration, l.gap.end) });
+    else selected = selected?.seq === l.seq ? null : l;
+  }
 
   // phases -----------------------------------------------------------------------------------------------------
   const rules = $derived(phasesRes?.profile?.rules ?? []);
+  /** The rules are its project's (or its revision's own); a session without a project shows a preset, not edited here. */
+  const canEditRules = $derived(phasesRes?.profile?.project_id != null);
   const cycles = $derived(phasesRes?.cycles ?? []);
   const views = $derived(typeViews(phasesRes));
   const tview = $derived(views.find((v) => v.key === typeKey) ?? views[0]);
@@ -397,16 +444,17 @@
     const inView = cycles.filter((c) => c.end_t > view.a && c.t < view.b);
     if (inView.length > 400) return [];
     const out: ChartBand[] = [];
-    for (const c of inView) for (const p of c.phases) if (p[2] > view.a && p[1] < view.b) out.push({ a: p[1], b: p[2], color: rules[p[0]]?.color ?? '#8b949e' });
+    for (const c of inView) for (const p of c.phases) if (p[2] > view.a && p[1] < view.b) out.push({ a: p[1], b: p[2], color: rules[p[0]]?.color ?? otherColor(), label: rules[p[0]]?.name });
     return out;
   });
+  const stripRows = $derived<StripRow[]>([...(cycles.length ? [{ label: 'phases', spans: bands }] : []), { label: 'log', ticks: markers, gaps }]);
   // Overview: one thin strip for all cycles, unless that gets too crowded to read.
   const overviewCrowded = $derived(cycles.length > 300);
   const showOverviewPhases = $derived(overviewPhases ?? !overviewCrowded);
   const overviewBands = $derived.by<ChartBand[]>(() => {
     if (!showOverviewPhases) return [];
     const out: ChartBand[] = [];
-    for (const c of cycles) for (const p of c.phases) out.push({ a: p[1], b: p[2], color: rules[p[0]]?.color ?? '#8b949e' });
+    for (const c of cycles) for (const p of c.phases) out.push({ a: p[1], b: p[2], color: rules[p[0]]?.color ?? otherColor() });
     return out;
   });
 
@@ -419,15 +467,23 @@
   /** Compare this cycle of the chosen type with another one of that type; a stretch or period is lined up on
    *  the phase it begins at. */
   const compareHref = $derived.by(() => {
-    let h = `#/compare?a=${id}:${(cycle?.k ?? 0) + 1}&b=${id}`;
+    let h = compareLink(`a=${id}:${(cycle?.k ?? 0) + 1}&b=${id}`);
     if (!tview?.key) return h;
     h += `&type=${encodeURIComponent(tview.key)}`;
     const begin = phasesRes?.profile?.types.find((t) => t.name === tview.key)?.begin;
     if (begin && tview.kind !== 'wake') h += `&align=${encodeURIComponent(`phase:${begin}`)}`;
     return h;
   });
-  /** Awake | Whole only makes sense for a whole wake. */
-  const canAwake = $derived(tview?.kind === 'wake');
+  /** Awake | Whole only makes sense for a whole wake, and needs the current to know which phase is the sleep. Without it
+   *  one of the cycle's own phases can be shown instead. */
+  const canAwake = $derived(tview?.kind === 'wake' && cur);
+  let onlyPhase = $state<number | null>(null);
+  const phasesThere = $derived(cur ? [] : rules.map((r, rule) => ({ rule, name: r.name })).filter((p) => insts.some((c) => c.phases.some((x) => x.rule === p.rule))));
+  /** Seconds of the shown part of a cycle: the picked phase when it has it, else the whole. */
+  function partOf(c: (typeof insts)[number]): [number, number] {
+    const ps = !cur && onlyPhase != null ? c.phases.filter((p) => p.rule === onlyPhase) : [];
+    return ps.length ? [ps[0].t, ps[ps.length - 1].end_t] : [c.t0, c.t1];
+  }
 
   function goCycle(i: number) {
     const c = insts[i];
@@ -435,19 +491,16 @@
     phaseMode = 'cycle';
     // Awake: up to its sleep phase (the last one, for a period).
     const sleep = canAwake ? [...c.phases].reverse().find((p) => p.rule === sleepRule) : undefined;
-    const end = awakeOnly && sleep ? sleep.t : c.t1;
-    const pad = Math.max(tview?.kind === 'stretch' ? 0.005 : 0.05, (end - c.t0) * 0.03);
+    const [from, to] = partOf(c);
+    const end = awakeOnly && sleep ? sleep.t : to;
+    const pad = Math.max(tview?.kind === 'stretch' ? 0.005 : 0.05, (end - from) * 0.03);
     // Up to the cycle's end: the next wake starts right there, so no padding on that side (it would show it).
-    setView({ a: c.t0 - pad, b: end >= c.t1 ? c.t1 : end + pad }, true, true);
+    setView({ a: from - pad, b: end >= c.t1 ? c.t1 : end + pad }, true, true);
     cycleSel = i;
   }
 
   function ruleFromLine(line: LiveLine): DraftRule {
-    const msg = splitLevel(line.text).msg.trim();
-    const words = msg.replace(/[^A-Za-z ]+/g, ' ').trim().split(/\s+/).slice(0, 3).join(' ');
-    const rule = /\d/.test(msg)
-      ? { name: words || 'New phase', color: '', match: 'regex' as const, pattern: msg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\d+/g, '\\d+'), snap: false }
-      : { name: words || 'New phase', color: '', match: 'contains' as const, pattern: msg, snap: false };
+    const rule = ruleOf(line.text);
     // Insert after the phase this line falls in (rules are in time order).
     let insertAt = rules.length;
     const t = line.x;
@@ -462,7 +515,7 @@
     void version;
     if (!selected || selected.x == null) return null;
     const i = indexAt(tx, selected.x);
-    return { x: selected.x, title: `${fmtSessionTime(selected.x, 1)} · ${fmtAmps(i >= 0 ? tavg[i] : null)}`, text: selected.text };
+    return { x: selected.x, title: cur ? `${fmtSessionTime(selected.x, 1)} · ${fmtAmps(i >= 0 ? tavg[i] : null)}` : fmtSessionTime(selected.x, 1), text: selected.text };
   });
 
   const sourceText = $derived.by(() => {
@@ -487,14 +540,15 @@
   async function remove() {
     try {
       await api.deleteSession(id);
-      location.hash = '#/sessions';
+      location.hash = router.projectId != null ? tabHref(router.projectId, 'sessions') : '#/';
     } catch (err) {
       error = (err as Error).message;
     }
   }
 
   const avg = $derived(s?.avg_current_a ?? null);
-  const rawText = $derived(s ? Object.entries(s.raw).map(([k, v]) => `${k} ${fmtBytes(v.bytes)}`).join(' · ') || 'no raw data' : '');
+  const rawText = $derived(s && cur ? Object.entries(s.raw).map(([k, v]) => `${k} ${fmtBytes(v.bytes)}`).join(' · ') || 'no raw data' : '');
+  const mainLines = $derived(s?.log_sources.find((x) => x.main)?.lines ?? 0);
   const gapCount = $derived(s?.events.gap ?? 0);
 </script>
 
@@ -503,7 +557,7 @@
   {#if s}
     <div class="titlebar">
       <div class="title">
-        <div class="crumb"><a href="#/sessions">Sessions</a> / #{s.id}</div>
+        <div class="crumb"><a href={router.projectId != null ? tabHref(router.projectId, 'sessions') : '#/'}>Sessions</a> / #{s.id}</div>
         {#if editing}
           <form class="edit" onsubmit={saveEdit}>
             <input class="input" type="text" bind:value={editName} aria-label="Session name" />
@@ -512,17 +566,20 @@
             <button class="btn ghost" type="button" onclick={() => (editing = false)}>Cancel</button>
           </form>
         {:else}
-          <h1>{s.name} <span class="badge {s.kind}">{s.kind}</span>
+          <h1>{s.name} {#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{:else}<span class="badge mod">without current</span>{/if}
             {#if s.status === 'running'}<span class="badge rec">recording</span>{/if}
             {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
             {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
           </h1>
-          <div class="meta">{#if s.device_name}{s.device_name} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)} · {voltage}{s.notes ? ` · ${s.notes}` : ''}</div>
+          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name && s.revision_name !== s.project_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{voltage ? ` · ${voltage}` : ''}{s.notes ? ` · ${s.notes}` : ''}</div>
         {/if}
       </div>
       {#if !editing}
-        <button class="btn ghost" type="button" onclick={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }}>Phase rules{phasesRes?.profile ? `: ${phasesRes.profile.name}` : ''}</button>
+        <button class="btn ghost" type="button" disabled={!canEditRules} title={canEditRules || !phasesRes ? '' : 'Move the session to a project first: the rules are a project’s'}
+          onclick={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }}>Phase rules</button>
         <button class="btn ghost" type="button" onclick={() => { editName = s?.name ?? ''; editNotes = s?.notes ?? ''; editing = true; }}>Edit name / notes</button>
+        <button class="btn ghost" type="button" aria-expanded={moving} disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop the recording first' : 'Move it to another project, revision or controller'}
+          onclick={() => (moving = !moving)}>Move…</button>
         {#if confirmDelete}
           <span class="confirm">Delete for good? <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
         {:else}
@@ -531,26 +588,34 @@
       {/if}
     </div>
 
+    {#if moving}<MoveSession session={s} onclose={() => (moving = false)} />{/if}
+
     <section class="kpis" aria-label="Summary">
+      {#if cur}
       <div class="kpi"><div class="label">Average current</div><div class="value">{fmtAmps(avg)}</div><div class="sub">whole session</div></div>
-      <div class="kpi"><div class="label">Charge</div><div class="value">{fmtCharge(s.charge_c)}</div><div class="sub">{(s.charge_c / 3.6).toFixed(2)} mAh</div></div>
+      <div class="kpi"><div class="label">Charge</div><div class="value">{fmtCharge(s.charge_c)}</div><div class="sub">{((s.charge_c ?? 0) / 3.6).toFixed(2)} mAh</div></div>
+      {:else}
+      <div class="kpi"><div class="label">Recorded</div><div class="value">{s.recorded.join(', ') || '–'}</div><div class="sub">no current was recorded</div></div>
+      <div class="kpi"><div class="label">Typical cycle</div><div class="value">{allStats?.duration_s.typical != null ? fmtSpan(allStats.duration_s.typical) : '–'}</div>
+        <div class="sub">{allStats?.duration_s.p10 != null && allStats.duration_s.p90 != null ? `most ${fmtSpan(allStats.duration_s.p10)} – ${fmtSpan(allStats.duration_s.p90)}` : 'no complete cycles'}</div></div>
+      {/if}
       {#if phasesRes?.cycles.length && allStats}
       <div class="kpi">
         <div class="label">Cycles</div><div class="value">{phasesRes.cycles.length}</div>
-        <div class="sub">{#if wakeTypes.length}{wakeTypes.map((v) => `${v.instances.length} ${v.name}`).join(' · ')}{:else}{allStats.usable} complete · {fmtSpan(allStats.duration_s.mean ?? 0)} · {fmtCharge(allStats.charge_c.mean)} each{/if}</div>
+        <div class="sub">{#if wakeTypes.length}{wakeTypes.map((v) => `${v.instances.length} ${v.name}`).join(' · ')}{:else}{allStats.usable} complete · {fmtSpan(allStats.duration_s.mean ?? 0)}{cur ? ` · ${fmtCharge(allStats.charge_c.mean)}` : ''} each{/if}</div>
         {#if wokenBy.length}<div class="sub" title="What woke the board, from its log (phase profile: wake reason line)">woken by: {wokenBy.map(([r, n]) => `${n} ${r}`).join(' · ')}</div>{/if}
       </div>
-      {:else}
+      {:else if cur}
       <div class="kpi">
         <div class="label">Wakes</div><div class="value">{wakes.length}</div>
-        <div class="sub">{total?.wakes.avg_duration_s ? `${total.wakes.avg_duration_s.toFixed(1)} s · ${fmtCharge(total.wakes.avg_charge_c)} each · ${(total.wakes.charge_share * 100).toFixed(0)} % of charge` : 'current above the wake threshold'}</div>
+        <div class="sub">{total?.wakes.avg_duration_s ? `${total.wakes.avg_duration_s.toFixed(1)} s · ${fmtCharge(total.wakes.avg_charge_c)} each · ${((total.wakes.charge_share ?? 0) * 100).toFixed(0)} % of charge` : 'current above the wake threshold'}</div>
       </div>
       {/if}
-      <div class="kpi">
-        <div class="label">Battery</div>
-        <div class="value">{avg ? fmtLife(settings.batteries.selected_mah / (avg * 1000)) : '–'}</div>
-        <div class="sub"><BatteryPicker /> at the session average</div>
-      </div>
+      {#if cur}<div class="kpi">
+        <div class="label">Battery{s.battery ? ` (${s.battery.capacity_mah} mAh)` : ''}</div>
+        <div class="value">{fmtLife(batteryHours(s.battery, avg))}</div>
+        <div class="sub">{#if !s.battery && s.project_id != null}<a href={tabHref(s.project_id, 'hardware', s.revision_id)}>Set a battery</a>{:else}<span title={s.battery ? batteryText(s.battery) : undefined}>at the session average</span>{/if}</div>
+      </div>{/if}
       {#if flashes.length}
         {@const lastFlash = flashes[flashes.length - 1]}
         <div class="kpi"><div class="label">Firmware</div>
@@ -568,7 +633,7 @@
             <span class="sub bad">{resets.groups.slice(0, 3).map(resetText).join(' · ')}{resets.groups.length > 3 ? ` · +${resets.groups.length - 3} more` : ''}</span>
           </button>
         {/if}
-        <div class="sub">{rawText} · {s.uart_lines} log lines</div>
+        <div class="sub">{rawText ? `${rawText} · ` : ''}{mainLines} log lines</div>
         {#if s.modules?.analyzer}{@const u = s.modules.analyzer}<div class="sub">bus: {u.messages} messages{u.windows || u.missed ? ` · ${u.windows} stretches decoded${u.missed ? `, ${u.missed} missed` : ''}` : ''}</div>{/if}</div>
     </section>
 
@@ -583,14 +648,16 @@
           </label>
         {/if}
       </div>
-      <CurrentChart x={ox} mn={omn} mx={omx} avg={oavg} version={oversion} log={true} showAvg={false} selection={wholeView ? null : view} highlights={flashHighlights}
+      {#if cur}<CurrentChart x={ox} mn={omn} mx={omx} avg={oavg} version={oversion} log={true} showAvg={false} selection={wholeView ? null : view} highlights={flashHighlights}
         onselect={(r) => setView(r)} height={110} xLabel={(v) => fmtSessionTime(v, duration)} label="Peak current over the whole session"
         bands={overviewBands} bandStyle="ticks" alerts={resetTimes} />
+      {:else}<TimelineStrip rows={[{ label: 'phases', spans: overviewBands }]} view={{ a: 0, b: Math.max(duration, 0.001) }} selection={wholeView ? null : view}
+        highlights={flashHighlights} alerts={resetTimes} onselect={(r) => setView(r)} xLabel={(v) => fmtSessionTime(v, duration)} label="Phases over the whole session" />{/if}
     </section>
 
     <div class="body">
       <div class="left">
-      <section class="panel main" aria-label="Current">
+      <section class="panel main" aria-label={cur ? 'Current' : 'Timeline'}>
         <!-- Row 1: what range you're looking at — by time, or by cycle -->
         <div class="panel-head">
           {#if cycles.length}
@@ -601,13 +668,19 @@
           {/if}
           {#if rangeMode === 'cycle' && cycles.length}
             <button class="btn small ghost icon" type="button" aria-label="Previous cycle" disabled={(cycleIdx ?? 0) <= 0} onclick={() => goCycle((cycleIdx ?? 1) - 1)}>‹</button>
-            <h2 class="mono">{tview?.key ? tview.name : 'Cycle'} {insts.length ? (cycleIdx ?? 0) + 1 : 0} / {insts.length}{#if cycle && !cycle.ok}<span class="warn inc" title="Incomplete cycle: it contains a gap, or it was cut off by the end of the session" aria-label="incomplete cycle"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3l10 18H2z"></path><path d="M12 10v5M12 18v.5"></path></svg></span>{/if}
+            <h2 class="mono">{tview?.key ? tview.name : 'Cycle'} {insts.length ? (cycleIdx ?? 0) + 1 : 0} / {insts.length}{#if cycle && !cycle.ok}<span class="warn inc" title="Incomplete cycle: it contains a gap, the board's power was switched in it, or it was cut off by the end of the session" aria-label="incomplete cycle"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3l10 18H2z"></path><path d="M12 10v5M12 18v.5"></path></svg></span>{/if}
               <span class="muted">· {fmtSessionTime(view.a, span)} ({fmtSpan(span)})</span></h2>
             <button class="btn small ghost icon" type="button" aria-label="Next cycle" disabled={(cycleIdx ?? -1) >= insts.length - 1} onclick={() => goCycle((cycleIdx ?? -1) + 1)}>›</button>
             <select class="typesel" value={typeKey} onchange={(e) => { const el = e.target as HTMLSelectElement; setType(el.value); el.value = typeKey; }} aria-label="Cycle type" title="Which cycles to step through and average">
               {#each views as v (v.key)}<option value={v.key} disabled={!!v.error}>{v.name} ({v.key ? v.instances.length : usable(v).length}){v.error ? ' – needs fixing' : ''}</option>{/each}
               <option value="__edit">Edit types…</option>
             </select>
+            {#if phasesThere.length > 1}
+              <select class="typesel" value={onlyPhase ?? ''} onchange={(e) => { const v = (e.target as HTMLSelectElement).value; onlyPhase = v === '' ? null : Number(v); goCycle(cycleIdx ?? 0); }} aria-label="Part of the cycle" title="Show the whole cycle or one of its phases">
+                <option value="">Whole cycle</option>
+                {#each phasesThere as p (p.rule)}<option value={p.rule}>{p.name}</option>{/each}
+              </select>
+            {/if}
             {#if canAwake}
               <div class="seg" role="group" aria-label="Part of the cycle">
                 <button type="button" aria-pressed={awakeOnly} onclick={() => { awakeOnly = true; goCycle(cycleIdx ?? 0); }}>Awake</button>
@@ -634,26 +707,29 @@
           {/if}
         </div>
         <!-- Row 2: how it's drawn -->
-        <div class="dispbar">
-          <div class="seg" role="group" aria-label="Scale">
+        {#if cur || cycles.length}<div class="dispbar">
+          {#if cur}<div class="seg" role="group" aria-label="Scale">
             <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
             <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
-          </div>
+          </div>{/if}
           {#if cycles.length}
-            <div class="seg" role="group" aria-label="How to show phases">
+            {#if cur}<div class="seg" role="group" aria-label="How to show phases">
               <button type="button" aria-pressed={phaseStyle === 'bands'} onclick={() => setPhaseStyle('bands')}>Bands</button>
               <button type="button" aria-pressed={phaseStyle === 'lines'} onclick={() => setPhaseStyle('lines')}>Lines</button>
               <button type="button" aria-pressed={phaseStyle === 'off'} onclick={() => setPhaseStyle('off')}>No phases</button>
-            </div>
+            </div>{/if}
             <span class="legend-ph">
               {#each rules as r, i (i)}<span><i style:background={r.color}></i>{r.name}</span>{/each}
             </span>
           {/if}
-        </div>
+        </div>{/if}
         {#if selection}
           <div class="sel-bar" aria-live="polite">
             <strong class="mono">Selection {fmtSpan(selection.b - selection.a)}</strong>
-            {#if selStats}
+            {#if !cur}
+              <span class="mono">{plural(lines.filter((l) => l.x != null && l.x >= selection!.a && l.x < selection!.b).length, 'log line')}</span>
+              {#if rules.length}<span class="mono">{plural(cycles.filter((c) => c.t >= selection!.a && c.t < selection!.b).length, 'cycle start')}</span>{/if}
+            {:else if selStats}
               <span class="mono">average {fmtAmps(selStats.mean_a)}</span>
               <span class="mono">charge {fmtCharge(selStats.charge_c)}</span>
               <span class="mono">peak {fmtAmps(selStats.max_a)}</span>
@@ -666,31 +742,35 @@
           </div>
         {/if}
         <div class="chartwrap">
-          <CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
+          {#if cur}<CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} {gaps} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
             onselect={select} height={420} xLabel={(v) => fmtSessionTime(v, span)} label="Current in the selected time range" onscale={(sc) => (scale = sc)} />
+          {:else}<TimelineStrip rows={stripRows} view={{ a: view.a, b: Math.max(view.b, view.a + 0.001) }} {version} {selection} onselect={select} alerts={resetTimes}
+            highlights={[...flashHighlights, ...busHighlights]} {cursor} xLabel={(v) => fmtSessionTime(v, span)} label="Phases and log lines in the selected time range" onscale={(sc) => (scale = sc)} rowH={34} />{/if}
           {#if lanes.length}<ChipLanes {lanes} {scale} windows={laneWindows} lit={busShade} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in view" />{/if}
         </div>
         <div class="legend">
-          <button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
-          <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>
-          <span><i class="sw tick"></i>log line</span>
+          {#if cur}<button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
+          <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>{/if}
+          <span><i class="sw tick" class:acc={!cur}></i>log line</span>
+          {#if gaps.length}<span><i class="sw hatch"></i>log lines missing</span>{/if}
           {#if hasBus}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
-          {#if viewStats}<span class="mono">on screen: {fmtAmps(viewStats.mean_a)} · {fmtCharge(viewStats.charge_c)} · peak {fmtAmps(viewStats.max_a)}</span>{/if}
-          <span class="faint">{sourceText}{loading ? ' · loading…' : ''}</span>
+          {#if cur && viewStats}<span class="mono">on screen: {fmtAmps(viewStats.mean_a)} · {fmtCharge(viewStats.charge_c)} · peak {fmtAmps(viewStats.max_a)}</span>{/if}
+          <span class="faint">{cur ? sourceText : ''}{loading ? ' · loading…' : ''}</span>
           {#if trace?.raw_available === false}<span class="warn">no raw data stored here (soak keeps raw only around wakes)</span>{/if}
           <span class="faint">· drag to select · click a log line for the cursor · right-click it to start a phase</span>
         </div>
       </section>
+      {#each wireWarnings as w (w)}<p class="wirewarn" role="note">{w}</p>{/each}
       {#if hasBus}<BusPanel source={busSource} />{/if}
       {#if phasesRes?.profile && tview}
-        <PhaseTable result={phasesRes} view={tview} current={cycle} mode={phaseMode} onmode={(m) => (phaseMode = m)} sid={id}
+        <PhaseTable charged={cur} result={phasesRes} view={tview} current={cycle} mode={phaseMode} onmode={(m) => (phaseMode = m)} sid={id}
           ongo={(i) => { if (rangeMode !== 'cycle') setRangeMode('cycle'); goCycle(i); document.querySelector('.panel.main')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }} />
       {/if}
       </div>
 
       <aside class="side">
         <div class="logwrap">
-          <LogPanel {lines} selected={selected?.seq ?? null} onselect={(l) => (selected = selected?.seq === l.seq ? null : l)}
+          <LogPanel lines={shownLines} selected={selected?.seq ?? null} onselect={pickLine}
             oncontext={(l, e) => (ctx = { x: e.clientX, y: e.clientY, line: l })}
             timeOf={(l) => fmtSessionTime(l.x ?? 0, 0.5)} follow={false}
             status={`${lines.length}${linesCapped ? ' (first 2000, zoom in for more)' : ''} lines in view`} empty="No log lines in this range" alerts={resetTimes} />
@@ -699,18 +779,18 @@
         <section class="panel events" aria-label="Events">
           <div class="panel-head">
             <h2>Events</h2>
-            <div class="seg" role="group" aria-label="Event type">
+            {#if cur}<div class="seg" role="group" aria-label="Event type">
               <button type="button" aria-pressed={eventTab === 'wake'} onclick={() => (eventTab = 'wake')}>Wakes ({wakes.length})</button>
               <button type="button" aria-pressed={eventTab === 'other'} onclick={() => (eventTab = 'other')}>Other ({otherRows.length}){#if resets.count}<span class="bad"> ⚠</span>{/if}</button>
-            </div>
+            </div>{/if}
             <span class="spacer"></span>
-            {#if eventTab === 'wake'}
+            {#if shownEvents === 'wake'}
               <button class="btn small ghost icon" type="button" aria-label="Previous wake" onclick={() => stepWake(-1)}>‹</button>
               <button class="btn small ghost icon" type="button" aria-label="Next wake" onclick={() => stepWake(1)}>›</button>
             {/if}
           </div>
           <div class="evlist mono">
-            {#if eventTab === 'wake'}
+            {#if shownEvents === 'wake'}
               {#each wakes as e (e.id)}
                 <button type="button" class="ev" class:inview={e.t >= view.a && e.t <= view.b} onclick={() => showEvent(e)}>
                   <span class="t">{fmtSessionTime(e.t, 10)}</span>
@@ -745,7 +825,7 @@
                   {@const e = r.e}
                   <button type="button" class="ev" class:inview={e.t >= view.a && e.t <= view.b} onclick={() => showEvent(e)}>
                     <span class="t">{fmtSessionTime(e.t, 10)}</span>
-                    <span class="kind">{e.kind}</span><span class="muted">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''} {e.data.reason ?? ''}</span>
+                    <span class="kind">{e.kind.replaceAll('_', ' ')}</span><span class="muted why">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''}{e.kind === 'log_gap' ? ` · ${str(e.data.label)}:` : ''} {e.data.reason ?? (e.data.skipped ? `${str(e.data.skipped)} not stored` : '')}</span>
                   </button>
                 {/if}
               {:else}
@@ -754,22 +834,22 @@
             {/if}
           </div>
         </section>
-        {#if s.config.battery}
+        {#if cur && s.config.battery}
           <BatteryPanel {id} duration={s.duration_s} battery={s.config.battery as BatteryForm} startMv={(s.config.voltage_mv as number | null) ?? null} {wakes} />
         {/if}
-        {#if allStats && views.length}<WhatIf result={phasesRes!} sid={id} />{/if}
+        {#if cur && allStats && views.length}<WhatIf result={phasesRes!} sid={id} battery={s.battery} project={s.project_id ?? null} />{/if}
       </aside>
     </div>
 
     {#if ctx}
       {@const c = ctx}
       <div class="ctx popover" role="menu" style:left="{Math.min(c.x, innerWidth - 260)}px" style:top="{c.y}px" use:outsideClose={() => (ctx = null)}>
-        <button type="button" role="menuitem" onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
+        <button type="button" role="menuitem" disabled={!canEditRules} onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
         <button type="button" role="menuitem" onclick={() => { selected = c.line; ctx = null; }}>Put the cursor here</button>
       </div>
     {/if}
-    {#if rulesOpen}
-      <RulesEditor sessionId={id} profileId={phasesRes?.profile?.id ?? null} {draft} tab={rulesTab} onclose={() => (rulesOpen = false)}
+    {#if rulesOpen && canEditRules}
+      <RulesEditor sessionId={id} profileId={phasesRes!.profile!.id} {draft} tab={rulesTab} onclose={() => (rulesOpen = false)}
         onsaved={() => { rulesOpen = false; draft = null; void loadPhases(); }} />
     {/if}
   {:else if !error}
@@ -778,79 +858,85 @@
 </div>
 
 <style>
-  .typesel { min-height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 8px; font: inherit; font-size: 13px; max-width: 220px; }
+  .typesel { min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 8px; font: inherit; font-size: var(--fs-body); max-width: 220px; }
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
-  .banner.bad { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
+  .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .titlebar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
   .title { flex: 1 1 420px; min-width: 0; }
-  .crumb { font-size: 13px; color: var(--muted); }
+  .crumb { font-size: var(--fs-body); color: var(--muted); }
   .crumb a { color: var(--muted); }
-  h1 { margin: 4px 0 0; font-size: 22px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .meta { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  h1 { margin: 4px 0 0; font-size: var(--fs-title); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .meta { font-size: var(--fs-body); color: var(--muted); margin-top: 4px; }
+  .meta .board { color: var(--text); text-decoration: none; font-weight: 500; }
+  .meta .board:hover { text-decoration: underline; }
   .edit { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .edit .input { width: auto; flex: 1 1 200px; }
-  .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-  .badge.detail { color: var(--accent); background: var(--sel); }
-  .badge.soak { color: #a371f7; background: rgba(163, 113, 247, 0.14); }
+  .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-body); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill); font-size: var(--fs-small); font-weight: 600; }
+  .badge.detail { color: var(--cat-5); background: color-mix(in srgb, var(--cat-5) 12%, transparent); }
+  .badge.soak { color: var(--cat-1); background: color-mix(in srgb, var(--cat-1) 12%, transparent); }
   .badge.rec { color: var(--rec); background: var(--rec-bg); }
-  .badge.warn { color: var(--warn); background: rgba(227, 179, 65, 0.14); }
-  .badge.mod { color: var(--flash); background: var(--flash-bg); font-weight: 500; }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); }
+  .badge.mod { color: var(--muted); background: var(--raised); font-weight: 500; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .overview { padding: 8px 12px 6px 4px; }
   .ovhead { display: flex; align-items: center; gap: 10px; padding: 4px 10px 2px; }
-  .ovhead .check { min-height: 24px; font-size: 12px; color: var(--muted); }
+  .ovhead .check { min-height: 24px; font-size: var(--fs-small); color: var(--muted); }
   .ovhead .check input { width: 15px; height: 15px; }
-  .ovhead h2 { margin: 0; font-size: 14px; font-weight: 600; }
-  .ovhead span { font-size: 12px; }
+  .ovhead h2 { margin: 0; font-size: var(--fs-heading); font-weight: 600; }
+  .ovhead span { font-size: var(--fs-small); }
   .body { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
   .left { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .main { min-width: 0; display: flex; flex-direction: column; }
-  .dispbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .dispbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
   .inc { display: inline-flex; vertical-align: -1px; margin-left: 4px; }
-  .small { font-size: 12px; }
-  .legend-ph { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+  .small { font-size: var(--fs-small); }
+  .legend-ph { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--fs-small); color: var(--muted); }
   .legend-ph span { display: inline-flex; align-items: center; gap: 5px; }
-  .legend-ph i { width: 10px; height: 10px; border-radius: 2px; }
+  .legend-ph i { width: 10px; height: 10px; border-radius: var(--r-tag); }
   .ctx { position: fixed; z-index: 90; padding: 6px; display: flex; flex-direction: column; min-width: 220px; }
-  .ctx button { text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+  .ctx button { text-align: left; min-height: 36px; padding: 0 10px; border: 0; border-radius: var(--r-control); background: transparent; cursor: pointer; }
   .ctx button:hover, .ctx button:focus-visible { background: var(--sel); }
-  .main h2 { font-size: 14px; }
-  .sub-bar, .sel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .main h2 { font-size: var(--fs-heading); }
+  .sub-bar, .sel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
   .sub-bar { color: var(--muted); }
   .sel-bar { background: var(--sel); }
   .warn { color: var(--warn); }
+  .wirewarn { margin: 0; padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--warn); background: var(--warn-bg); }
   .bad { color: var(--rec); }
   .resets { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 0; margin: 2px 0 0; border: 0; background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit; }
   .resets .value { margin-top: 0; }
   .resets:hover .sub { text-decoration: underline; }
   .ev.reset .expl { overflow: hidden; text-overflow: ellipsis; }
   .chartwrap { padding: 8px 12px 0 4px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: 12px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
   .legend span, .toggle { display: inline-flex; align-items: center; gap: 6px; }
-  .toggle { border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font-size: 12px; }
+  .toggle { border: 1px solid var(--line); border-radius: var(--r-control); background: transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font-size: var(--fs-small); }
   .toggle[aria-pressed='false'] { opacity: 0.5; text-decoration: line-through; }
   .lanetog { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .lanetog input { margin: 0; accent-color: var(--accent); }
   .sw { display: inline-block; }
-  .sw.line { width: 16px; height: 2px; background: var(--trace); }
-  .sw.band { width: 16px; height: 10px; background: var(--trace-fill); }
+  .sw.line { width: 16px; height: 2px; background: var(--current); }
+  .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
+  .sw.hatch { width: 14px; height: 9px; background: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); }
+  .sw.tick.acc { background: var(--accent); }
   .side { flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .logwrap { display: flex; height: 460px; }
   .logwrap > :global(*) { flex: 1 1 0; }
   .events { display: flex; flex-direction: column; max-height: 360px; }
-  .evlist { overflow: auto; padding: 4px 0; font-size: 12px; }
-  .ev { display: grid; grid-template-columns: 84px minmax(70px, auto) minmax(60px, auto) 1fr; gap: 10px; white-space: nowrap; width: 100%; padding: 4px 14px; border: 0; background: transparent; text-align: left; cursor: pointer; font-family: var(--mono); font-size: 12px; }
-  .ev:hover { background: var(--panel2); }
+  .evlist { overflow: auto; padding: 4px 0; font-size: var(--fs-small); }
+  .ev { display: grid; grid-template-columns: 84px minmax(70px, auto) minmax(60px, auto) 1fr; gap: 10px; white-space: nowrap; width: 100%; padding: 4px 14px; border: 0; background: transparent; text-align: left; cursor: pointer; font-family: var(--mono); font-size: var(--fs-small); }
+  .ev .why { white-space: normal; grid-column: 3 / -1; }
+  .ev:hover { background: var(--raised); }
   .ev.inview { box-shadow: inset 3px 0 0 var(--accent); }
   .ev .t { color: var(--faint); }
   .kind { font-weight: 600; }
-  .kind.flash, .value.flash { color: var(--flash); }
-  .evflash { background: var(--flash-bg); }
+  .kind.flash, .value.flash { color: var(--firmware); }
+  .evflash { background: var(--firmware-bg); }
   .evflash.inview { box-shadow: inset 3px 0 0 var(--accent); }
   .evflash .ev:hover { background: transparent; }
-  .evmore { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 14px 8px 108px; font-family: var(--font); font-size: 12px; }
+  .evmore { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 14px 8px 108px; font-family: var(--font); font-size: var(--fs-small); }
   .flashkpi { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
   @media (max-width: 720px) { .evmore { padding-left: 14px; } }
   .empty { padding: 14px; color: var(--faint); font-family: var(--font); }

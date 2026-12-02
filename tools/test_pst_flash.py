@@ -210,5 +210,77 @@ class Send(unittest.TestCase):
         self.assertIn("401", err.getvalue())
 
 
+class BenchTracker(FakeTracker):
+    """An upload for a board that isn't on the bench: waits for the switch question, which the web UI answers."""
+    polls = 0
+
+    def do_POST(self):
+        if self.path.endswith("/answer"):
+            return self.reply({"id": 7, "status": "waiting_bench"})
+        if self.headers.get("Authorization") != "Bearer rp-token":
+            return self.reply({"detail": "upload token missing or wrong"}, 401)
+        BenchTracker.received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.reply({"id": 7, "status": "queued", "board": {"label": "Garden node · RP2040"}})
+
+    def do_GET(self):
+        BenchTracker.polls += 1
+        if BenchTracker.polls < 3:
+            return self.reply({"id": 7, "status": "waiting_bench", "log": [], "log_total": 0,
+                               "question": {"kind": "bench", "to": "Garden node · RP2040", "from": "Garden node · C6 #1",
+                                            "auto": False}})
+        self.reply({"id": 7, "status": "done", "log": ["The bench has Garden node · RP2040 now"], "log_total": 1,
+                    "power_cycled": False, "images": [{"skipped": False}]})
+
+
+class SendToAnotherBoard(unittest.TestCase):
+    def setUp(self):
+        BenchTracker.polls = 0
+        BenchTracker.received = []
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), BenchTracker)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_the_bench_question_is_printed(self):
+        u = pst_flash.Upload([(None, b"UF2" * 200, "firmware.uf2")], "rp2040", family="rp2")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(pst_flash.send(u, self.url, "rp-token", switch_bench="ask"), 0)
+        self.assertEqual(BenchTracker.received[0]["switch_bench"], "ask")
+        text = out.getvalue()
+        self.assertIn("Board: Garden node · RP2040", text)
+        self.assertEqual(text.count("but the bench has Garden node · C6 #1. [s] switch the bench"), 1)  # once
+
+    def test_switch_yes_is_sent_and_not_asked(self):
+        u = pst_flash.Upload([(None, b"UF2" * 200, "firmware.uf2")], "rp2040", family="rp2")
+        out = io.StringIO()
+        with redirect_stdout(out), unittest.mock.patch.object(BenchTracker, "do_GET", FakeTracker.do_GET):
+            self.assertEqual(pst_flash.send(u, self.url, "rp-token", switch_bench="yes"), 0)
+        self.assertEqual(BenchTracker.received[0]["switch_bench"], "yes")
+        self.assertNotIn("[s] switch", out.getvalue())
+
+    def test_the_questions_and_their_keys(self):
+        text, keys = pst_flash._question_text({"status": "waiting_bench", "question": {"to": "A · B", "from": None}})
+        self.assertIn("the bench has no board", text)
+        self.assertEqual(keys, {"s": "switch", "c": "cancel"})
+        text, keys = pst_flash._question_text({"status": "waiting_choice", "question": {"switching": True}})
+        self.assertNotIn("k", keys)  # switching the bench needs the recording stopped
+        self.assertEqual(pst_flash._question_text({"status": "waiting_choice", "question": {}})[1]["k"], "keep")
+
+
+class CommandLine(unittest.TestCase):
+    def test_token_and_switch_bench_options(self):
+        path = os.path.join(tempfile.mkdtemp(), "fw.uf2")
+        with open(path, "wb") as f:
+            f.write(pst_flash.bin_to_uf2(b"\x11" * 300, "rp2040"))
+        with unittest.mock.patch.object(pst_flash, "send", return_value=0) as send:
+            self.assertEqual(pst_flash.main([path, "--url", "http://t", "--token", "abc", "--switch-bench", "no"]), 0)
+        args = send.call_args[0]
+        self.assertEqual((args[2], args[-1]), ("abc", "no"))
+
+
 if __name__ == "__main__":
     unittest.main()

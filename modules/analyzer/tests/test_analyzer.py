@@ -114,6 +114,15 @@ def module(devices, data=b""):
     return TestClient(create_app(a, background=False)), a
 
 
+def test_edges_per_pin():
+    c, a = module([{"description": "fx2", "conn": None}], bytes([0b000, 0b001, 0b000, 0b101, 0b101]))
+    assert c.get("/edges").status_code == 409  # not streaming yet
+    a.check()
+    r = c.get("/edges").json()
+    assert {p: v["edges"] for p, v in r["pins"].items() if v["edges"]} == {"D0": 3, "D2": 1}
+    assert len(r["pins"]) == 8 and r["pins"]["D2"]["high"] and not r["pins"]["D1"]["high"]
+
+
 def test_streams_and_decodes_the_last_seconds():
     c, a = module(sigrok.parse_scan(FX2), i2c(SHT40_READ, idle=20000))
     a.values["samplerate_hz"] = 1_000_000
@@ -159,6 +168,15 @@ def test_settings_restart_the_stream_and_check_wiring():
     c.put("/settings", json={"enabled": False})
     assert a.streamer is None and c.get("/module").json()["health"]["detail"] == "switched off"
     assert c.post("/decode", json={"seconds": 1}).status_code == 409
+
+
+def test_it_provides_its_buses():
+    """The tracker learns from the manifest which event kinds are bus messages (no list of its own)."""
+    c, _a = module(sigrok.parse_scan(FX2), b"")
+    provides = c.get("/module").json()["provides"]
+    assert [(p["kind"], p["id"]) for p in provides] == [("bus", "i2c"), ("bus", "spi")]
+    kinds = {e["kind"] for e in c.get("/module").json()["events"]}
+    assert {p["id"] for p in provides} <= kinds  # each bus is an event kind it makes
 
 
 def test_a_broken_stream_scans_again():
@@ -343,3 +361,41 @@ def test_decode_button_goes_into_a_recording_only_when_it_doesnt_decode_itself(m
     a.values["record"] = "off"
     c.post("/decode", json={"seconds": 1})
     assert a.flags == [(True, False), (True, True)]
+
+
+def test_a_recording_without_current_is_decoded_whole(monkeypatch):
+    """No current, no wakes: "around each wake" decodes all of it (quiet stretches need no sigrok); off stays off."""
+    import pst_analyzer.follow as fw
+    monkeypatch.setattr(fw, "PIECE_S", 0.07)
+    sig = i2c(SHT40_READ, idle=100_000) + IDLE * 2
+    a, f, sent = follower(sig, monkeypatch)
+    f.step(rec(current=False))
+    assert [i["data"]["label"] for i in sent if i["kind"] == "i2c"] == ["0x44 W1", "0x44 R6"]
+    f.step(rec(current=False, stopped_t=1000.7, processed_t=1000.7))
+    wins = [i for i in sent if i["kind"] == "bus_window"]
+    assert wins[0]["t"] == 1000.0 and wins[-1]["end_t"] == pytest.approx(1000.7) and f.finished
+    assert f.status()["mode"] == "wakes"  # the setting itself is as it was
+    a, f, sent = follower(sig, monkeypatch)
+    f.step(rec(current=True))  # with current: only around its wakes, and there are none
+    assert sent == []
+    a, f, sent = follower(sig, monkeypatch, record="off")
+    f.step(rec(current=False))
+    assert sent == [] and f.session is None
+
+
+def test_what_came_before_the_stream_stopped_isnt_decoded_as_new(monkeypatch):
+    """The ring keeps the samples of the run before; their times went with it, and they'd be decoded again at wrong ones."""
+    sig = i2c(SHT40_READ, idle=100_000) + IDLE
+    import pst_analyzer.follow as fw
+    monkeypatch.setattr(fw, "PIECE_S", 0.07)
+    a, f, sent = follower(sig, monkeypatch, record="all")
+    f.step(rec())
+    assert len([i for i in sent if i["kind"] == "i2c"]) == 2
+    s = a.streamer
+    sent.clear()
+    s.timing, s.ring.base = Timing(1_000_000), s.ring.end  # the stream is back 5 s later (Streamer._run)
+    s.ring.end += 1
+    s.timing.observe(1005.0, s.ring.end)
+    f.step(rec(processed_t=1005.6))
+    assert [i["kind"] for i in sent] == ["bus_window"] and "left" in sent[0]["data"]["missed"]
+    assert sent[0]["t"] == pytest.approx(1000.35, abs=0.08) and sent[0]["end_t"] == pytest.approx(1005.0, abs=1e-3)

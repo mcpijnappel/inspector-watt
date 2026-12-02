@@ -31,7 +31,28 @@ jobs:
       - run: docker build --target test -t test-${{ strategy.job-index }} ${{ matrix.service }}
       - run: docker run --rm test-${{ strategy.job-index }}
 
-  # tools/pst_flash.py runs on the user's machine: test it on the oldest and newest Python it supports
+  # The api's migrations build the whole schema on an empty database (the stock TimescaleDB image), and the
+  # tests that need a real one (Scratch)
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: timescale/timescaledb:2.30.2-pg18
+        env:
+          POSTGRES_PASSWORD: t
+          TIMESCALEDB_TELEMETRY: "off"
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --target test -t test-migrations api
+      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres test-migrations pytest -q tests/test_migrations.py tests/test_scratch.py tests/test_batteries.py tests/test_project_rules.py tests/test_no_current.py tests/test_removal.py tests/test_wiring.py tests/test_pins.py tests/test_pin_points.py
+      # what capture writes, with the api's schema
+      - run: docker build --target test -t test-store capture
+      - run: docker run --rm --network host -e TEST_DATABASE_URL=postgresql://postgres:t@localhost:5432/postgres -e MIGRATIONS=/migrations -v "$PWD/api/src/api/migrations:/migrations:ro" test-store pytest -q tests/test_store_db.py
+
+  # tools/pst_flash.py runs on the user's machine: test it on the oldest and newest Python it supports. So does
+  # host-setup/setup.sh (as root, in a container). The stand-alone compose file is made from compose.yaml.
   tools:
     runs-on: ubuntu-latest
     steps:
@@ -40,6 +61,13 @@ jobs:
           for v in 3.8 3.13; do
             docker run --rm -v "$PWD/tools:/t:ro" -w /t python:$v-slim python -m unittest discover -s /t
           done
+      - run: |
+          for sh in dash bash; do
+            docker run --rm -e THROWAWAY=1 -e TEST_SH=$sh -v "$PWD/host-setup:/h:ro" python:3.13-slim python -m unittest discover -s /h
+          done
+      - run: |
+          python3 host-setup/standalone.py --check
+          docker compose -f host-setup/compose.standalone.yaml config -q
 
   frontend:
     runs-on: ubuntu-latest
@@ -55,10 +83,11 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run check
+      - run: npm test
       - run: npm run build
 
   images:
-    needs: [test, tools, frontend]
+    needs: [test, migrations, tools, frontend]
     # Only the public repository publishes; the private one (same files) just runs the tests.
     if: >-
       github.repository == 'mcpijnappel/inspector-watt' && github.event_name == 'push' &&
@@ -99,8 +128,11 @@ jobs:
         with:
           context: ${{ matrix.context }}
           target: ${{ matrix.target }}
-          # the web image offers tools/pst_flash.py (the upload client) as a download
-          build-contexts: ${{ matrix.name == 'web' && 'tools=tools' || '' }}
+          # the web image offers tools/pst_flash.py (the upload client), host-setup/setup.sh and the stand-alone
+          # compose file as downloads
+          build-contexts: |
+            ${{ matrix.name == 'web' && 'tools=tools' || '' }}
+            ${{ matrix.name == 'web' && 'hostsetup=host-setup' || '' }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

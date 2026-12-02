@@ -508,6 +508,12 @@ BUILT_IN: list[dict] = [
     _basic("VL53L0X", "STMicroelectronics", "Time-of-flight distance", "sensor", [0x29],
            "ST VL53L0X datasheet DS11555, rev. 6 (June 2024)", "https://www.st.com/resource/en/datasheet/vl53l0x.pdf",
            "0x29 is the default (0x52 as an 8-bit address); software can change it.", tags=('distance',)),
+    _basic("LSM6DS3TR-C", "STMicroelectronics", "Accelerometer and gyroscope", "sensor", [0x6A, 0x6B],
+           "ST LSM6DS3TR-C datasheet DocID030071, rev. 3 (May 2017)",
+           "https://files.seeedstudio.com/wiki/XIAO-BLE/ST_LSM6DS3TR_Datasheet.pdf",
+           "Address 0x6A with SDO/SA0 low, 0x6B with it high. WHO_AM_I (0x0F) reads 0x6A. SPI: bit 7 of the first byte "
+           "= read, up to 10 MHz; register auto-increment is CTRL3_C IF_INC, not an address bit. On the XIAO nRF52840 "
+           "Sense, nRF54 Sense and STM32C5 boards.", {"read_bit": 0x80, "max_hz": 10_000_000}, tags=('acceleration', 'rotation')),
     _basic("MPU-6050", "TDK InvenSense", "Accelerometer and gyroscope", "sensor", [0x68, 0x69],
            "InvenSense MPU-6000/MPU-6050 product specification PS-MPU-6000A-00, revision 3.1",
            "https://cdn.sparkfun.com/datasheets/Components/General%20IC/PS-MPU-6000A.pdf",
@@ -570,12 +576,13 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
         return agent
 
     async def used() -> dict[str, list[str]]:
-        """Chip type name (lower case) -> the boards that use it."""
+        """Chip type name (lower case) -> the project revisions that use it ("Garden node · Rev B")."""
         out: dict[str, list[str]] = {}
-        for d in await q_all("SELECT name, bus_chips FROM devices ORDER BY id"):
-            for c in (d["bus_chips"] or {}).values():
-                if c.get("type"):
-                    out.setdefault(c["type"].lower(), []).append(d["name"])
+        for d in await q_all("SELECT p.name || ' · ' || r.name AS name, r.sensors FROM revisions r "
+                             "JOIN projects p ON p.id = r.project_id ORDER BY p.id, r.id"):
+            for c in d["sensors"] or []:
+                if c.get("chip"):
+                    out.setdefault(c["chip"].lower(), []).append(d["name"])
         return out
 
     def row(r: dict, boards: dict) -> dict:
@@ -606,7 +613,7 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
     @app.put("/api/chips/{cid:int}")
     async def update_chip(cid: int, body: ChipIn, request: Request):
         """A person's edit counts as checked; an agent's edit makes it "not checked" again. A new name is followed
-        on every board that uses the chip."""
+        on every project revision that uses the chip."""
         agent = await may_write(request)
         old = await q_one("SELECT name FROM chip_types WHERE id = %s", (cid,))
         if old is None:
@@ -618,11 +625,11 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
                         f"updated_at = now() WHERE id = %s RETURNING {COLS}",
                         (body.name, Jsonb(table(body)), "agent" if agent else "you", agent, not agent, cid))
         if old["name"] != body.name:
-            for d in await q_all("SELECT id, bus_chips FROM devices"):
-                chips = d["bus_chips"] or {}
-                hit = {k: {**c, "type": body.name} for k, c in chips.items() if (c.get("type") or "").lower() == old["name"].lower()}
-                if hit:
-                    await q_one("UPDATE devices SET bus_chips = %s WHERE id = %s RETURNING id", (Jsonb({**chips, **hit}), d["id"]))
+            for d in await q_all("SELECT id, sensors FROM revisions"):
+                parts = d["sensors"] or []
+                if any((c.get("chip") or "").lower() == old["name"].lower() for c in parts):
+                    parts = [{**c, "chip": body.name} if (c.get("chip") or "").lower() == old["name"].lower() else c for c in parts]
+                    await q_one("UPDATE revisions SET sensors = %s WHERE id = %s RETURNING id", (Jsonb(parts), d["id"]))
         return row(r, await used())
 
     @app.post("/api/chips/{cid:int}/check")

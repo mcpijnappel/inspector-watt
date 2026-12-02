@@ -22,6 +22,7 @@ from .chips import evaluate
 RESYNC_GAP_S = 2.0
 CMD_ANSWER_S = 0.1  # a command's answer comes within this
 SPI_KEY = "spi"
+UART_KEY = "uart"  # frames of the analyzer's UART pin when it's used as a bus (a GPS, …)
 
 
 def hx(b: list[int] | None) -> str:
@@ -114,6 +115,10 @@ def to_items(events: list[dict], switches: set[int], spi: dict | None = None) ->
             else:
                 out.append({**base, "kind": "spi", "mosi": mosi, "miso": miso})
             continue
+        if e["kind"] == "uart":
+            out.append({**base, "key": UART_KEY, "addr": None, "port": None, "nack": False, "kind": "uart",
+                        **{k: d[k] for k in ("text", "hex") if d.get(k)}})
+            continue
         if e["kind"] != "i2c" or _is_switch_write(e, switches):
             continue
         a, parts, nack = d.get("addr") or 0, _parts(e), bool(d.get("nack"))
@@ -189,7 +194,7 @@ def name_items(items: list[dict], chips: dict, library: dict[str, dict], switche
                 return next(iter(names))
         if body:
             return body.get("name", "")
-        return "SPI" if key == SPI_KEY else f"0x{addr or 0:02X}"
+        return {SPI_KEY: "SPI", UART_KEY: "UART"}.get(key) or f"0x{addr or 0:02X}"
 
     out = []
     for it in items:
@@ -197,7 +202,7 @@ def name_items(items: list[dict], chips: dict, library: dict[str, dict], switche
         body = type_of(key, addr)
         m = {"t_s": round(it["t"], 6), "chip": name_of(key, addr, body),
              **({"type": body["name"]} if body and body.get("name") else {}),
-             "at": key if key == SPI_KEY else (f"m:0x{addr:02X}" if it["port"] is None else f"port {it['port']}:0x{addr:02X}"),
+             "at": key if key in (SPI_KEY, UART_KEY) else (f"m:0x{addr:02X}" if it["port"] is None else f"port {it['port']}:0x{addr:02X}"),
              "kind": it["kind"]}
         if it.get("nack"):
             m["nack"] = True
@@ -222,6 +227,9 @@ def name_items(items: list[dict], chips: dict, library: dict[str, dict], switche
         for k, label in (("w", "wrote"), ("r", "read"), ("mosi", "mosi"), ("miso", "miso")):
             if it.get(k):
                 m[label] = hx(it[k])
+        for k in ("text", "hex"):  # a UART frame: as it came
+            if it.get(k):
+                m[k] = it[k]
         if it.get("wait_ms") is not None:
             m["wait_ms"] = it["wait_ms"]
         if not m.get("values"):
@@ -231,7 +239,8 @@ def name_items(items: list[dict], chips: dict, library: dict[str, dict], switche
 
 
 def _sig(m: dict) -> tuple:
-    return (m["at"], m["kind"], m.get("reg"), m.get("register"), m.get("command"), m.get("wrote"), m.get("answered"))
+    return (m["at"], m["kind"], m.get("reg"), m.get("register"), m.get("command"), m.get("wrote"), m.get("answered"),
+            m.get("text"), m.get("hex"))
 
 
 def fold_repeats(msgs: list[dict], least: int = 3) -> list[dict]:

@@ -45,7 +45,7 @@
 </script>
 
 <div class="s-section">
-  <SectionHead title="Modules" intro="Optional extras with their own containers, like the logic analyzer. They're installed in .env and set up here." />
+  <SectionHead title="Modules" intro="Optional extras with their own containers, like the logic analyzer. They're installed in .env and set up here; the guide is in Instruments." />
   {#if error}<div class="s-banner">{error}</div>{/if}
 
   {#each mods ?? [] as m (m.name)}
@@ -62,7 +62,7 @@
       </div>
       {#if !d}
         <div class="s-card body">
-          <p class="small">To install it, add <code>{m.name}</code> to <code>COMPOSE_PROFILES</code> in <code>.env</code>, then run <code>./dc up -d</code>. Its README (<code>modules/{m.name}/README.md</code>) has the hardware setup.</p>
+          <p class="small">To install it, add <code>{m.name}</code> to <code>COMPOSE_PROFILES</code> in <code>.env</code>, then run <code>docker compose up -d</code> there (<code>./dc up -d</code> in a clone of the repository). <a href="#/settings/instruments/{m.name}">Its guide</a> goes through all of it.</p>
           {#if m.error && m.error !== 'not installed'}<p class="faint small">{m.error}</p>{/if}
         </div>
       {:else}
@@ -97,12 +97,12 @@
           {/each}
           {#if wiring.length}
             <div class="s-row wiring">
-              <div class="txt"><strong class="state">Wiring</strong><span class="hint">Which analyzer channel is on which pin of the board. Off: that bus isn't decoded.{saved.startsWith(`${m.name}.i2c`) || saved.startsWith(`${m.name}.spi`) ? ' Saved.' : ''}</span></div>
+              <div class="txt"><strong class="state">Wiring</strong><span class="hint">Which analyzer channel is on which pin of the board. Off: not decoded.{wiring.some((s) => saved === `${m.name}.${s.key}`) ? ' Saved.' : ''}</span></div>
               <div class="pins">
                 {#each wiring as s (s.key)}
                   <label class="pin"><span class="faint small">{s.label}</span>
                     <select class="input" value={m.values[s.key]} onchange={(e) => set(m, s.key, (e.target as HTMLSelectElement).value)} aria-label={s.label}>
-                      {#each s.choices ?? [] as c (c)}<option value={c}>{c}</option>{/each}
+                      {#each s.choices ?? [] as c (c)}<option value={c}>{fmtChoice(s, c)}</option>{/each}
                     </select></label>
                 {/each}
               </div>
@@ -134,5 +134,5 @@
   .pins { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; flex: 2; min-width: min(100%, 300px); }
   .pin { display: flex; flex-direction: column; gap: 3px; }
   .pin .input { min-height: 32px; padding: 0 6px; }
-  code { font-family: var(--mono); font-size: 12px; }
+  code { font-family: var(--mono); font-size: var(--fs-small); }
 </style>

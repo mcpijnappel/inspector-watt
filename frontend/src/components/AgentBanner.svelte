@@ -44,13 +44,13 @@
 {/each}
 
 <style>
-  .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 24px; border-bottom: 1px solid var(--line); font-size: 13px; background: var(--warn-bg); }
+  .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 24px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); background: var(--warn-bg); }
   .ic { flex: 0 0 auto; color: var(--warn); }
   .what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .t { font-weight: 600; }
   .s { color: var(--muted); overflow-wrap: anywhere; }
   .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .full { flex-basis: 100%; }
-  .small { font-size: 12px; }
+  .small { font-size: var(--fs-small); }
   @media (max-width: 720px) { .banner { padding: 10px 12px; } }
 </style>

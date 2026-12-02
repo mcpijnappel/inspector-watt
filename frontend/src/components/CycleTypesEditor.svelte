@@ -1,15 +1,16 @@
 <script lang="ts">
-  // Cycle types of a profile: per type the phase list with a role for each phase (begin, end, must have, excluded),
+  // Cycle types: per type the phase list with a role for each phase (begin, end, must have, excluded),
   // a plain sentence of what it does, and how many cycles it finds in this session.
   import { api, type CycleType, type Rule, type TypeResult } from '../lib/api';
+  import { CAT_COUNT } from '../lib/palette';
 
-  /** reasons: the wake reasons in this session's log (for "Woken by"). */
-  type Props = { sessionId: number; rules: Rule[]; types: CycleType[]; phasesChanged: boolean; reasons?: string[] };
-  let { sessionId, rules, types = $bindable(), phasesChanged, reasons = [] }: Props = $props();
+  /** sessionId: the session they're tried on (null: none yet). reasons: the wake reasons in its log (for "Woken by").
+   *  valid: the phase rules can be tried. inline: in a page, not a dialog (no scrolling of its own). */
+  type Props = { sessionId: number | null; rules: Rule[]; types: CycleType[]; wakePattern: string; valid: boolean; reasons?: string[]; inline?: boolean };
+  let { sessionId, rules, types = $bindable(), wakePattern, valid, reasons = [], inline = false }: Props = $props();
 
   type Role = '' | 'begin' | 'must' | 'exclude' | 'stop' | 'end';
   const ROLES: [Role, string][] = [['', '—'], ['begin', 'Begin'], ['must', 'Must have'], ['exclude', 'Excluded'], ['stop', 'End: stop before it'], ['end', 'End: include it']];
-  const COLORS = ['#39c5cf', '#f0883e', '#bc8cff', '#3fb950', '#ff7b72', '#e3b341', '#58a6ff'];
 
   let cur = $state(0);
   let found = $state<TypeResult[] | null>(null);
@@ -18,16 +19,19 @@
   const t = $derived(types[cur] ?? null);
   const names = $derived(rules.map((r) => r.name));
 
-  // How many cycles each type finds here (debounced; with the saved phase rules).
+  // How many cycles each type finds in the session (debounced; with the phase rules as they're edited).
   $effect(() => {
     const snapshot = JSON.stringify(types);
+    const ruleSnap = JSON.stringify(rules);
+    const wake = wakePattern;
+    const sid = sessionId;
     const ready = types.every((x) => x.name.trim() && x.begin);
-    if (!types.length || !ready) {
+    if (sid == null || !types.length || !ready || !valid) {
       found = null;
       return;
     }
     const h = setTimeout(() => {
-      api.testTypes(sessionId, JSON.parse(snapshot)).then((r) => { found = r; testError = ''; }).catch((e) => (testError = (e as Error).message));
+      api.testTypes(sid, JSON.parse(snapshot), JSON.parse(ruleSnap), wake).then((r) => { found = r; testError = ''; }).catch((e) => (testError = (e as Error).message));
     }, 350);
     return () => clearTimeout(h);
   });
@@ -88,16 +92,16 @@
   }
 </script>
 
-<div class="types">
+<div class="types" class:inline>
   <p class="intro">A cycle type picks out some cycles: it <strong>begins</strong> at a phase and runs until the next begin, or until its <strong>end</strong> phase (then it's a stretch, like Connect + upload). <strong>Must have</strong> and <strong>Excluded</strong> keep only the cycles with or without a phase; <strong>Woken by</strong> only the ones with a wake reason. Types show up in the cycle menu, the phase table and battery life.</p>
   <div class="split">
     <div class="list" role="listbox" aria-label="Cycle types">
       {#each types as x, i (i)}
         {@const r = result(i)}
         <button type="button" class="item" role="option" aria-selected={i === cur} onclick={() => (cur = i)}>
-          <span class="sw" style:background={COLORS[i % COLORS.length]}></span>
+          <span class="sw" style:background={`var(--cat-${(i % CAT_COUNT) + 1})`}></span>
           <span class="tx"><span class="tn">{x.name || 'Unnamed'}</span><span class="kind">{kindOf(x)}</span></span>
-          <span class="mono count" class:bad={!!r?.error || missing(x).length > 0}>{missing(x).length || r?.error ? '!' : r ? r.instances.length : '…'}</span>
+          <span class="mono count" class:bad={!!r?.error || missing(x).length > 0}>{missing(x).length || r?.error ? '!' : r ? r.instances.length : sessionId == null ? '' : '…'}</span>
         </button>
       {:else}
         <p class="faint empty">No types yet: every wake counts as one cycle.</p>
@@ -134,7 +138,7 @@
           {#each wakeChoices as r (r)}
             <button type="button" class="chip" aria-pressed={(t.woken_by ?? []).includes(r)} onclick={() => toggleWake(r)}>{r}</button>
           {:else}
-            <span class="faint small">No wake reasons in this session's log (Phases → Wake reason).</span>
+            <span class="faint small">{sessionId == null ? 'any' : "No wake reasons in this session's log (Phases → Wake reason)."}</span>
           {/each}
           {#if wakeChoices.length && !(t.woken_by ?? []).length}<span class="faint small">any</span>{/if}
         </div>
@@ -152,9 +156,8 @@
           {#if testError}<span class="error">{testError}</span>
           {:else if r?.error}<span class="error">{r.error}</span>
           {:else if r}
-            In this session: <strong>{r.instances.length}</strong> cycle{r.instances.length === 1 ? '' : 's'}{#if r.filtered || r.no_end || r.gaps}<span class="faint">{' · left out: '}{[r.filtered ? `${r.filtered} by must have / excluded${t.woken_by?.length ? ' / woken by' : ''}` : '', r.no_end ? `${r.no_end} without the end phase` : '', r.gaps ? `${r.gaps} with a gap` : ''].filter(Boolean).join(', ')}</span>{/if}
-          {:else}<span class="faint">Counting…</span>{/if}
-          {#if phasesChanged}<span class="faint">{' · counted with the saved phases: save to count with your changes'}</span>{/if}
+            In this session: <strong>{r.instances.length}</strong> cycle{r.instances.length === 1 ? '' : 's'}{#if r.filtered || r.no_end || r.gaps}<span class="faint">{' · left out: '}{[r.filtered ? `${r.filtered} by must have / excluded${t.woken_by?.length ? ' / woken by' : ''}` : '', r.no_end ? `${r.no_end} without the end phase` : '', r.gaps ? `${r.gaps} with a gap or a power switch` : ''].filter(Boolean).join(', ')}</span>{/if}
+          {:else if sessionId != null}<span class="faint">{valid ? 'Counting…' : 'Fix the phase rules to count'}</span>{/if}
         </div>
       </div>
     {/if}
@@ -163,36 +166,37 @@
 
 <style>
   .types { display: flex; flex-direction: column; }
-  .intro { margin: 0; padding: 10px 16px; font-size: 13px; color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
+  .intro { margin: 0; padding: 10px 16px; font-size: var(--fs-body); color: var(--muted); line-height: 1.5; border-bottom: 1px solid var(--line); }
   .split { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 14px; padding: 12px 16px; max-height: 58vh; overflow: auto; }
   @media (max-width: 640px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  .inline .split { max-height: none; overflow: visible; }
   .list { display: flex; flex-direction: column; gap: 4px; }
-  .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-  .item:hover { background: var(--panel2); }
+  .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: var(--r-control); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .item:hover { background: var(--raised); }
   .item[aria-selected='true'] { border-color: var(--accent); background: var(--sel); }
   .tx { display: flex; flex-direction: column; flex: 1; min-width: 0; }
   .tn { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .kind { font-size: 11px; color: var(--faint); }
-  .count { color: var(--muted); font-size: 12px; }
+  .kind { font-size: var(--fs-caption); color: var(--faint); }
+  .count { color: var(--muted); font-size: var(--fs-small); }
   .count.bad { color: var(--rec); font-weight: 700; }
-  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); flex: none; }
   .add { border-style: dashed; margin-top: 4px; }
-  .empty { margin: 0; font-size: 13px; padding: 4px 2px; }
+  .empty { margin: 0; font-size: var(--fs-body); padding: 4px 2px; }
   .edit { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .name { width: 220px; min-height: 32px; font-weight: 600; }
-  .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
-  .roles { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .tag { font-size: var(--fs-caption); padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--muted); }
+  .roles { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
   .roles td { padding: 4px 8px; border-top: 1px solid var(--line); }
   .roles td:first-child { padding-left: 4px; }
   .roles tr.on td { background: var(--sel); }
   .ph { white-space: nowrap; }
   .ph .sw { margin-right: 8px; vertical-align: -1px; }
-  .input.small { min-height: 30px; width: auto; font-size: 12px; }
-  .sentence { padding: 8px 12px; border-radius: 8px; background: var(--panel2); font-size: 13px; }
+  .input.small { min-height: 30px; width: auto; font-size: var(--fs-small); }
+  .sentence { padding: 8px 12px; border-radius: var(--r-control); background: var(--raised); font-size: var(--fs-body); }
   .found { color: var(--muted); }
   .woken { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .chip { min-height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+  .chip { min-height: 28px; padding: 0 10px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: var(--fs-small); cursor: pointer; }
   .chip[aria-pressed='true'] { border: 2px solid var(--accent); background: var(--sel); font-weight: 600; }
-  .small { font-size: 12px; }
+  .small { font-size: var(--fs-small); }
 </style>

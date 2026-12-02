@@ -3,8 +3,8 @@
 
 import { api, type ModuleInfo } from './api';
 import type { Chip, Chips } from './busfold';
-import { devices } from './devices.svelte';
-import { live } from './live.svelte';
+import { bench } from './bench.svelte';
+import { live, PERIOD } from './live.svelte';
 
 const MAX_EVENTS = 6000; // a decode sends up to 5000
 const POLL_MS = 1000;
@@ -16,7 +16,7 @@ const LIVE_KEY = 'pst.bus.live';
 export type BusEvent = {
   seq: number;
   module: string;
-  kind: 'i2c' | 'spi' | string;
+  kind: 'i2c' | 'spi' | 'uart' | string;
   start_idx: number;
   end_idx: number | null;
   data: {
@@ -26,6 +26,8 @@ export type BusEvent = {
     nack?: boolean;
     mosi?: number[];
     miso?: number[];
+    text?: string; // uart: a frame that's printable text
+    hex?: string; // uart: one that isn't
   };
 };
 
@@ -56,6 +58,8 @@ class Bus {
   analyzer = $state<ModuleInfo | null>(null);
   /** The module list was asked for at least once (until then analyzer null says nothing). */
   modulesKnown = $state(false);
+  /** Every known module, installed or not (the bench chip's instruments). */
+  modules = $state.raw<ModuleInfo[]>([]);
   events = $state.raw<BusEvent[]>([]);
   busy = $state(false);
   error = $state('');
@@ -77,19 +81,21 @@ class Bus {
   private watchers = 0;
   private stopWatch: (() => void) | undefined;
 
-  /** Look for the module now and then while a page needs it (the Live page for the Bus panel, Settings for the sensor
-   * library); more often while it has no analyzer to read, so plugging one in shows within seconds. */
+  /** Look for the module now and then while a page needs it (the top bar's bench chip, the Live page for the Bus
+   * panel, the Library for the sensor library); more often while one isn't fine, so plugging it in shows within seconds. */
   watch() {
     if (this.watchers++ === 0) {
       let stop = false;
       const load = async () => {
         try {
           const mods = await api.modules();
+          this.modules = mods;
           this.analyzer = mods.find((m) => m.name === 'analyzer' && m.installed) ?? null;
         } catch { /* the api's own banner shows errors */ }
         this.modulesKnown = true;
         if (stop) return;
-        const waiting = this.analyzer != null && this.analyzer.values?.enabled !== false && !this.analyzer.module?.health?.ok;
+        // installed and on but not fine, or there but not answering
+        const waiting = this.modules.some((m) => (m.installed ? m.values?.enabled !== false && !m.module?.health?.ok : !!m.error && m.error !== 'not installed'));
         this.modTimer = setTimeout(load, waiting ? WAITING_EVERY_MS : MODULES_EVERY_MS);
       };
       void load();
@@ -155,9 +161,9 @@ class Bus {
     }
   }
 
-  /** Load the chip names of the board on the bench, once per board. */
+  /** Load the chip names of the board on the bench (its revision's parts), once per revision. */
   async loadChips() {
-    const id = devices.activeId;
+    const id = bench.revisionId;
     if (id == null || id === this.chipsOf) return;
     try {
       this.chips = await api.busChips(id);
@@ -165,10 +171,10 @@ class Bus {
     } catch { /* shown as plain addresses */ }
   }
 
-  /** Name a chip, give it a type from the sensor library or mark it as an I2C switch, for the board on the bench
-   * (nothing left: the chip comes off the board's list). */
+  /** Name a chip, give it a type from the sensor library or mark it as an I2C switch, in the parts of the bench
+   * board's revision (nothing left: the chip comes off the list). */
   async setChip(key: string, chip: Chip) {
-    const id = devices.activeId;
+    const id = bench.revisionId;
     if (id == null) throw new Error('Pick the board on the bench first (top bar)');
     const next = { ...this.chips };
     const name = (chip.name ?? '').trim();
@@ -186,8 +192,7 @@ class Bus {
 
   /** Unix time of a stream index, from the live buffer's clock. */
   wallOf(idx: number): number | null {
-    const b = live.status?.buffer;
-    return !b || b.end_wall == null ? null : b.end_wall - (b.end_idx - idx) * b.sample_period_s;
+    return live.wallOf(idx * PERIOD);
   }
 }
 

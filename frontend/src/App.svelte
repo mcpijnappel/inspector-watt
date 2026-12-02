@@ -1,15 +1,18 @@
 <script lang="ts">
   import AgentBanner from './components/AgentBanner.svelte';
+  import BenchStrip from './components/BenchStrip.svelte';
   import FlashBanner from './components/FlashBanner.svelte';
+  import ScratchBench from './components/ScratchBench.svelte';
   import TopBar from './components/TopBar.svelte';
-  import Compare from './routes/Compare.svelte';
-  import Live from './routes/Live.svelte';
-  import Session from './routes/Session.svelte';
-  import Sessions from './routes/Sessions.svelte';
+  import Landing from './routes/Landing.svelte';
+  import Library from './routes/Library.svelte';
+  import Project from './routes/Project.svelte';
+  import Projects from './routes/Projects.svelte';
   import Settings from './routes/Settings.svelte';
   import { agents } from './lib/agents.svelte';
   import { live } from './lib/live.svelte';
   import { router } from './lib/router.svelte';
+  import { scratchDialog } from './lib/scratch.svelte';
   import { theme } from './lib/theme.svelte';
 
   $effect(() => theme.apply());
@@ -21,20 +24,29 @@
       agents.stop();
     };
   });
+  const r = $derived(router.route);
 </script>
 
 <TopBar />
+<BenchStrip />
 <AgentBanner />
 <FlashBanner />
-{#if router.route.name === 'live'}
-  <Live />
-{:else if router.route.name === 'session' && router.route.id != null}
-  {#key router.route.id}<Session id={router.route.id} />{/key}
-{:else if router.route.name === 'sessions'}
-  {#key router.route.query.toString()}<Sessions />{/key}
-{:else if router.route.name === 'settings'}
-  <Settings section={router.route.section} />
+{#if 'id' in r}
+  {#key r.id}<Project id={r.id} />{/key}
+{:else if r.name === 'library'}
+  <Library tab={r.tab} />
+{:else if r.name === 'settings'}
+  <Settings section={r.section} item={r.item} />
+{:else if r.name === 'projects'}
+  {#key r.query.toString()}<Projects />{/key}
 {:else}
-  <!-- keyed: following a new compare link (e.g. from the session list) starts fresh -->
-  {#key router.route.query.toString()}<Compare />{/key}
+  <Landing />
 {/if}
+{#if scratchDialog.open}<ScratchBench />{/if}
+<!-- room for the phone's tab bar at the bottom (TopBar) -->
+<div class="tabroom" aria-hidden="true"></div>
+
+<style>
+  .tabroom { display: none; }
+  @media (max-width: 720px) { .tabroom { display: block; height: 72px; } }
+</style>

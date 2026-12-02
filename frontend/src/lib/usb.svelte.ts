@@ -1,7 +1,7 @@
 // The board's own USB console: its lines (polled only while the console is on screen), open/close, send, menu keys.
 // Status (present, open, menu) comes with the live status poll.
 
-import { api, type UartLine } from './api';
+import { api, type LogLine } from './api';
 import { live } from './live.svelte';
 
 const MAX_LINES = 3000;
@@ -11,16 +11,18 @@ const TAB_KEY = 'pst.log.tab';
 /** Keys whose label says they wipe or reset something ask before they're sent. */
 export const risky = (label: string) => /clear|reset|erase|factory|format|wipe/i.test(label);
 
-export type ConsoleLine = UartLine & { sent?: boolean; note?: boolean };
+export type ConsoleLine = LogLine & { sent?: boolean; note?: boolean };
 
-export type LogTab = 'uart' | 'usb';
+/** The Live page's log tab: 'main' (the main log, whichever source it is), 'usb' (the board's USB console), or
+ * another source's id (an extra log, or one that's off but has lines). */
+export type LogTab = string;
 
 function loadTab(): LogTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    return t === 'usb' ? t : 'uart';
+    return !t || t === 'uart' ? 'main' : t; // 'uart': the main log's tab before there were more
   } catch {
-    return 'uart';
+    return 'main';
   }
 }
 
@@ -37,7 +39,7 @@ class UsbConsole {
   private loaded = false;
 
   get status() {
-    return live.status?.usb;
+    return live.status?.sources.usb;
   }
 
   setTab(t: LogTab) {
@@ -66,7 +68,7 @@ class UsbConsole {
         this.seq = Math.max(-1, total - 1 - 500);
         this.loaded = true;
       }
-      const fresh = await api.usbLines(this.seq, 1000);
+      const fresh = await api.sourceLines('usb', this.seq, 1000);
       if (!fresh.length) return;
       this.seq = fresh[fresh.length - 1].seq;
       this.append(fresh);
@@ -81,7 +83,7 @@ class UsbConsole {
   }
 
   private note(text: string, sent = false) {
-    this.append([{ seq: -1, wall: Date.now() / 1000, sample_idx: null, text, note: !sent, sent }]);
+    this.append([{ source: 'usb', seq: -1, wall: Date.now() / 1000, sample_idx: null, text, note: !sent, sent }]);
   }
 
   private async run(fn: () => Promise<unknown>) {

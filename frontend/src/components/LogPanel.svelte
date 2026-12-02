@@ -2,6 +2,7 @@
   // Serial log with search, level filter, click-to-select and stick-to-bottom while following.
   import type { Snippet } from 'svelte';
   import { splitLevel } from '../lib/format';
+  import { gapText } from '../lib/loggaps';
   import type { LiveLine } from '../lib/live.svelte';
 
   type Props = {
@@ -31,6 +32,7 @@
     return lines
       .map((l) => ({ line: l, alert: alerts.length > 0 && isAlert(l), ...splitLevel(l.text) }))
       .filter((r) => {
+        if (r.line.gap) return true; // what's missing stays, whatever is searched for
         if (level === 'E' && r.level !== 'E' && !r.alert) return false;
         if (level === 'W' && r.level !== 'W' && r.level !== 'E' && !r.alert) return false;
         return !q || r.line.text.toLowerCase().includes(q);
@@ -65,12 +67,20 @@
   </div>
   <div class="lines mono" bind:this={box} {onscroll}>
     {#each rows as r (r.line.seq)}
+      {#if r.line.gap}
+        {@const g = gapText(r.line)}
+        <button type="button" class="row gap" class:sel={r.line.seq === selected} title="Show this stretch on the chart" onclick={() => onselect(r.line)}>
+          <span class="t">{timeOf(r.line)}</span><span class="lv hatch"></span>
+          <span class="msg"><b>{g.what}</b> {g.why}</span>
+        </button>
+      {:else}
       <button type="button" class="row" class:sel={r.line.seq === selected} class:alert={r.alert} title={r.alert ? 'Unexpected reset' : undefined} onclick={() => onselect(r.line)}
         oncontextmenu={(e) => { if (oncontext) { e.preventDefault(); oncontext(r.line, e); } }}>
         <span class="t">{timeOf(r.line)}</span>
         <span class="lv lv-{r.alert ? 'E' : r.level || 'x'}">{r.alert ? '⚠' : r.level || '·'}</span>
         <span class="msg">{r.msg}</span>
       </button>
+      {/if}
     {:else}
       <div class="empty">{query || level !== 'all' ? 'No matching lines' : empty}</div>
     {/each}
@@ -85,17 +95,20 @@
 
 <style>
   .log { display: flex; flex-direction: column; min-height: 0; }
-  .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 32px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
-  .search input { width: 120px; border: 0; background: transparent; outline: none; font-size: 13px; }
+  .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 32px; border: 1px solid var(--line); border-radius: var(--r-control); color: var(--muted); }
+  .search input { width: 120px; border: 0; background: transparent; outline: none; font-size: var(--fs-body); }
   .levels { display: inline-flex; gap: 4px; }
-  .levels button { padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--text); font-family: var(--mono); font-size: 12px; cursor: pointer; }
-  .levels button[aria-pressed='true'] { background: var(--panel2); font-weight: 600; }
+  .levels button { padding: 5px 8px; border-radius: var(--r-control); border: 1px solid var(--line); background: transparent; color: var(--text); font-family: var(--mono); font-size: var(--fs-small); cursor: pointer; }
+  .levels button[aria-pressed='true'] { background: var(--raised); font-weight: 600; }
   .levels .w { color: var(--warn); }
   .levels .e { color: var(--rec); }
-  .lines { flex: 1 1 0; min-height: 200px; overflow: auto; padding: 6px 0; font-size: 12px; line-height: 1.5; }
-  .row { display: flex; gap: 10px; width: 100%; text-align: left; padding: 1px 14px; border: 0; background: transparent; cursor: pointer; font-family: var(--mono); font-size: 12px; }
-  .row:hover { background: var(--panel2); }
+  .lines { flex: 1 1 0; min-height: 200px; overflow: auto; padding: 6px 0; font-size: var(--fs-small); line-height: 1.5; }
+  .row { display: flex; gap: 10px; width: 100%; text-align: left; padding: 1px 14px; border: 0; background: transparent; cursor: pointer; font-family: var(--mono); font-size: var(--fs-small); }
+  .row:hover { background: var(--raised); }
   .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
+  .row.gap { background: var(--rec-bg); color: var(--muted); padding-block: 3px; }
+  .row.gap b { color: var(--rec); font-weight: 600; }
+  .hatch { background-image: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); border-radius: 2px; opacity: 0.7; }
   .row.alert { background: var(--rec-bg); }
   .row.alert .msg { color: var(--rec); }
   .t { color: var(--faint); flex: 0 0 auto; }
@@ -105,6 +118,6 @@
   .lv-E { color: var(--rec); }
   .msg { min-width: 0; white-space: pre-wrap; word-break: break-word; }
   .empty { padding: 16px 14px; color: var(--faint); font-family: var(--font); }
-  .foot { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  .foot { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 14px; border-top: 1px solid var(--line); font-size: var(--fs-small); color: var(--muted); }
   .foot span { flex: 1 1 0; }
 </style>

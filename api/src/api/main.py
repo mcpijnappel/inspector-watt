@@ -9,6 +9,7 @@ import re
 import os
 import secrets
 import shutil
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,14 +24,21 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
 from . import chips as chip_library
+from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
+from .clocktimes import wall_of
 from .migrate import migrate
+from .removal import Removal
 from .resources import Resources
 from . import ota
+from . import pins as pin_map
+from . import projects
 from . import resets as reset_finder
+from . import streams as stream_uses
 from .agents import AgentAccess
-from .phases import (compile_wake, cycle_json, find_cycles, match_counts, mix_current, mix_parts, phase_rows, phase_stats, sleep_rule, snap_time,
-                     type_instances, type_kind, type_summary, type_views)
+from .phases import (SWITCHED, compile_wake, cycle_json, find_cycles, log_coverage, mark_switched, match_counts, mix_current, mix_parts,
+                     phase_rows, phase_stats, sleep_rule, snap_time, type_instances, type_kind, type_summary, type_views)
+from .signals import CURRENT as CURRENT_SIGNAL, has_current, words
 from .trace import MAX_RAW_SAMPLES, SAMPLE_PERIOD_S, TIERS, bin_samples, db_trace, pick_tier, raw_from_files
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@db/tracker")
@@ -52,19 +60,25 @@ async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=60)
     await migrate(pool)
     await seed_mcp()
-    await seed_flash()
+    await setup_api.load()
     if (n := await chip_library.seed(q_one, Jsonb)):
         log.info("sensor library: %d built-in chips added", n)
+    if (n := await controller_library.seed(q_one, Jsonb)):
+        log.info("controller library: %d built-in entries added or updated", n)
     ota_transport = None
     if OTA_PORT:
         try:
-            ota_transport, _ = await ota.start(ota_token, ota_submit, ota_result, port=OTA_PORT)
+            ota_transport, _ = await ota.start(board_tokens, ota_submit, ota_result, port=OTA_PORT)
             log.info("Arduino OTA endpoint on UDP %d", OTA_PORT)
         except OSError as e:
             log.warning("no Arduino OTA endpoint: UDP %d: %s", OTA_PORT, e)
     sampler = asyncio.create_task(resources.run())
+    streams_push = asyncio.create_task(push_streams_when_up())
+    remover = asyncio.create_task(removal.run())
     yield
     sampler.cancel()
+    remover.cancel()
+    streams_push.cancel()
     if ota_transport:
         ota_transport.close()
     await pool.close()
@@ -84,14 +98,24 @@ async def q_one(sql: str, params=None) -> dict | None:
     return rows[0] if rows else None
 
 
+# a session's project, revision and controller, by name (they may be gone: the session stays)
+# and the phase rules it's read with: its revision's own, else its project's
+SESSION_NAMES = ("pj.name AS project_name, rv.name AS revision_name, ct.name AS controller_name, "
+                 "(SELECT f.id FROM profiles f WHERE f.project_id = s.project_id AND "
+                 "(f.revision_id = s.revision_id OR f.revision_id IS NULL) ORDER BY f.revision_id NULLS LAST LIMIT 1) AS profile_id")
+SESSION_JOINS = ("LEFT JOIN projects pj ON pj.id = s.project_id LEFT JOIN revisions rv ON rv.id = s.revision_id "
+                 "LEFT JOIN controllers ct ON ct.id = s.controller_id")
+
+
 def summarize(s: dict) -> dict:
     dur = s["n_samples"] * s["sample_period_s"]
-    return {**s, "duration_s": dur, "avg_current_a": s["charge_c"] / dur if dur > 0 else None}
+    measured = s["measured_s"]  # not the duration: that counts the gaps too
+    return {**s, "duration_s": dur, "recorded": words(s.get("signals")),
+            "avg_current_a": s["charge_c"] / measured if measured > 0 and s["charge_c"] is not None else None}
 
 
 async def get_session(sid: int) -> dict:
-    s = await q_one("SELECT s.*, d.name AS device_name FROM sessions s LEFT JOIN devices d ON d.id = s.device_id "
-                    "WHERE s.id = %s", (sid,))
+    s = await q_one(f"SELECT s.*, {SESSION_NAMES} FROM sessions s {SESSION_JOINS} WHERE s.id = %s", (sid,))
     if s is None:
         raise HTTPException(404, "session not found")
     return summarize(s)
@@ -121,6 +145,7 @@ async def ready():
 
 # sessions -------------------------------------------------------------------------------------------------
 resources = Resources(prefix=os.environ.get("CGROUP_PREFIX", "pst"))
+removal = Removal(lambda: pool, DATA_DIR)
 
 
 @app.get("/api/health/resources")
@@ -137,58 +162,149 @@ async def health():
 
 
 # Which modules a session used (modules/<name>/: the logic analyzer decoded its bus): per module, how many of its
-# events (bus messages), and the stretches it decoded or missed.
+# events are bus messages (the bus kinds the modules provide: %(bus_kinds)s), and the stretches it decoded or missed. From
+# event_counts, which capture keeps: counting the messages themselves takes seconds when there are millions.
 MODULES_USED = """(SELECT jsonb_object_agg(m, jsonb_build_object('messages', n, 'windows', w, 'missed', x)) FROM (
-                     SELECT split_part(e.module, ':', 1) AS m, count(*) FILTER (WHERE e.kind <> 'bus_window') AS n,
-                            count(*) FILTER (WHERE e.kind = 'bus_window' AND NOT e.data ? 'missed') AS w,
-                            count(*) FILTER (WHERE e.kind = 'bus_window' AND e.data ? 'missed') AS x
-                     FROM events e WHERE e.session_id = s.id AND e.module IS NOT NULL GROUP BY 1) u) AS modules"""
+                     SELECT c.module AS m, coalesce(sum(c.n) FILTER (WHERE c.kind = ANY(%(bus_kinds)s)), 0)::bigint AS n,
+                            coalesce(sum(c.n - c.missed) FILTER (WHERE c.kind = 'bus_window'), 0)::bigint AS w,
+                            coalesce(sum(c.missed) FILTER (WHERE c.kind = 'bus_window'), 0)::bigint AS x
+                     FROM event_counts c WHERE c.session_id = s.id AND c.module <> '' GROUP BY 1) u) AS modules"""
 
 
 @app.get("/api/sessions")
 async def list_sessions():
     rows = await q_all(f"""
-        SELECT s.*, d.name AS device_name, {MODULES_USED},
-               (SELECT count(*) FROM events e WHERE e.session_id = s.id AND e.kind = 'wake') AS wakes,
+        SELECT s.*, {SESSION_NAMES}, {MODULES_USED},
+               (SELECT coalesce(sum(c.n), 0)::bigint FROM event_counts c WHERE c.session_id = s.id AND c.kind = 'wake') AS wakes,
                (SELECT coalesce(sum(bytes), 0)::bigint FROM raw_segments r WHERE r.session_id = s.id) AS raw_bytes
-        FROM sessions s LEFT JOIN devices d ON d.id = s.device_id ORDER BY s.id DESC""")
-    return [summarize(r) for r in rows]
+        FROM sessions s {SESSION_JOINS} ORDER BY s.id DESC""",
+        {"bus_kinds": (await bus_sources())[1]})
+    out: list[dict] = []
+    profiles: dict = {}  # read once for this answer
+    for r in rows:
+        s = summarize({k: v for k, v in r.items() if k != "clock_points"})
+        if not has_current(s):  # no current, so no wakes in it: its cycles count
+            s.update(wakes=None, cycles=await count_cycles(s, profiles))
+        out.append(s)
+    return out
+
+
+# session id -> (what it was counted on, when, the count)
+_cycle_counts: dict[int, tuple[tuple, float, int]] = {}
+COUNT_AGAIN_S = 30.0  # a running session with a regex rule: its whole log is read again this often
+
+
+async def count_cycles(s: dict, profiles: dict) -> int:
+    """How many cycles the session's log has: the lines its first phase rule finds. profiles: those read so far."""
+    pid = s.get("profile_id")
+    if pid not in profiles:
+        profiles[pid] = await session_profile(s, None)
+    prof = profiles[pid]
+    if prof is None or not prof["rules"] or main_log(s) is None:
+        return 0
+    rule = prof["rules"][0]
+    key = (prof["id"], prof["updated_at"], s["n_samples"])
+    was = _cycle_counts.get(s["id"])
+    if was and (was[0] == key or (was[0][:2] == key[:2] and rule["match"] == "regex"
+                                  and s["status"] == "running" and time.monotonic() - was[1] < COUNT_AGAIN_S)):
+        return was[2]
+    if rule["match"] == "regex":  # Python's regexes, not the database's
+        rx = re.compile(rule["pattern"])
+        n = sum(1 for r in await session_lines(s) if rx.search(r["text"]))
+    else:
+        n = (await q_one("SELECT count(*) AS n FROM log_lines WHERE session_id = %s AND source = %s AND strpos(text, %s) > 0",
+                         (s["id"], main_log(s), rule["pattern"])))["n"]
+    _cycle_counts[s["id"]] = (key, time.monotonic(), n)
+    return n
 
 
 @app.get("/api/sessions/{sid}")
 async def session_detail(sid: int):
     s = await get_session(sid)
-    s["modules"] = (await q_one(f"SELECT {MODULES_USED} FROM sessions s WHERE s.id = %s", (sid,)))["modules"]
+    s["modules"] = (await q_one(f"SELECT {MODULES_USED} FROM sessions s WHERE s.id = %(sid)s",
+                                {"sid": sid, "bus_kinds": (await bus_sources())[1]}))["modules"]
     s["events"] = {r["kind"]: r["n"] for r in await q_all(
-        "SELECT kind, count(*) AS n FROM events WHERE session_id = %s GROUP BY kind", (sid,))}
+        "SELECT kind, sum(n)::bigint AS n FROM event_counts WHERE session_id = %s GROUP BY kind", (sid,))}
     s["raw"] = {r["kind"]: {"files": r["files"], "bytes": r["bytes"], "seconds": r["samples"] * SAMPLE_PERIOD_S}
                 for r in await q_all(
         "SELECT kind, count(*) AS files, sum(bytes)::bigint AS bytes, sum(n_samples)::bigint AS samples FROM raw_segments "
         "WHERE session_id = %s GROUP BY kind", (sid,))}
-    s["uart_lines"] = (await q_one("SELECT count(*) AS n FROM uart_lines WHERE session_id = %s", (sid,)))["n"]
-    s["resets"] = reset_finder.summary(await session_resets(s, s["uart_lines"]))
+    s["battery"] = await session_battery_set(s)
+    s["log_sources"] = await log_sources(s)
+    main = next((x for x in s["log_sources"] if x["main"]), None)
+    s["resets"] = reset_finder.summary(await session_resets(s, main["lines"] if main else 0))
     return s
+
+
+async def session_battery_set(s: dict) -> dict | None:
+    """The battery its estimates use: its revision's now (projects.battery_of), the project's default without one."""
+    if s.get("project_id") is None:
+        return None
+    p = await q_one("SELECT batteries FROM projects WHERE id = %s", (s["project_id"],))
+    r = await q_one("SELECT overrides FROM revisions WHERE id = %s AND project_id = %s", (s["revision_id"], s["project_id"]))
+    return projects.battery_of(p, r) if p else None
+
+
+# serial logs (any source: the UART adapter, the board's USB, a module's; see streams.py) ------------------------
+SOURCE_LABELS = {"uart": "UART", "usb": "USB"}  # ours; a module's come from its provides
+
+
+def main_log(s: dict) -> str | None:
+    """The session's main log (phases, resets, wake reasons): the source that was main when it started."""
+    return (s.get("config") or {}).get("main_log")
+
+
+async def log_sources(s: dict) -> list[dict]:
+    """The serial logs stored with a session: [{id, label, lines, main}], the main log first."""
+    counts = await q_all("SELECT source, count(*) AS n FROM log_lines WHERE session_id = %s GROUP BY source", (s["id"],))
+    main = main_log(s)
+    labels = {f"{p['module']}:{p['id']}": p["label"] for p in await module_api.provides("serial")} if any(
+        ":" in r["source"] for r in counts) else {}
+    out = [{"id": r["source"], "label": SOURCE_LABELS.get(r["source"]) or labels.get(r["source"]) or r["source"],
+            "lines": r["n"], "main": r["source"] == main} for r in counts]
+    if main and not any(x["main"] for x in out):
+        out.append({"id": main, "label": SOURCE_LABELS.get(main) or labels.get(main) or main, "lines": 0, "main": True})
+    return sorted(out, key=lambda x: (not x["main"], x["id"]))
+
+
+async def session_lines(s: dict, source: str | None = None, *, start_s: float | None = None,
+                        end_s: float | None = None, through_s: float | None = None, q: str | None = None,
+                        limit: int | None = None) -> list[dict]:
+    """One serial log of a session (default: its main log), in order: [{t, sample_idx, wall, text, source}], t in
+    session seconds. start_s <= t < end_s (or <= through_s); q: lines containing it (any case)."""
+    src = source or main_log(s)
+    if src is None:
+        return []
+    t0 = s["started_at"]
+    b = end_s if end_s is not None else through_s
+    return await q_all(f"""SELECT extract(epoch FROM ts - %(t0)s)::float8 AS t, sample_idx, wall, text, source FROM log_lines
+                           WHERE session_id = %(sid)s AND source = %(src)s
+                             AND (%(a)s::timestamptz IS NULL OR ts >= %(a)s)
+                             AND (%(b)s::timestamptz IS NULL OR ts {'<' if end_s is not None else '<='} %(b)s)
+                             AND (%(q)s::text IS NULL OR text ILIKE '%%' || %(q)s || '%%')
+                           ORDER BY ts LIMIT %(limit)s""",
+                       {"t0": t0, "sid": s["id"], "src": src, "q": q, "limit": limit,
+                        "a": None if start_s is None else t0 + timedelta(seconds=start_s),
+                        "b": None if b is None else t0 + timedelta(seconds=b)})
 
 
 _reset_cache: dict[tuple[int, int], list[dict]] = {}
 
 
 async def session_resets(s: dict, n_lines: int | None = None) -> list[dict]:
-    """Unexpected board resets in a session (see resets.py). Cached until the session has more log lines."""
+    """Unexpected board resets in a session (see resets.py), from its main log. Cached until it has more lines."""
     if n_lines is None:
-        n_lines = (await q_one("SELECT count(*) AS n FROM uart_lines WHERE session_id = %s", (s["id"],)))["n"]
+        n_lines = (await q_one("SELECT count(*) AS n FROM log_lines WHERE session_id = %s AND source = %s",
+                               (s["id"], main_log(s))))["n"]
     key = (s["id"], n_lines)
     if key in _reset_cache:
         return _reset_cache[key]
     # Only the resets that aren't deep-sleep wakes, with the 10 s before each, not the whole log.
-    rst = await q_all("SELECT ts FROM uart_lines WHERE session_id = %s AND text LIKE '%%rst:0x%%' "
-                      "AND text NOT ILIKE '%%SLEEP%%' ORDER BY ts", (s["id"],))
+    rst = [r for r in await session_lines(s, q="rst:0x") if "rst:0x" in r["text"] and "sleep" not in r["text"].lower()]
     lines: list[tuple[float, str]] = []
     seen: set[float] = set()
     for r in rst:
-        for x in await q_all("SELECT extract(epoch FROM ts - %s)::float8 AS t, text FROM uart_lines WHERE session_id = %s "
-                             "AND ts BETWEEN %s AND %s ORDER BY ts",
-                             (s["started_at"], s["id"], r["ts"] - timedelta(seconds=reset_finder.LOOK_BACK_S), r["ts"])):
+        for x in await session_lines(s, start_s=r["t"] - reset_finder.LOOK_BACK_S, through_s=r["t"]):
             if x["t"] not in seen:
                 seen.add(x["t"])
                 lines.append((x["t"], x["text"]))
@@ -208,14 +324,46 @@ async def session_resets(s: dict, n_lines: int | None = None) -> list[dict]:
 class SessionPatch(BaseModel):
     name: str | None = None
     notes: str | None = None
-    profile_id: int | None = None
 
 
 @app.patch("/api/sessions/{sid}")
 async def update_session(sid: int, body: SessionPatch):
     await get_session(sid)
-    await q_all("UPDATE sessions SET name = coalesce(%s, name), notes = coalesce(%s, notes), "
-                "profile_id = coalesce(%s, profile_id) WHERE id = %s RETURNING id", (body.name, body.notes, body.profile_id, sid))
+    await q_all("UPDATE sessions SET name = coalesce(%s, name), notes = coalesce(%s, notes) WHERE id = %s RETURNING id",
+                (body.name, body.notes, sid))
+    return await get_session(sid)
+
+
+class SessionMove(BaseModel):
+    project_id: int
+    revision_id: int | None = None  # default: the project's current revision (else its newest)
+    controller_id: int | None = None  # one of that revision's; None: not known
+
+
+@app.post("/api/sessions/{sid}/move")
+async def move_session(sid: int, body: SessionMove, request: Request):
+    """Move a session to another project, revision and controller (e.g. a Scratch session into the project it turned
+    out to be for). Its config keeps what applied when it was recorded. Not a running one; not for agents."""
+    if request.headers.get("x-pst-client") == "mcp":
+        raise HTTPException(403, "agents can't move sessions between projects")
+    s = await get_session(sid)
+    if s["status"] == "running":
+        raise HTTPException(409, "the session is recording: stop it before moving it")
+    if not await q_one("SELECT id FROM projects WHERE id = %s", (body.project_id,)):
+        raise HTTPException(404, "no such project")
+    revs = await q_all("SELECT id, name, status FROM revisions WHERE project_id = %s", (body.project_id,))
+    if body.revision_id is None:
+        revs.sort(key=lambda r: (projects.STATUS_ORDER[r["status"]], -r["id"]))
+        rev = revs[0] if revs else None
+    else:
+        rev = next((r for r in revs if r["id"] == body.revision_id), None)
+        if rev is None:
+            raise HTTPException(404, "no such revision in that project")
+    if body.controller_id is not None and (rev is None or not await q_one(
+            "SELECT id FROM controllers WHERE id = %s AND revision_id = %s", (body.controller_id, rev["id"]))):
+        raise HTTPException(404, f"no such controller in {rev['name'] if rev else 'that project'}")
+    await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s WHERE id = %s RETURNING id",
+                (body.project_id, rev["id"] if rev else None, body.controller_id, sid))
     return await get_session(sid)
 
 
@@ -224,13 +372,14 @@ async def delete_session(sid: int):
     s = await get_session(sid)
     if s["status"] == "running":
         raise HTTPException(409, "stop the session first")
-    async with pool.connection() as conn:
-        async with conn.transaction():
-            await conn.execute("DELETE FROM rollup_10ms WHERE session_id = %s", (sid,))
-            await conn.execute("DELETE FROM uart_lines WHERE session_id = %s", (sid,))
-            await conn.execute("DELETE FROM sessions WHERE id = %s", (sid,))  # cascades events + raw_segments
-    shutil.rmtree(DATA_DIR / "sessions" / str(sid), ignore_errors=True)
+    await remove_session(sid)
     return {"deleted": sid}
+
+
+async def remove_session(sid: int) -> None:
+    """A session for good: no list shows it from here on; its rows (summaries, logs, events, bus messages) and its files
+    are removed in the background (removal.py)."""
+    await removal.remove(sid)
 
 
 # data -----------------------------------------------------------------------------------------------------
@@ -260,9 +409,12 @@ async def live_window(s: dict, i0: int, i1: int, points: int) -> dict | None:
 async def trace(sid: int, start_s: float | None = None, end_s: float | None = None,
                 points: int = Query(2000, ge=10, le=20000)):
     """About `points` buckets of min/max/mean current (A) over [start_s, end_s) seconds from session start.
-    x = bucket start in seconds. Null values mark gaps."""
+    x = bucket start in seconds. Null values mark gaps. Nothing (tier and source "none") when it has no current."""
     s = await get_session(sid)
     a, b = time_range(s, start_s, end_s)
+    if not has_current(s):
+        return {"tier": "none", "bucket_s": (b - a) / points, "x": [], "min": [], "max": [], "mean": [], "source": "none",
+                "start_s": a, "end_s": b}
     tier = pick_tier(b - a, points)
     if tier is None:  # finer than 10 ms per bucket: raw data
         i0, i1 = math.floor(a / SAMPLE_PERIOD_S), math.ceil(b / SAMPLE_PERIOD_S)
@@ -304,6 +456,10 @@ async def stats(sid: int, start_s: float | None = None, end_s: float | None = No
     Exact (from raw samples) when the range is short enough and raw data exists; otherwise from summaries."""
     s = await get_session(sid)
     a, b = time_range(s, start_s, end_s)
+    if not has_current(s):  # the same fields, empty
+        return {"start_s": a, "end_s": b, "duration_s": b - a, "mean_a": None, "charge_c": None, "min_a": None,
+                "max_a": None, "coverage": 0.0, "exact": False,
+                "wakes": dict.fromkeys(("n", "avg_duration_s", "avg_charge_c", "max_peak_a", "charge_c", "charge_share"))}
     t0 = s["started_at"]
     ta, tb = t0 + timedelta(seconds=a), t0 + timedelta(seconds=b)
     w = await q_one("""SELECT count(*) AS n, avg(end_idx - start_idx)::float8 * %s AS avg_duration_s,
@@ -342,8 +498,8 @@ async def stats(sid: int, start_s: float | None = None, end_s: float | None = No
 @app.get("/api/sessions/{sid}/events")
 async def events(sid: int, kind: str | None = None, start_s: float | None = None, end_s: float | None = None,
                  limit: int = Query(1000, le=20000)):
-    """The session's own events (wakes, gaps, flashes, ...). Modules' events (the analyzer's bus messages, thousands
-    per session) are left out: /bus has them."""
+    """The session's own events (wakes, gaps, flashes, log_gap: lines of a log were lost, ...): t in session seconds,
+    wall the clock time. Modules' events (the stretches the analyzer decoded) are left out: /bus has them."""
     s = await get_session(sid)
     t0 = s["started_at"]
     a, b = start_s or 0.0, end_s if end_s is not None else s["duration_s"] + 1
@@ -359,26 +515,36 @@ async def events(sid: int, kind: str | None = None, start_s: float | None = None
                "data": {k: r[k] for k in ("label", "chip", "code", "explanation", "panic")}}
               for i, r in enumerate(await session_resets(s)) if a <= r["t"] < b]
         rows = sorted([*rows, *rs], key=lambda e: e["t"])[:limit]
-    return rows
+    return [{**r, "wall": wall_of(s, r["t"])} for r in rows]
 
 
-BUS_MODULE = "analyzer:%"  # modules whose events are bus messages
-BUS_KINDS = ("i2c", "spi")
+async def bus_sources() -> tuple[list[str], list[str]]:
+    """The modules that decode buses and the bus kinds (their events' kind: i2c, spi, uart), from the modules' provides."""
+    bus = await module_api.provides("bus")
+    return sorted({p["module"] for p in bus}), sorted({p["id"] for p in bus})
 
 
-async def bus_rows(sid: int, a_idx: int, b_idx: int, limit: int) -> tuple[list[dict], list[dict]]:
+async def bus_rows(s: dict, a_idx: int, b_idx: int, limit: int) -> tuple[list[dict], list[dict]]:
     """A session's bus messages that start in [a_idx, b_idx) (session sample indexes, at most limit + 1) and the
-    decoded windows that overlap it."""
-    msgs = await q_all("""SELECT id AS seq, module, kind, start_idx, end_idx, data FROM events
-                          WHERE session_id = %(sid)s AND module LIKE %(m)s AND kind = ANY(%(kinds)s)
-                            AND start_idx >= %(a)s AND start_idx < %(b)s ORDER BY start_idx LIMIT %(n)s""",
-                       {"sid": sid, "m": BUS_MODULE, "kinds": list(BUS_KINDS), "a": a_idx, "b": b_idx, "n": limit + 1})
+    decoded windows that overlap it. Their ts follow from the indexes: they pick the chunks of the table (by the hour)."""
+    sid, t0 = s["id"], s["started_at"]
+    mods, kinds = await bus_sources()
+    if not kinds:
+        return [], []
+    msgs = await q_all("""SELECT module, kind, start_idx, end_idx, data FROM bus_messages
+                          WHERE session_id = %(sid)s AND split_part(module, ':', 1) = ANY(%(mods)s) AND kind = ANY(%(kinds)s)
+                            AND start_idx >= %(a)s AND start_idx < %(b)s AND ts >= %(ta)s AND ts < %(tb)s
+                          ORDER BY start_idx LIMIT %(n)s""",
+                       {"sid": sid, "mods": mods, "kinds": kinds, "a": a_idx, "b": b_idx, "n": limit + 1,
+                        "ta": t0 + timedelta(microseconds=a_idx * 10), "tb": t0 + timedelta(microseconds=b_idx * 10)})
     wins = await q_all("""SELECT start_idx, end_idx, data FROM events
-                          WHERE session_id = %(sid)s AND module LIKE %(m)s AND kind = 'bus_window'
+                          WHERE session_id = %(sid)s AND split_part(module, ':', 1) = ANY(%(mods)s) AND kind = 'bus_window'
                             AND start_idx < %(b)s AND coalesce(end_idx, start_idx) > %(a)s ORDER BY start_idx""",
-                       {"sid": sid, "m": BUS_MODULE, "a": a_idx, "b": b_idx})
-    return msgs, [{"start_idx": w["start_idx"], "end_idx": w["end_idx"], "messages": w["data"].get("messages", 0),
-                   **({"missed": w["data"]["missed"]} if w["data"].get("missed") else {})} for w in wins]
+                       {"sid": sid, "mods": mods, "a": a_idx, "b": b_idx})
+    return [{"seq": i, **m} for i, m in enumerate(msgs)], [
+        {"start_idx": w["start_idx"], "end_idx": w["end_idx"], "messages": w["data"].get("messages", 0),
+         **({"missed": w["data"]["missed"]} if w["data"].get("missed") else {}),
+         **({"not_stored": True} if w["data"].get("not_stored") else {})} for w in wins]
 
 
 def idx_range(s: dict, start_s: float | None, end_s: float | None) -> tuple[int, int]:
@@ -394,8 +560,8 @@ async def session_bus(sid: int, start_s: float | None = None, end_s: float | Non
     sample index) and the stretches it decoded (or missed, and why), for the session page and Compare."""
     s = await get_session(sid)
     a, b = idx_range(s, start_s, end_s)
-    msgs, wins = await bus_rows(sid, a, b, limit)
-    return {"messages": msgs[:limit], "more": len(msgs) > limit, "windows": wins, "device_id": s.get("device_id")}
+    msgs, wins = await bus_rows(s, a, b, limit)
+    return {"messages": msgs[:limit], "more": len(msgs) > limit, "windows": wins, "revision_id": s.get("revision_id")}
 
 
 @app.get("/api/sessions/{sid}/bus/named")
@@ -408,11 +574,11 @@ async def session_bus_named(sid: int, start_s: float | None = None, end_s: float
     a, b = idx_range(s, start_s, end_s)
     # a little before the range too: where the I2C switch stood when it began
     ctx = int(2.0 / SAMPLE_PERIOD_S)
-    raw, wins = await bus_rows(sid, max(0, a - ctx), b, 20000)
+    raw, wins = await bus_rows(s, max(0, a - ctx), b, 20000)
     events = [{"t": r["start_idx"] * SAMPLE_PERIOD_S, "end_t": None if r["end_idx"] is None else r["end_idx"] * SAMPLE_PERIOD_S,
                "kind": r["kind"], "data": r["data"]} for r in raw[:20000]]
-    dev = await q_one("SELECT bus_chips FROM devices WHERE id = %s", (s["device_id"],)) if s.get("device_id") else None
-    chips = (dev or {}).get("bus_chips") or {}
+    rev = await q_one("SELECT sensors FROM revisions WHERE id = %s", (s["revision_id"],)) if s.get("revision_id") else None
+    chips = projects.bus_chips((rev or {}).get("sensors") or [])
     library = {r["n"]: {**r["body"], "name": r["name"]} for r in await q_all("SELECT lower(name) AS n, name, body FROM chip_types")}
     out = name_session_bus(events, chips, library, fold=False)
     lo = a * SAMPLE_PERIOD_S
@@ -422,7 +588,7 @@ async def session_bus_named(sid: int, start_s: float | None = None, end_s: float
         msgs = [m for m in msgs if q in m["chip"].lower() or q in m.get("type", "").lower() or q in m["at"].lower()]
     shown = fold_repeats(msgs) if fold else msgs
     wins = [w for w in wins if w["end_idx"] is None or w["end_idx"] > a]
-    return {"session": {"id": sid, "name": s["name"], "board": s.get("device_name")},
+    return {"session": {"id": sid, "name": s["name"], "board": board_label(s)},
             "range": {"start_s": round(lo, 4), "end_s": round(min(b * SAMPLE_PERIOD_S, s["duration_s"]), 4)},
             "decoded": {"windows": len(wins), "missed": [{"start_s": round(w["start_idx"] * SAMPLE_PERIOD_S, 3),
                                                           "why": w["missed"]} for w in wins if w.get("missed")][:20]},
@@ -430,18 +596,13 @@ async def session_bus_named(sid: int, start_s: float | None = None, end_s: float
             "messages": shown[:limit], "shown": min(limit, len(shown)), "more": len(shown) > limit or len(raw) > 20000}
 
 
-@app.get("/api/sessions/{sid}/uart")
-async def uart(sid: int, start_s: float | None = None, end_s: float | None = None, q: str | None = None,
-               limit: int = Query(1000, le=20000)):
+@app.get("/api/sessions/{sid}/lines")
+async def lines(sid: int, source: str | None = None, start_s: float | None = None, end_s: float | None = None,
+                q: str | None = None, limit: int = Query(1000, le=20000)):
+    """One serial log of the session (source: its id, see log_sources in the session; default: the main log)."""
     s = await get_session(sid)
-    t0 = s["started_at"]
-    a, b = start_s or 0.0, end_s if end_s is not None else s["duration_s"] + 1
-    return await q_all("""SELECT extract(epoch FROM ts - %(t0)s)::float8 AS t, sample_idx, wall, text FROM uart_lines
-                          WHERE session_id = %(sid)s AND ts >= %(a)s AND ts < %(b)s
-                            AND (%(q)s::text IS NULL OR text ILIKE '%%' || %(q)s || '%%')
-                          ORDER BY ts LIMIT %(limit)s""",
-                       {"t0": t0, "sid": sid, "q": q, "limit": limit,
-                        "a": t0 + timedelta(seconds=a), "b": t0 + timedelta(seconds=b)})
+    return await session_lines(s, source, start_s=start_s or 0.0,
+                               end_s=end_s if end_s is not None else s["duration_s"] + 1, q=q, limit=limit)
 
 
 # presets and last settings (record menu) ------------------------------------------------------------------
@@ -460,15 +621,20 @@ def form_from_config(c: dict) -> dict:
 
 @app.get("/api/last-session-config")
 async def last_config():
-    """Settings of the last session of the device on the bench; its defaults if it has none yet."""
-    dev = await active_device()
-    if dev:
-        s = await q_one("SELECT name, config FROM sessions WHERE device_id = %s ORDER BY id DESC LIMIT 1", (dev["id"],))
+    """Settings of the last session with current of the board on the bench, with the wake threshold and log speed that
+    apply to it now (its project's, or its revision's or own); its project's defaults if it has none yet. (A recording
+    without current has no settings to repeat.)"""
+    b = await active_bench()
+    if b:
+        s = await q_one("SELECT name, config FROM sessions WHERE controller_id = %s AND signals @> %s "
+                        "ORDER BY id DESC LIMIT 1", (b["controller"]["id"], Jsonb(CURRENT_SIGNAL)))
+        own = {"wake_threshold_ua": b["settings"]["wake_threshold_ua"],
+               "uart_baud": (await resolved_streams(b)).get("uart", {}).get("baud")}
         if s is None:
-            return {"name": None, "config": {"voltage_mv": dev["voltage_mv"], "wake_threshold_ua": dev["wake_threshold_ua"],
-                                             "uart_baud": dev["uart_baud"], "dut_power": True}}
+            return {"name": None, "config": {"voltage_mv": b["controller"]["voltage_mv"], "dut_power": True, **own}}
+        return {"name": s["name"], "config": {**form_from_config(s["config"]), **own}}
     else:
-        s = await q_one("SELECT name, config FROM sessions ORDER BY id DESC LIMIT 1")
+        s = await q_one("SELECT name, config FROM sessions WHERE signals @> %s ORDER BY id DESC LIMIT 1", (Jsonb(CURRENT_SIGNAL),))
     return None if s is None else {"name": s["name"], "config": form_from_config(s["config"])}
 
 
@@ -521,7 +687,8 @@ class TypeIn(BaseModel):
 
 
 class ProfileIn(BaseModel):
-    name: str | None = None
+    """A preset in the Library, or a project's (or revision's) own rules: those have no name of their own."""
+    name: str | None = Field(None, max_length=100)
     rules: list[RuleIn] | None = None
     types: list[TypeIn] | None = None
     # Regex for the log line that says what woke the board; its first group is the reason. "" = the default.
@@ -577,76 +744,98 @@ def check_types(types: list[TypeIn], rules: list[dict]) -> list[dict]:
     return out
 
 
-PROFILE_COLS = "id, name, rules, types, wake_pattern, updated_at"
+# A preset (no project) has a name; a project's rules are called after it, a revision's own after both.
+PROFILES = ("SELECT f.id, CASE WHEN f.project_id IS NULL THEN f.name ELSE concat_ws(' ', p.name, r.name) END AS name, "
+            "f.rules, f.types, f.wake_pattern, f.updated_at, f.project_id, f.revision_id, p.name AS project_name, "
+            "r.name AS revision_name FROM profiles f LEFT JOIN projects p ON p.id = f.project_id "
+            "LEFT JOIN revisions r ON r.id = f.revision_id")
+
+
+async def get_profile(pid: int) -> dict:
+    p = await q_one(f"{PROFILES} WHERE f.id = %s", (pid,))
+    if p is None:
+        raise HTTPException(404, "profile not found")
+    return p
 
 
 @app.get("/api/profiles")
 async def list_profiles():
-    return await q_all(f"SELECT {PROFILE_COLS} FROM profiles ORDER BY id")
+    """The Library's presets (project_id null) and the projects' and revisions' own rules."""
+    return await q_all(f"{PROFILES} ORDER BY f.project_id NULLS FIRST, f.revision_id NULLS FIRST, f.id")
+
+
+NAME_TAKEN = "a profile with that name exists"
 
 
 @app.post("/api/profiles")
 async def create_profile(body: ProfileIn):
-    if not body.name:
+    """A new preset in the Library."""
+    name = (body.name or "").strip()
+    if not name:
         raise HTTPException(422, "name required")
     rules = check_rules(body.rules or [])
     types = check_types(body.types or [], rules)
     try:
-        return await q_one(f"INSERT INTO profiles (name, rules, types, wake_pattern) VALUES (%s, %s, %s, %s) RETURNING {PROFILE_COLS}",
-                           (body.name, Jsonb(rules), Jsonb(types), check_wake(body.wake_pattern) or None))
+        r = await q_one("INSERT INTO profiles (name, rules, types, wake_pattern) VALUES (%s, %s, %s, %s) RETURNING id",
+                        (name, Jsonb(rules), Jsonb(types), check_wake(body.wake_pattern) or None))
     except psycopg.errors.UniqueViolation as e:
-        raise HTTPException(409, "a profile with that name exists") from e
+        raise HTTPException(409, NAME_TAKEN) from e
+    return await get_profile(r["id"])
 
 
 @app.put("/api/profiles/{pid}")
 async def update_profile(pid: int, body: ProfileIn):
+    """Change a preset (which touches no project), or a project's or revision's own rules (its sessions are read with
+    them at once)."""
+    cur = await get_profile(pid)
+    name = (body.name or "").strip() or None
+    if cur["project_id"] is not None:
+        if name is not None and name != cur["name"]:
+            raise HTTPException(422, f"these are {cur['name']}'s own rules: only a preset in the Library has a name")
+        name = None
     rules = None if body.rules is None else check_rules(body.rules)
     types = None
     if body.types is not None:
-        if rules is None:
-            cur = await q_one("SELECT rules FROM profiles WHERE id = %s", (pid,))
-            if cur is None:
-                raise HTTPException(404, "profile not found")
         types = check_types(body.types, rules if rules is not None else cur["rules"])
     elif rules is not None:
         # Rules changed without types: keep the types whose phases still exist.
-        cur = await q_one("SELECT types FROM profiles WHERE id = %s", (pid,))
         names = {r["name"] for r in rules}
-        if cur is not None:
-            types = [t for t in cur["types"] if {t["begin"], *t.get("must", []), *t.get("exclude", []),
-                                                 *([t["end"]["phase"]] if t.get("end") else [])} <= names]
+        types = [t for t in cur["types"] if {t["begin"], *t.get("must", []), *t.get("exclude", []),
+                                             *([t["end"]["phase"]] if t.get("end") else [])} <= names]
     wake_set = body.wake_pattern is not None
-    r = await q_one(f"UPDATE profiles SET name = coalesce(%s, name), rules = coalesce(%s, rules), "
-                    f"types = coalesce(%s, types), wake_pattern = CASE WHEN %s THEN %s ELSE wake_pattern END, "
-                    f"updated_at = now() WHERE id = %s RETURNING {PROFILE_COLS}",
-                    (body.name, None if rules is None else Jsonb(rules), None if types is None else Jsonb(types),
+    try:
+        await q_one("UPDATE profiles SET name = coalesce(%s, name), rules = coalesce(%s, rules), "
+                    "types = coalesce(%s, types), wake_pattern = CASE WHEN %s THEN %s ELSE wake_pattern END, "
+                    "updated_at = now() WHERE id = %s RETURNING id",
+                    (name, None if rules is None else Jsonb(rules), None if types is None else Jsonb(types),
                      wake_set, check_wake(body.wake_pattern) or None, pid))
-    if r is None:
-        raise HTTPException(404, "profile not found")
-    return r
+    except psycopg.errors.UniqueViolation as e:
+        raise HTTPException(409, NAME_TAKEN) from e
+    return await get_profile(pid)
 
 
 @app.delete("/api/profiles/{pid}")
 async def delete_profile(pid: int):
+    """A preset goes, which touches no project. A project's or revision's own rules don't go here: a project always
+    has rules, and a revision goes back to its project's with DELETE /api/revisions/{id}/rules."""
+    p = await get_profile(pid)
+    if p["project_id"] is not None:
+        raise HTTPException(409, f"these are {p['name']}'s own rules: only a preset in the Library can be deleted")
     await q_all("DELETE FROM profiles WHERE id = %s RETURNING id", (pid,))
     return {"deleted": pid}
 
 
 async def session_profile(s: dict, profile_id: int | None) -> dict | None:
+    """The rules a session is read with: its revision's own, else its project's (or the ones asked for)."""
     pid = profile_id or s.get("profile_id")
-    if pid:
-        p = await q_one(f"SELECT {PROFILE_COLS} FROM profiles WHERE id = %s", (pid,))
-        if p:
-            return p
-    # Not linked (e.g. saved from the live buffer): the profile used most recently.
-    return await q_one("SELECT p.id, p.name, p.rules, p.types, p.wake_pattern, p.updated_at FROM profiles p LEFT JOIN sessions s ON s.profile_id = p.id "
-                       "ORDER BY s.id DESC NULLS LAST, p.id LIMIT 1")
+    p = await q_one(f"{PROFILES} WHERE f.id = %s", (pid,)) if pid else None
+    # One without a project (from before there were projects): the first preset, Default unless it went.
+    return p or await q_one(f"{PROFILES} WHERE f.project_id IS NULL ORDER BY f.id LIMIT 1")
 
 
-async def session_lines(s: dict) -> list[tuple[float, str]]:
-    rows = await q_all("SELECT extract(epoch FROM ts - %s)::float8 AS t, text FROM uart_lines WHERE session_id = %s "
-                       "ORDER BY ts", (s["started_at"], s["id"]))
-    return [(r["t"], r["text"]) for r in rows]
+async def main_lines(s: dict) -> list[tuple[float, str]]:
+    """The whole main log as (t, text), what the phase rules read."""
+    return [(r["t"], r["text"]) for r in await session_lines(s)]
 
 
 _phase_cache: dict[tuple, tuple[dict, list]] = {}
@@ -668,36 +857,52 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
     if key in _phase_cache:
         return _phase_cache[key]
     rules = prof["rules"]
-    cycles = find_cycles(await session_lines(s), rules, s["duration_s"], compile_wake(prof.get("wake_pattern")))
-    # Snap boundaries of rules that ask for it onto the nearest current step (raw data).
-    async with pool.connection() as conn:
-        for c in cycles:
-            for i, p in enumerate(c.phases):
-                if not rules[p.rule].get("snap") or i == 0:
-                    continue
-                a = max(0.0, p.t - 0.02)
-                i0, i1 = round(a / SAMPLE_PERIOD_S), round((p.t + 0.02) / SAMPLE_PERIOD_S)
-                cur, cov = await raw_from_files(conn, DATA_DIR, sid, i0, i1)
-                t = snap_time(cur, i0 * SAMPLE_PERIOD_S, p.t) if cov > 0.8 else None
-                if t is not None and c.phases[i - 1].t < t < p.end_t:
-                    p.t = t
-                    c.phases[i - 1].end_t = t
-        await phase_stats(conn, s, cycles)
+    cycles = find_cycles(await main_lines(s), rules, s["duration_s"], compile_wake(prof.get("wake_pattern")))
+    if has_current(s):
+        # Snap boundaries of rules that ask for it onto the nearest current step (raw data).
+        async with pool.connection() as conn:
+            for c in cycles:
+                for i, p in enumerate(c.phases):
+                    if not rules[p.rule].get("snap") or i == 0:
+                        continue
+                    a = max(0.0, p.t - 0.02)
+                    i0, i1 = round(a / SAMPLE_PERIOD_S), round((p.t + 0.02) / SAMPLE_PERIOD_S)
+                    cur, cov = await raw_from_files(conn, DATA_DIR, sid, i0, i1)
+                    t = snap_time(cur, i0 * SAMPLE_PERIOD_S, p.t) if cov > 0.8 else None
+                    if t is not None and c.phases[i - 1].t < t < p.end_t:
+                        p.t = t
+                        c.phases[i - 1].end_t = t
+    await measure_phases(s, cycles)
     out = {
-        "profile": {"id": prof["id"], "name": prof["name"], "rules": rules, "types": prof["types"],
+        "profile": {"id": prof["id"], "name": prof["name"], "project_id": prof["project_id"],
+                    "revision_id": prof["revision_id"], "rules": rules, "types": prof["types"],
                     "wake_pattern": prof.get("wake_pattern")},
         "cycles": [cycle_json(i, c) for i, c in enumerate(cycles)],
         "types": types_json(cycles, rules, prof["types"]),
     }
     # The numbers the pages show, from the same code as the cycles and battery endpoints (and so the MCP tools):
     # per type (All wakes first, then the profile's types in order) and the sleep phase.
-    views = type_views(cycles, rules, prof["types"])
+    views = type_views(cycles, rules, prof["types"], has_current(s))
     out["stats"] = [type_summary(v, rules) for v in views]
     out["sleep_rule"] = sleep_rule(views[0], len(rules))
     if len(_phase_cache) > 32:
         _phase_cache.clear()
     _phase_cache[key] = (out, cycles)
     return out, cycles
+
+
+async def measure_phases(s: dict, cycles: list) -> None:
+    """The charge of every phase and how much of it was recorded; without current only the latter, from the gaps. And
+    whether the board's power was switched in it."""
+    sw = await q_all("SELECT start_idx, kind FROM events WHERE session_id = %s AND kind = ANY(%s)", (s["id"], list(SWITCHED)))
+    mark_switched(cycles, [(e["start_idx"] * SAMPLE_PERIOD_S, e["kind"]) for e in sw])
+    if has_current(s):
+        async with pool.connection() as conn:
+            await phase_stats(conn, s, cycles)
+        return
+    gaps = await q_all("SELECT start_idx, end_idx FROM events WHERE session_id = %s AND end_idx IS NOT NULL "
+                       "AND (kind = 'gap' OR kind = 'log_gap' AND data->>'source' = %s) ORDER BY start_idx", (s["id"], main_log(s)))
+    log_coverage(cycles, [(g["start_idx"] * SAMPLE_PERIOD_S, g["end_idx"] * SAMPLE_PERIOD_S) for g in gaps])
 
 
 def types_json(cycles, rules: list[dict], types: list[dict]) -> list[dict]:
@@ -715,14 +920,14 @@ async def test_rules(sid: int, body: RulesTestIn):
     """How many cycles each rule matches in this session (no charge calculation; for the rule editor)."""
     s = await get_session(sid)
     rules = check_rules(body.rules)
-    return match_counts(await session_lines(s), rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)))
+    return match_counts(await main_lines(s), rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)))
 
 
 async def session_views(sid: int) -> tuple[dict, list, list[dict]]:
     res, cycles = await phases_and_cycles(sid)
-    if res["profile"] is None:
+    if res["profile"] is None or not res["profile"]["rules"]:
         raise HTTPException(404, "this session has no phase rules")
-    return res, cycles, type_views(cycles, res["profile"]["rules"], res["profile"]["types"])
+    return res, cycles, type_views(cycles, res["profile"]["rules"], res["profile"]["types"], has_current(await get_session(sid)))
 
 
 def pick_view(views: list[dict], name: str | None) -> dict:
@@ -748,13 +953,11 @@ async def session_cycles(sid: int, type: str | None = None, index: int | None = 
         raise HTTPException(404, f"{v['name'] or 'All wakes'} has {len(v['insts'])} cycles (index from 0)")
     x = v["insts"][index]
     s = await get_session(sid)
-    lines = await q_all("""SELECT extract(epoch FROM ts - %(t0)s)::float8 AS t, text FROM uart_lines
-                           WHERE session_id = %(sid)s AND ts >= %(a)s AND ts < %(b)s ORDER BY ts LIMIT 300""",
-                        {"t0": s["started_at"], "sid": sid, "a": s["started_at"] + timedelta(seconds=x.t0),
-                         "b": s["started_at"] + timedelta(seconds=x.t1)})
+    lines = [{"t": r["t"], "text": r["text"]} for r in await session_lines(s, start_s=x.t0, end_s=x.t1, limit=300)]
     return {
         "session_id": sid, "type": v["name"] or "All wakes", "index": index, "start_s": x.t0, "end_s": x.t1,
-        "duration_s": x.dur, "charge_c": x.charge, "mean_a": x.charge / x.dur if x.dur > 0 else None,
+        "duration_s": x.dur, "charge_c": x.charge,
+        "mean_a": x.charge / x.dur if x.dur > 0 and x.charge is not None else None,
         "complete": x.ok, "wakes": [x.phases[0][1], x.phases[-1][1]], "woken_by": x.wake,
         "phases": [{"phase": rules[p.rule]["name"], "start_s": p.t, "duration_s": p.end_t - p.t, "charge_c": p.charge_c,
                     "mean_a": p.mean_a, "peak_a": p.peak_a, "coverage": p.coverage} for p, _ in x.phases],
@@ -779,6 +982,12 @@ async def session_battery(sid: int, capacity_mah: float = Query(1000, gt=0), sle
         raise HTTPException(422, f"'{type}' every N wakes needs whole-wake types that split the wakes one-to-one. "
                                  + (f"These whole-wake types overlap or miss wakes: {', '.join(wake_types)}." if wake_types
                                     else "This profile has no whole-wake types (types that begin at the first phase without an end)."))
+    if not has_current(await get_session(sid)):  # the same fields, empty
+        return {"session_id": sid, "capacity_mah": capacity_mah, "measured": None, "what_if": None,
+                "mix": [{"type": v["name"] or "All wakes", "wakes": n, "one_in": None, "charge_c": None}
+                        for v in parts for n in [sum(x.ok for x in v["insts"])]],
+                "sleep": {"phase": None, "rule": -1, "mean_a": None, "duration_s": None},
+                "note": "No battery life: this session recorded no current."}
     sleep = sleep_rule(views[0], len(rules))
     rows = phase_rows([x for x in views[0]["insts"] if x.ok], len(rules))
     sleep_a = rows[sleep]["mean_a"] if sleep >= 0 else 0.0
@@ -805,15 +1014,31 @@ async def session_battery(sid: int, capacity_mah: float = Query(1000, gt=0), sle
 
 class TypesTestIn(BaseModel):
     types: list[TypeIn]
+    rules: list[RuleIn] | None = None  # on these phase rules (not saved yet) instead of the session's
+    wake_pattern: str | None = None
 
 
 @app.post("/api/sessions/{sid}/types/test")
 async def test_types(sid: int, body: TypesTestIn):
-    """Cycle types (not saved yet) on this session's phases, from its saved phase rules (for the type editor)."""
-    res, cycles = await phases_and_cycles(sid)
-    if res["profile"] is None:
-        return []
-    rules = res["profile"]["rules"]
+    """Cycle types (not saved yet) on this session's phases, from its saved phase rules or the ones given (for the
+    type editor)."""
+    if body.rules is not None:
+        s = await get_session(sid)
+        rules = check_rules(body.rules)
+        wake = compile_wake(check_wake(body.wake_pattern))
+        key = (sid, tuple((r["pattern"], r["match"]) for r in rules), body.wake_pattern, s["n_samples"])
+        cycles = _phase_cache.get(key, (None, None))[1]  # kept while the types are edited: only the rules change it
+        if cycles is None:
+            cycles = find_cycles(await main_lines(s), rules, s["duration_s"], wake)
+            await measure_phases(s, cycles)  # which cycles have gaps
+            if len(_phase_cache) > 32:
+                _phase_cache.clear()
+            _phase_cache[key] = ({}, cycles)
+    else:
+        res, cycles = await phases_and_cycles(sid)
+        if res["profile"] is None:
+            return []
+        rules = res["profile"]["rules"]
     out = []
     for t in body.types:
         d = {**t.model_dump(), "name": t.name.strip()}
@@ -821,43 +1046,185 @@ async def test_types(sid: int, body: TypesTestIn):
     return out
 
 
-# devices ----------------------------------------------------------------------------------------------------
-class DeviceIn(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    notes: str = ""
-    voltage_mv: int = Field(3700, ge=800, le=5000)
-    max_mv: int = Field(4200, ge=800, le=5000)
-    wake_threshold_ua: float = Field(5000, gt=0)
-    uart_baud: int = Field(115200, ge=300, le=12_000_000)  # its debug UART's speed; set when it goes on the bench
-    profile_id: int | None = None
+# the bench: which project's controller is being measured (projects.py) -----------------------------------------
+async def bench_id() -> int | None:
+    v = await get_setting_value("bench")
+    return v.get("controller_id") if isinstance(v, dict) else None
 
 
-DEVICE_COLS = "id, name, notes, voltage_mv, max_mv, wake_threshold_ua, uart_baud, profile_id, updated_at"
-
-
-def check_device(body: DeviceIn) -> None:
-    if body.voltage_mv > body.max_mv:
-        raise HTTPException(422, "the default voltage is above the maximum")
-
-
-async def active_device() -> dict | None:
-    r = await q_one("SELECT value FROM settings WHERE key = 'device'")
-    did = (r or {}).get("value", {}) or {}
-    if not isinstance(did, dict) or did.get("id") is None:
+async def bench_of(cid: int | None) -> dict | None:
+    """A controller as the bench sees it: project, revision, library entry, the settings that apply (and where from),
+    its voltage limit, and its label "Project · controller"."""
+    if cid is None:
         return None
-    return await q_one(f"SELECT {DEVICE_COLS} FROM devices WHERE id = %s", (did["id"],))
+    c = await q_one(f"SELECT {projects.C_COLS} FROM controllers WHERE id = %s", (cid,))
+    if c is None:
+        return None
+    r = await q_one(f"SELECT {projects.R_COLS} FROM revisions WHERE id = %s", (c["revision_id"],))
+    p = await q_one(f"SELECT {projects.P_COLS} FROM projects WHERE id = %s", (r["project_id"],))
+    types, by_name = await projects.library_rows(q_all)
+    v = projects.controller_view(c, projects.type_of(types, c["type_id"]), by_name, p, r)
+    return {"controller": {k: v[k] for k in ("id", "name", "power_input", "voltage_mv", "max_mv", "limit_mv", "notes",
+                                             "inputs", "type", "firmware")},
+            "revision": {k: r[k] for k in ("id", "name", "status")},
+            "project": {"id": p["id"], "name": p["name"], "scratch": bool(p.get("scratch"))},
+            "settings": v["settings"], "from": v["from"], "battery": projects.battery_of(p, r),
+            "label": f"{p['name']} · {c['name']}"}
 
 
-async def push_device(dev: dict | None) -> dict:
-    """Tell capture which device is on the bench, so it enforces its voltage limit and runs the UART at its speed."""
-    body = {"id": dev["id"], "name": dev["name"], "max_mv": dev["max_mv"], "uart_baud": dev["uart_baud"]} if dev else {}
+async def active_bench() -> dict | None:
+    return await bench_of(await bench_id())
+
+
+def bench_snapshot(b: dict) -> dict:
+    """What a session keeps of the bench it started on (config.bench): names and the settings used."""
+    c = b["controller"]
+    return {"project": b["project"]["name"], "revision": b["revision"]["name"], "controller": c["name"],
+            "controller_type": c["type"]["name"], "mcu": c["type"]["mcu"], "power_input": c["power_input"],
+            "voltage_mv": c["voltage_mv"], "max_mv": c["limit_mv"], **{k: b["settings"][k] for k in
+                                                                       ("wake_threshold_ua", "log_baud", "streams")}}
+
+
+async def push_bench(b: dict | None) -> dict:
+    """Tell capture what's on the bench: its voltage limit (capture knows nothing of projects; no limit known = the
+    tracker's own), and what its serial streams are for (the log UART at its speed)."""
+    body = {"id": b["controller"]["id"], "name": b["label"], "max_mv": b["controller"]["limit_mv"]} if b else {}
     try:
-        r = await capture.put("/ppk2/device", json=body)
+        r = await capture.put("/bench", json=body)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"capture service unreachable: {e}") from e
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text)
+    await push_streams(bench=b)
+    # what's on the bench, and what capture was told about it: capture reads it back after its own restart
+    await save_setting("bench", {"controller_id": b["controller"]["id"] if b else None, "device": body or None})
     return r.json()
+
+
+async def bench_changed(cid: int | None) -> None:
+    """The bench controller's project, revision or own settings changed: a new limit and stream uses apply now."""
+    await push_bench(await bench_of(cid))
+
+
+# serial streams: what each is for (streams.py) -------------------------------------------------------------
+CURRENT = object()  # resolved_streams(): the one on the bench
+
+
+async def resolved_streams(bench=CURRENT) -> dict:
+    """The bench's stream uses (project → revision → controller) at its log speed; nothing on the bench: defaults."""
+    b = await active_bench() if bench is CURRENT else bench
+    default = await default_streams()
+    if b is None:
+        return stream_uses.resolve_streams(None, None, default)
+    return stream_uses.resolve_streams(b["settings"]["streams"], b["settings"]["log_baud"], default)
+
+
+# The bench's default uses (default_streams): as last worked out, and as capture was last told.
+defaults: dict = {"known": stream_uses.DEFAULT, "pushed": None, "task": None}
+
+
+async def default_streams(own: list[dict] | None = None) -> dict:
+    """(own: capture's instruments, if just read.) The stream uses on this bench until the project sets its own, by what's there (streams.py). They change when an
+    instrument comes or goes (the analyzer's UART pin gets wired): capture is told then."""
+    own = own or await capture_get("/instruments")
+    if own is None:  # not answering now: as it was
+        return defaults["known"]
+    serial = [p["id"] for i in own if i["on_bench"] and i["port"] for p in i["provides"] if p["kind"] == "serial"]
+    mods = await module_api.provides()
+    serial += [f"{p['module']}:{p['id']}" for p in mods if p["kind"] == "serial" and module_api.there(p["module"])
+               and not setup_api.off(p["module"])]
+    metered = any(p["kind"] == "current" for i in own if i["on_bench"] for p in i["provides"])
+    defaults["known"] = got = stream_uses.default_streams(serial, metered)
+    if defaults["pushed"] not in (None, got) and (defaults["task"] is None or defaults["task"].done()):
+        defaults["task"] = asyncio.create_task(push_new_defaults())
+    return got
+
+
+async def push_new_defaults() -> None:
+    """Not while recording: what a recording stores doesn't change under it (the next look tries again)."""
+    try:
+        if not await recording():
+            await push_streams()
+    except Exception as e:  # capture unreachable, …: the next look tries again
+        log.warning("could not tell capture the bench's new stream uses: %s", e)
+
+
+async def push_streams(bench=CURRENT) -> list[dict]:
+    """Tell capture what every serial source is for (PUT /streams), as resolve_streams() says (bench: about to be
+    on the bench)."""
+    uses, default = await resolved_streams(bench), defaults["known"]
+    try:
+        r = await capture.put("/streams", json=uses)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text)
+    defaults["pushed"] = default
+    return r.json()
+
+
+async def push_streams_when_up() -> None:
+    """At startup: capture starts after the api (it waits for the migrations), so tell it once it answers. It keeps
+    the last uses itself across its own restarts."""
+    for _ in range(120):
+        try:
+            await setup_api.push()  # first: the streams are for the sources it makes
+            await push_bench(await active_bench())
+            return
+        except Exception:
+            await asyncio.sleep(2)
+    log.warning("could not tell capture the bench and its stream uses")
+
+
+OUR_SOURCES = {"uart": ("UART adapter", True), "usb": ("Board USB", False)}  # label, has a speed to set
+
+
+def port_text(port: str | None) -> str:
+    return "simulated" if (port or "").startswith("sim://") else (port or "")
+
+
+async def stream_sources() -> list[dict]:
+    """The serial sources and buses this bench has, for the Logs and buses tab: [{id, kind serial | bus, label,
+    module?, comes_from, present, speed (it has one to set), status}]. Ours (the UART adapter, the board's USB) and
+    every module's provides; status: capture's (a serial source) or the module's health (a bus). A module's UART used
+    as a bus is its serial source with the use "bus", so its bus entry for it (kind uart) isn't a row of its own."""
+    caps = {x["id"]: x for x in (await capture_get("/sources") or [])}
+    out = []
+    for sid, (label, speed) in OUR_SOURCES.items():
+        st = caps.get(sid)
+        if sid == "uart":
+            where = port_text(st["port"]) if st else "no UART adapter set up (Settings › Instruments)"
+        else:
+            where = f"the board's own USB · {port_text(st['port'])}" if st and st.get("port") else "no USB port set up (Settings › Instruments)"
+        out.append({"id": sid, "kind": "serial", "label": label, "module": None, "comes_from": where,
+                    "present": st is not None, "speed": speed, "status": st})
+    abouts: dict[str, dict] = {}
+    for kind in ("serial", "bus"):
+        for pr in await module_api.provides(kind):
+            if kind == "bus" and pr["id"] == "uart":
+                continue
+            name = pr["module"]
+            if name not in abouts:
+                abouts[name] = await module_api.about(name)
+            a = abouts[name]
+            sid = f"{name}:{pr['id']}"
+            pins = modules.wiring_of(a, pr["id"])
+            where = (f"{a['title']} {modules.shown(a, pins)}" if pins
+                     else f"{a['title']}, not wired (Settings → Modules)")
+            out.append({"id": sid, "kind": kind, "label": pr["label"], "module": name, "comes_from": where,
+                        "present": a["installed"], "speed": kind == "serial",
+                        "status": caps.get(sid) if kind == "serial" else {"health": a["health"], "wired": bool(pins)}})
+    return out
+
+
+@app.get("/api/streams")
+async def get_streams():
+    """What every serial source is for with the board on the bench (set on its project, revision or controller), and
+    the sources capture has now (with their use)."""
+    b = await active_bench()
+    return {"bench": b["label"] if b else None, "set": b["settings"]["streams"] if b else {},
+            "from": b["from"]["streams"] if b else {}, "resolved": await resolved_streams(b),
+            "sources": await capture_get("/sources")}
 
 
 async def recording() -> bool:
@@ -865,137 +1232,125 @@ async def recording() -> bool:
     return bool(((st or {}).get("session") or {}).get("active"))
 
 
-@app.get("/api/devices")
-async def list_devices():
-    return await q_all(f"""SELECT {', '.join('d.' + c.strip() for c in DEVICE_COLS.split(','))}, p.name AS profile_name,
-                                    (SELECT count(*) FROM sessions s WHERE s.device_id = d.id) AS sessions
-                             FROM devices d LEFT JOIN profiles p ON p.id = d.profile_id ORDER BY d.id""")
+@app.get("/api/instruments")
+async def list_instruments():
+    """The instruments, one list for the bench chip and its menu, Live, Settings and agents: capture's (the PPK2, the
+    UART adapter, the board's USB) and the modules. Each: id, label, module (null: capture's own), on_bench, state (ok |
+    idle | failing | none: not on this bench), detail (in a few words), error, port, and the signals it provides
+    [{kind: serial | bus | pins | current | voltage | power, id, label; power also: can_switch, can_set}]."""
+    own = await capture_get("/instruments")
+    if own is None:
+        raise HTTPException(502, "capture service unreachable")
+    mods = await module_api.instruments()
+    await default_streams(own)  # an instrument that came or went can change what's the main log
+    return own + [m if not setup_api.off(m["id"]) else
+                  {**m, "on_bench": False, "state": "none", "detail": "not on this bench", "error": None} for m in mods]
 
 
-@app.post("/api/devices")
-async def create_device(body: DeviceIn):
-    check_device(body)
-    try:
-        return await q_one(f"INSERT INTO devices (name, notes, voltage_mv, max_mv, wake_threshold_ua, uart_baud, profile_id) "
-                           f"VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {DEVICE_COLS}",
-                           (body.name, body.notes, body.voltage_mv, body.max_mv, body.wake_threshold_ua, body.uart_baud,
-                            body.profile_id))
-    except psycopg.errors.UniqueViolation as e:
-        raise HTTPException(409, "a device with that name exists") from e
+async def new_bench() -> bool:
+    """A new install: nothing recorded, no project of one's own, no board on the bench."""
+    r = await q_one("SELECT NOT EXISTS (SELECT 1 FROM sessions) AND NOT EXISTS (SELECT 1 FROM projects WHERE NOT scratch) AS new")
+    return bool(r and r["new"]) and await bench_id() is None
 
 
-@app.put("/api/devices/{did:int}")
-async def update_device(did: int, body: DeviceIn):
-    check_device(body)
-    try:
-        r = await q_one(f"UPDATE devices SET name = %s, notes = %s, voltage_mv = %s, max_mv = %s, wake_threshold_ua = %s, "
-                        f"uart_baud = %s, profile_id = %s, updated_at = now() WHERE id = %s RETURNING {DEVICE_COLS}",
-                        (body.name, body.notes, body.voltage_mv, body.max_mv, body.wake_threshold_ua, body.uart_baud,
-                         body.profile_id, did))
-    except psycopg.errors.UniqueViolation as e:
-        raise HTTPException(409, "a device with that name exists") from e
-    if r is None:
-        raise HTTPException(404, "device not found")
-    active = await active_device()
-    if active and active["id"] == did:
-        await push_device(r)  # a new limit and UART speed apply right away
-    return r
+@app.get("/api/bench")
+async def get_bench():
+    return await active_bench()
 
 
-@app.delete("/api/devices/{did:int}")
-async def delete_device(did: int):
-    active = await active_device()
-    if active and active["id"] == did:
-        raise HTTPException(409, "this device is on the bench: pick another one first")
-    await q_all("DELETE FROM devices WHERE id = %s RETURNING id", (did,))
-    return {"deleted": did}
+class BenchIn(BaseModel):
+    controller_id: int | None
 
 
-CHIP_KEY = re.compile(r"^(m|[0-7]):([0-9]{1,3})$")
-SPI_KEY = "spi"  # the SPI chip on the analyzer's chip select (one for now)
-
-
-class BusChip(BaseModel):
-    name: str = Field("", max_length=40)
-    type: str | None = Field(None, max_length=40)  # its chip type in the sensor library (Settings → Devices & sensors → Sensor library)
-    switch: bool | None = None  # an I2C switch (TCA9548A-style): its writes open ports. None: from its type, or guessed
-
-
-def check_bus_chips(chips: dict[str, BusChip]) -> dict:
-    """Keys are "<where>:<address>": m (main bus) or a switch port 0-7, and a 7-bit address; or "spi" for the SPI chip
-    on the analyzer's chip select."""
-    if len(chips) > 128:
-        raise HTTPException(422, "at most 128 chips")
-    out = {}
-    for key, c in chips.items():
-        m = CHIP_KEY.match(key)
-        if key != SPI_KEY and (not m or not 0x03 <= int(m[2]) <= 0x77):
-            raise HTTPException(422, f"not a chip position: {key!r} (m:<address> or <port>:<address>, address 3-119, or spi)")
-        c = c.model_dump(exclude_none=True)
-        c["name"] = c["name"].strip()
-        if not c.get("type"):
-            c.pop("type", None)
-        if c["name"] or "switch" in c or "type" in c:
-            out[key] = c
-    return out
-
-
-@app.get("/api/devices/{did:int}/bus-chips")
-async def get_bus_chips(did: int):
-    r = await q_one("SELECT bus_chips FROM devices WHERE id = %s", (did,))
-    if r is None:
-        raise HTTPException(404, "device not found")
-    return r["bus_chips"]
-
-
-@app.put("/api/devices/{did:int}/bus-chips")
-async def put_bus_chips(did: int, body: dict[str, BusChip], request: Request):
-    """All of the board's chips at once: name, type from the sensor library, I2C switch. Agents only when Settings →
-    Agents allows them to edit the library."""
-    if request.headers.get("x-pst-client") == "mcp" and not (await mcp_settings()).get("library"):
-        raise HTTPException(403, "agents may not edit boards' chip lists: switch it on in Settings → Agents")
-    chips = check_bus_chips(body)
-    types = {c["type"].lower() for c in chips.values() if c.get("type")}
-    library = {r["n"]: r for r in await q_all("SELECT lower(name) AS n, name, body FROM chip_types")} if types else {}
-    if types - set(library):
-        raise HTTPException(422, f"not in the sensor library: {', '.join(sorted(types - set(library)))}")
-    for k, c in chips.items():
-        if c.get("type"):
-            bus = "spi" if k == SPI_KEY else "i2c"
-            t = library[c["type"].lower()]
-            if bus not in {b.get("bus") for b in t["body"].get("buses", [])}:
-                raise HTTPException(422, f"{t['name']} has no {bus.upper()} entry in the sensor library")
-    chips = {k: {**c, "type": library[c["type"].lower()]["name"]} if c.get("type") else c for k, c in chips.items()}
-    r = await q_one("UPDATE devices SET bus_chips = %s, updated_at = now() WHERE id = %s RETURNING bus_chips",
-                    (Jsonb(chips), did))
-    if r is None:
-        raise HTTPException(404, "device not found")
-    return r["bus_chips"]
-
-
-@app.get("/api/devices/active")
-async def get_active_device():
-    return await active_device()
-
-
-class ActiveIn(BaseModel):
-    id: int | None
-
-
-@app.put("/api/devices/active")
-async def set_active_device(body: ActiveIn):
+@app.put("/api/bench")
+async def set_bench(body: BenchIn):
+    """Put a project's controller on the bench (None: nothing). Not while recording, not a retired revision's. The
+    web UI switches a powered board off first (the next one may not take its voltage)."""
     if await recording():
-        raise HTTPException(409, "a session is recording: stop it before changing the device")
-    dev = None
-    if body.id is not None:
-        dev = await q_one(f"SELECT {DEVICE_COLS} FROM devices WHERE id = %s", (body.id,))
-        if dev is None:
-            raise HTTPException(404, "device not found")
-    await push_device(dev)  # first capture: if it refuses, nothing changes
-    await q_all("INSERT INTO settings (key, value) VALUES ('device', %s) ON CONFLICT (key) "
-                "DO UPDATE SET value = EXCLUDED.value, updated_at = now() RETURNING key",
-                (Jsonb({"id": body.id}),))
-    return dev
+        raise HTTPException(409, "a session is recording: stop it before changing the board on the bench")
+    b = None
+    if body.controller_id is not None:
+        b = await bench_of(body.controller_id)
+        if b is None:
+            raise HTTPException(404, "no such controller")
+        if b["revision"]["status"] == "retired":
+            raise HTTPException(409, f"{b['revision']['name']} is retired: its boards can't go on the bench")
+    await push_bench(b)  # first capture: if it refuses, nothing changes (it saves the setting)
+    return b
+
+
+def board_label(s: dict) -> str | None:
+    """A session's board, for people: "Project · controller" (what's left of it)."""
+    return " · ".join(x for x in (s.get("project_name"), s.get("controller_name")) if x) or None
+
+
+async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
+    """Per controller of a revision, from its last session with current: sleep and average current, charge per wake,
+    battery life (None without a capacity), phases; `newer`: its last session, when that's one without. And its parts on the bus as the newest recording with decoded I2C saw them (with a bus module)."""
+    out = []
+    for c in rev["controllers"]:
+        row = {"id": c["id"], "name": c["name"], "type": c["type"]["name"], "on_bench": c.get("on_bench", False),
+               "firmware": c.get("firmware"),
+               "sessions": c.get("sessions", 0), "session": None, "newer": None}
+        newest = c.get("last_session")
+        last = await q_one("SELECT id FROM sessions WHERE controller_id = %s AND signals @> %s ORDER BY id DESC LIMIT 1",
+                           (c["id"], Jsonb(CURRENT_SIGNAL))) if newest else None
+        if newest and (last is None or last["id"] != newest["id"]):
+            row["newer"] = {k: newest[k] for k in ("id", "name", "started_at")}
+        if last:
+            s = await get_session(last["id"])
+            row["session"] = {"id": s["id"], "name": s["name"], "started_at": s["started_at"], "duration_s": s["duration_s"],
+                              "avg_a": s["avg_current_a"], "status": s["status"], "voltage_mv": (s["config"] or {}).get("voltage_mv")}
+            try:
+                res, _ = await phases_and_cycles(last["id"])
+                row["session"]["profile"] = res["profile"]["name"] if res["profile"] and res["profile"]["rules"] else None
+                if not res["stats"] or not res["stats"][0]["usable"]:
+                    raise HTTPException(404, "no complete wakes")
+                bat = await session_battery(last["id"], capacity_mah=capacity_mah or 1000, sleep_s=None, without=[], type=None, every=None)
+                allw = next((m for m in bat["mix"] if m["type"] == "All wakes"), bat["mix"][0] if bat["mix"] else None)
+                row["session"].update({
+                    "sleep_a": bat["sleep"]["mean_a"], "sleep_phase": bat["sleep"]["phase"],
+                    "wake_c": allw["charge_c"] if allw else None, "wakes": allw["wakes"] if allw else None,
+                    "battery_days": (bat["measured"] or {}).get("days") if capacity_mah else None,
+                    "phases": (res["stats"][0] if res["stats"] else {}).get("phases")})
+            except HTTPException:
+                pass  # no phase rules, or no wakes yet: the averages only
+        out.append(row)
+    return {"controllers": out, "sensors": await sensors_seen(rev)}
+
+
+def sensor_at(s: dict) -> str | None:
+    """A part's place as the named bus messages write it ("m:0x44", "port 2:0x10", "spi")."""
+    if s.get("bus") == "i2c":
+        return f"m:0x{s['address']:02X}" if s.get("port") is None else f"port {s['port']}:0x{s['address']:02X}"
+    return "spi" if s.get("bus") == "spi" else None
+
+
+async def sensors_seen(rev: dict) -> dict | None:
+    """Which of the revision's bus parts answered in the last minutes of its newest recording with decoded I2C/SPI,
+    and their last readings: per part id {state: answered | no_answer | not_seen, values?}. None without a bus module
+    or such a recording."""
+    mods, kinds = await bus_sources()
+    kinds = [k for k in kinds if k in ("i2c", "spi")]  # not a UART pin's frames
+    if not kinds or not any(sensor_at(x) for x in rev["sensors"]):
+        return None
+    r = await q_one("SELECT s.id FROM sessions s WHERE s.revision_id = %s AND EXISTS (SELECT 1 FROM event_counts c WHERE "
+                    "c.session_id = s.id AND c.kind = ANY(%s) AND c.n > 0) ORDER BY s.id DESC LIMIT 1", (rev["id"], kinds))
+    if r is None:
+        return None
+    s = await get_session(r["id"])
+    got = await session_bus_named(r["id"], start_s=max(0.0, s["duration_s"] - 300), end_s=None, chip=None, fold=False, limit=5000)
+    msgs = got["messages"]
+    out = {}
+    for part in rev["sensors"]:
+        at = sensor_at(part)
+        if at is None:
+            continue
+        mine = [m for m in msgs if m["at"] == at or (part.get("port") is not None and m["at"] == f"port ?:0x{part['address']:02X}")]
+        ok = [m for m in mine if not m.get("nack") and m.get("answered", True)]
+        vals = next((m["values"] for m in reversed(ok) if m.get("values")), None)
+        out[part["id"]] = {"state": "answered" if ok else "no_answer" if mine else "not_seen", **({"values": vals} if vals else {})}
+    return {"session": {"id": s["id"], "name": s["name"], "controller": s.get("controller_name")}, "parts": out}
 
 
 # settings ---------------------------------------------------------------------------------------------------
@@ -1010,7 +1365,8 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"device": "/api/devices/active", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/token"}
+OWN_ENDPOINT = {"bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
+                "streams": "/api/projects/{id} (streams)", "instruments": "/api/setup"}
 
 
 @app.put("/api/settings/{key}")
@@ -1102,6 +1458,7 @@ async def storage():
         "database_bytes": db["bytes"] if db else None,
         "raw_bytes": sum(r["raw_bytes"] for r in rows),
         "min_free_gb": (cap or {}).get("min_free_gb"),
+        "removing": await removal.waiting(),  # deleted sessions whose data isn't all gone yet
         "sessions": rows,
     }
 
@@ -1310,10 +1667,11 @@ async def agent_actions(limit: int = Query(50, ge=1, le=500)):
 # capture pass-through (device control, session start/stop) ------------------------------------------------
 @app.post("/api/sessions")
 async def start_session(request: Request):
-    """Start via the capture service, then link the phase-rule profile (given, or the last one used)."""
+    """Start via the capture service, then link the board on the bench (project, revision, controller, and in
+    config.bench what applied, in config.firmware what the tracker last flashed on it)."""
     body = await request.json()
-    profile_id = body.pop("profile_id", None)
-    dev = await active_device()
+    b = await need_bench()
+    body["buses"] = await recorded_buses()
     try:
         r = await capture.post("/sessions", json=body)
     except httpx.HTTPError as e:
@@ -1321,10 +1679,191 @@ async def start_session(request: Request):
     if r.status_code == 200:
         sid = ((r.json() or {}).get("session") or {}).get("id")
         if sid is not None:
-            # Phase rules: given, else the device's, else the last ones used.
-            await q_all("UPDATE sessions SET device_id = %s, profile_id = coalesce(%s, %s, (SELECT profile_id FROM sessions "
-                        "WHERE profile_id IS NOT NULL ORDER BY id DESC LIMIT 1)) WHERE id = %s RETURNING id",
-                        (dev["id"] if dev else None, profile_id, dev["profile_id"] if dev else None, sid))
+            await link_session(sid, b)
+    return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
+
+
+async def recorded_buses() -> list[dict]:
+    """buses_decoded(), or none when that can't be told: it must never keep a recording from starting."""
+    try:
+        return await buses_decoded()
+    except Exception as e:
+        log.warning("could not tell which buses are stored with a recording: %s", e)
+        return []
+
+
+async def buses_decoded() -> list[dict]:
+    """The buses that are stored with a recording started now: [{id, label}]. A bus a module on this bench decodes: its
+    pins are wired, and it decodes in recordings (the module's `record` setting); its UART pin when that's used as one."""
+    out = []
+    uses = await resolved_streams()
+    for m in await module_api.instruments():
+        buses = [p for p in m["provides"] if p["kind"] == "bus"]
+        if not m["on_bench"] or not buses:
+            continue
+        a = await module_api.about(m["id"])
+        if a["values"].get("enabled") is False:
+            continue
+        for p in buses:
+            if p["id"] == "uart":
+                on = any(v["use"] == "bus" and modules.wiring_of(a, sid.split(":", 1)[1])
+                         for sid, v in uses.items() if sid.startswith(f"{m['id']}:"))
+            else:
+                on = len(modules.wiring_of(a, p["id"])) > 1 and a["values"].get("record") != "off"
+            if on:
+                out.append({"id": f"{m['id']}:{p['id']}", "label": p["label"]})
+    return out
+
+
+@app.get("/api/record/signals")
+async def record_signals():
+    """What a recording started now would store: {meter: ready | offline | none, signals, recorded (in words)}. Without a
+    meter that's ready there's no current in it; a bench that has one (offline) has to ask for that (without_current)."""
+    st = await capture_get("/status")
+    if st is None:
+        raise HTTPException(502, "capture service unreachable")
+    m = st.get("meter")
+    sig = [{"kind": "current", "id": m["id"], "label": m["label"]}] if m and m["connected"] else []
+    logs = [x for x in (st.get("sources") or {}).values() if x["use"] in ("main", "extra")]
+    sig += [{"kind": "serial", "id": x["id"], "label": x["label"]} for x in sorted(logs, key=lambda x: x["use"] != "main")]
+    sig += [{"kind": "bus", **b} for b in await recorded_buses()]
+    return {"meter": "none" if not m else "ready" if m["connected"] else "offline", "signals": sig, "recorded": words(sig)}
+
+
+LIVE_LINES = 5000  # of the main log, for the live phases
+
+
+@app.get("/api/live/cycles")
+async def live_cycles():
+    """The phases and cycles in the live buffer (the last minutes), from the main log and the bench project's phase
+    rules, in stream seconds (timeline index x 10 µs): what Live shows without current. The last cycle isn't closed: it
+    goes on. last_cycle_s: how long the newest finished one took; lines_per_min: log lines in the last minute."""
+    st = await capture_get("/status")
+    if st is None:
+        raise HTTPException(502, "capture service unreachable")
+    main, buf = st.get("main_log"), st["buffer"]
+    total = ((st.get("sources") or {}).get(main) or {}).get("lines") or 0
+    got = await capture_get(f"/sources/{main}/lines", after_seq=max(-1, total - 1 - LIVE_LINES), limit=LIVE_LINES) if total else []
+    lines = [(x["sample_idx"] * SAMPLE_PERIOD_S, x["text"]) for x in got or []
+             if x["sample_idx"] is not None and x["sample_idx"] >= buf["start_idx"] and not x.get("gap")]
+    end = buf["end_idx"] * SAMPLE_PERIOD_S
+    b = await active_bench()
+    prof = await q_one(f"{PROFILES} WHERE f.id = %s", (b["settings"]["profile_id"],)) if b else None
+    rules = prof["rules"] if prof else []
+    cycles = find_cycles(sorted(lines), rules, end, compile_wake(prof["wake_pattern"])) if prof else []
+    closed = [c for c in cycles if c.closed]
+    return {"profile": {"id": prof["id"], "name": prof["name"]} if prof else None,
+            "rules": [{"name": r["name"], "color": r["color"]} for r in rules],
+            "cycles": [{"t": c.t, "end_t": c.end_t, "closed": c.closed, "wake": c.wake,
+                        "phases": [[p.rule, p.t, p.end_t] for p in c.phases]} for c in cycles],
+            "last_cycle_s": closed[-1].end_t - closed[-1].t if closed else None,
+            "lines_per_min": sum(1 for t, _ in lines if t >= end - 60), "end_s": end}
+
+
+NO_BENCH = ("nothing is on the bench: put a board on the bench first, one of a project's controllers, or a board in "
+            "Scratch for a quick test, so the session knows its project")
+
+
+async def need_bench() -> dict:
+    """Recording needs a board on the bench: a session always knows its project (Scratch for a quick test)."""
+    b = await active_bench()
+    if b is None:
+        raise HTTPException(409, NO_BENCH)
+    return b
+
+
+async def wiring_now() -> dict | None:
+    """The bench's wiring and what the check of it says (modules.py), or None: it must never keep a recording from starting."""
+    try:
+        return await module_api.wiring()
+    except Exception as e:
+        log.warning("could not tell how the bench is wired: %s", e)
+        return None
+
+
+async def wiring_changed(channels: list[dict]) -> None:
+    """A channel reads another signal now: a recording that runs keeps what it started with, and the moment it changed."""
+    try:
+        s = ((await capture_get("/status")) or {}).get("session") or {}
+        if s.get("active"):
+            await q_all("UPDATE sessions SET config = jsonb_set(config, '{bench,wiring,changes}', "
+                        "coalesce(config #> '{bench,wiring,changes}', '[]') || %s) "
+                        "WHERE id = %s AND config #> '{bench,wiring}' IS NOT NULL RETURNING id",
+                        (Jsonb([{"t": time.time(), "channels": channels}]), s["session"]["id"]))
+    except Exception as e:  # the setting itself is changed
+        log.warning("could not store the new wiring with the recording: %s", e)
+
+
+async def bench_wiring(w: dict | None, b: dict | None, store: bool = True, moved: bool = False) -> dict:
+    """The clip list for the board on the bench (pins.clip_list) from the bench's wiring w (wiring_now()). Where each
+    signal's clip sits is remembered (settings `clips`), so a board or map that puts it elsewhere says "move" until
+    "Moved" (moved) or the bus decodes."""
+    pmap, where, layout = None, None, True
+    if b and not b["project"]["scratch"]:
+        r = await q_one("SELECT pins FROM revisions WHERE id = %s", (b["revision"]["id"],))
+        pmap, where = (r or {}).get("pins") or {}, b["revision"]["name"]
+        layout = b["controller"]["type"]["kind"] in ("board", "generic")
+    if not w:
+        return {"analyzer": False, "board": b["label"] if b else None, "revision": where, "clips": [], "ground": None,
+                "moves": [], "checks": [], "check": {}}
+    positions = await get_setting_value(CLIPS_KEY) or {}
+    if moved:
+        done = pin_map.moved(pin_map.clip_list(w["channels"], w.get("check"), pmap, where, positions, time.time(), layout))
+        positions = done
+        await save_setting(CLIPS_KEY, done)
+    out = pin_map.clip_list(w["channels"], w.get("check"), pmap, where, positions, time.time(), layout)
+    if store and out["positions"] != positions:
+        await save_setting(CLIPS_KEY, out["positions"])
+    del out["positions"]
+    return {"analyzer": True, "board": b["label"] if b else None, "revision": where, **out, "check": w.get("check") or {}}
+
+
+CLIPS_KEY = "clips"  # where each signal's clip was last known to sit: {at: {signal: "D4"}, seen: {signal: t}}
+
+
+@app.get("/api/bench/wiring")
+async def get_bench_wiring():
+    """The clip list for the board on the bench: per channel of the logic analyzer (its own settings; they never move to
+    a project) the signal it reads, where its clip goes (the revision's outside point for that signal when there is
+    one, else the pin), what the check of the wires says it reads, and which clips to move since the last board or map;
+    plus the bench checks (a channel whose signal the revision lacks, swapped or unreadable wires). Nothing is blocked."""
+    return await bench_wiring(await wiring_now(), await active_bench())
+
+
+@app.post("/api/bench/wiring/moved")
+async def bench_clips_moved():
+    """The clips were moved where the list says: no more "move" for them."""
+    return await bench_wiring(await wiring_now(), await active_bench(), moved=True)
+
+
+async def link_session(sid: int, b: dict) -> None:
+    """A new session belongs to the board on the bench: its project, revision and controller (its phase rules come
+    from there), in config.bench what applied (and in its wiring, how the bench is wired, where each clip went and
+    whether that looked right) and in config.firmware what the tracker last flashed on it."""
+    w = await wiring_now()
+    if w:
+        try:
+            cl = await bench_wiring(w, b, store=False)
+            w = {**w, "clips": [{k: c[k] for k in ("channel", "signal", "at")} for c in cl["clips"]]}
+        except Exception as e:  # never keeps a recording from starting
+            log.warning("could not work out the clip list: %s", e)
+    await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, config = config || %s "
+                "WHERE id = %s RETURNING id",
+                (b["project"]["id"], b["revision"]["id"], b["controller"]["id"],
+                 Jsonb({"bench": bench_snapshot(b) | ({"wiring": w} if w else {}), "firmware": b["controller"]["firmware"]}), sid))
+
+
+@app.post("/api/device/sessions/save-buffer")
+async def save_buffer(request: Request):
+    """Keep a piece of the live buffer as a session (capture's save-buffer), linked to the board on the bench like a
+    recording; refused with nothing on the bench."""
+    b = await need_bench()
+    try:
+        r = await capture.post("/sessions/save-buffer", json=await request.json())
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code == 200 and (sid := (r.json() or {}).get("saved")) is not None:
+        await link_session(sid, b)
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
 
@@ -1335,54 +1874,212 @@ async def stop_session(request: Request):
 
 @app.api_route("/api/device/{path:path}", methods=["GET", "POST", "PUT"])
 async def device(path: str, request: Request):
-    """Everything the capture service offers: status, ppk2/*, uart/*, usb/*, buffer/*, sessions/current.
+    """Everything the capture service offers: status, instruments, power, meter/*, sources/*, usb/*, buffer/*, sessions/current.
     Flashing only through /api/flash, which checks the token."""
     if path.startswith("flash") and request.method != "GET":
         raise HTTPException(403, "flash through /api/flash")
+    if path.startswith("sessions") and request.method != "GET":
+        raise HTTPException(403, "record through /api/sessions (it links the session to the board on the bench)")
+    if path.startswith("setup") and request.method != "GET":
+        raise HTTPException(403, "the instruments are set up through /api/setup")
+    if path == "streams":
+        raise HTTPException(409, "the stream uses are set on the bench board's project, revision or controller (/api/projects)")
+    if path.startswith("modules/") and request.method != "GET":
+        raise HTTPException(403, "modules send through /api/modules")
     return await forward(request, "/" + path)
 
 
 # firmware flashing (uploads from PlatformIO) --------------------------------------------------------------
-async def flash_settings() -> dict:
-    return await get_setting_value("flash") or {"token": None}
+# Each board (a project's controller) has its own upload token, which is also its Arduino OTA password: the token
+# says which board an upload is for. Its chip is checked against the board's MCU (capture does that), and an upload
+# for a board that isn't on the bench waits for the switch-the-bench question (capture's waiting_bench): answered in
+# the web UI or the upload script (custom_tracker_switch_bench = ask), or ahead of time (yes / no). The api does the
+# switch, never MCP. A retired revision's tokens don't work.
+SWITCH_BENCH = ("yes", "no", "ask")
+WATCH_S = 1.0  # how often an upload's watcher looks at its job
+AUTO_RETRY_S = 5.0  # switch_bench = yes and the switch was refused (e.g. a recording started): try again after
 
 
-async def seed_flash() -> None:
-    """Once: a token for uploads, FLASH_TOKEN from .env or a new one (shown and renewed in Settings later)."""
-    if await get_setting_value("flash") is None:
-        await save_setting("flash", {"token": os.environ.get("FLASH_TOKEN") or secrets.token_urlsafe(32)})
+async def board_tokens() -> list[tuple[str, int]]:
+    """[(upload token, controller id)] of every board whose revision isn't retired."""
+    rows = await q_all("SELECT c.id, c.upload_token FROM controllers c JOIN revisions r ON r.id = c.revision_id "
+                       "WHERE r.status <> 'retired' ORDER BY c.id")
+    return [(r["upload_token"], r["id"]) for r in rows if r["upload_token"]]
 
 
-async def check_flash_token(request: Request) -> None:
-    token = (await flash_settings()).get("token")
+def token_board(tokens: list[tuple[str, int]], given: str) -> int | None:
+    """The board whose token this is (compared in constant time against every one)."""
+    found = None
+    for token, cid in tokens:
+        if secrets.compare_digest(given.encode(), token.encode()) and found is None:
+            found = cid
+    return found
+
+
+async def check_flash_token(request: Request) -> int:
+    """The board an upload is for, by its token (Authorization: Bearer <the board's upload token>)."""
     given = request.headers.get("authorization", "")
-    if not token or not secrets.compare_digest(given.encode(), f"Bearer {token}".encode()):
-        raise HTTPException(401, "flash token missing or wrong (Authorization: Bearer <token>)")
+    cid = token_board(await board_tokens(), given[7:]) if given.startswith("Bearer ") else None
+    if cid is None:
+        raise HTTPException(401, "upload token missing or wrong: each board has its own (Projects › the project › "
+                                 "Controllers, or Settings › Firmware upload); Authorization: Bearer <token>")
+    return cid
+
+
+def mcu_chip(mcu: str | None) -> str:
+    """The chip name the flash backends use for a library MCU ("ESP32-C6" → "esp32c6", "RP2040" → "rp2040")."""
+    return re.sub(r"[^a-z0-9]", "", (mcu or "").lower())
+
+
+def board_info(b: dict) -> dict:
+    """What capture gets to know about the board an upload is for (it checks the upload's chip against it)."""
+    t = b["controller"]["type"]
+    return {"controller_id": b["controller"]["id"], "label": b["label"], "name": b["controller"]["name"],
+            "mcu": t["mcu"], "family": t["flash_family"], "chip": mcu_chip(t["mcu"]) if t["flash_family"] else ""}
+
+
+async def start_flash(body: dict, cid: int, switch: str = "ask") -> httpx.Response:
+    """Hand an upload for board cid to capture: with the board it's for, and, when that's not the board on the
+    bench, the bench question (switch: yes | ask; no = refused here). Then watch it (watch_flash)."""
+    if switch not in SWITCH_BENCH:
+        raise HTTPException(422, "switch_bench must be yes, no or ask")
+    b = await bench_of(cid)
+    if b is None:
+        raise HTTPException(401, "this upload token's board is gone")
+    if b["revision"]["status"] == "retired":
+        raise HTTPException(409, f"{b['revision']['name']} is retired: its boards' upload tokens don't work")
+    now = await bench_id()
+    body = {**body, "board": board_info(b), "bench": None}
+    if now != cid:
+        cur = await bench_of(now)
+        if switch == "no":
+            raise HTTPException(409, f"this upload is for {b['label']}, but the bench has {cur['label'] if cur else 'no board'}: "
+                                     "put it on the bench and upload again (custom_tracker_switch_bench = no)")
+        body["bench"] = {"switch": switch, "from": cur["label"] if cur else None}
+    try:
+        r = await capture.post("/flash", json=body, timeout=60)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code == 200:
+        task = asyncio.create_task(watch_flash(r.json()["id"], cid))
+        watchers.add(task)
+        task.add_done_callback(watchers.discard)
+    return r
+
+
+watchers: set[asyncio.Task] = set()
+
+
+async def watch_flash(job_id: int, cid: int) -> None:
+    """Follow an upload until it ends: switch the bench when it waits for that and the upload said yes, and store
+    what was flashed on the board once it's done (the controller's last firmware)."""
+    next_try = 0.0
+    while True:
+        await asyncio.sleep(WATCH_S)
+        try:
+            r = await capture.get(f"/flash/{job_id}", params={"after": 1 << 30})
+        except httpx.HTTPError:
+            continue
+        if r.status_code == 404:
+            return  # capture restarted: the job is gone
+        j = r.json()
+        q = j.get("question") or {}
+        if j["status"] == "waiting_bench" and q.get("auto") and time.monotonic() >= next_try:
+            try:
+                await switch_bench_for(j)
+            except HTTPException as e:
+                log.warning("upload %d: can't switch the bench yet: %s", job_id, e.detail)
+                next_try = time.monotonic() + AUTO_RETRY_S
+        if j["status"] in ("done", "failed", "cancelled"):
+            if j["status"] == "done":
+                await save_firmware(cid, j)
+            return
+
+
+async def save_firmware(cid: int, job: dict) -> None:
+    m = job.get("meta") or {}
+    fw = {**{k: m.get(k) for k in ("project", "env", "version", "git", "source", "host")},
+          "at": datetime.fromtimestamp(job.get("finished") or time.time(), timezone.utc).isoformat(),
+          "chip": job.get("chip") or None, "mac": job.get("mac"), "job": job["id"]}
+    await q_all("UPDATE controllers SET firmware = %s WHERE id = %s RETURNING id", (Jsonb(fw), cid))
+
+
+async def switch_bench_for(job: dict) -> dict:
+    """Put the board an upload waits for on the bench (as the bench menu does: a powered board is switched off
+    first; not while recording), then tell capture to go on."""
+    if job.get("status") != "waiting_bench":
+        raise HTTPException(409, "this upload isn't waiting for the bench")
+    cid = (job.get("board") or {}).get("controller_id")
+    if await recording():
+        raise HTTPException(409, "a session is recording: stop it before the bench can change")
+    if await bench_id() != cid:
+        b = await bench_of(cid)
+        if b is None:
+            raise HTTPException(404, "the board this upload is for is gone")
+        if b["revision"]["status"] == "retired":
+            raise HTTPException(409, f"{b['revision']['name']} is retired: its boards can't go on the bench")
+        st = await capture_get("/status")
+        if ((st or {}).get("power") or {}).get("on"):
+            try:
+                r = await capture.post("/power", json={"on": False, "by": "flash"})
+            except httpx.HTTPError as e:
+                raise HTTPException(502, f"capture service unreachable: {e}") from e
+            if r.status_code != 200:  # still powered: the next board may not take its voltage
+                raise HTTPException(r.status_code, r.text)
+        await push_bench(b)
+    try:
+        r = await capture.post(f"/flash/{job['id']}/answer", json={"choice": "switch"})
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"capture service unreachable: {e}") from e
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, (r.json() or {}).get("detail", r.text))
+    return r.json()
+
+
+async def flash_boards() -> list[dict]:
+    """Every board with its upload token and the firmware on it, for Settings › Firmware upload (retired ones too,
+    marked: their tokens don't work)."""
+    rows = await q_all("SELECT c.id, c.name, c.upload_token, c.firmware, c.type_id, r.id AS revision_id, "
+                       "r.name AS revision, r.status, p.id AS project_id, p.name AS project "
+                       "FROM controllers c JOIN revisions r ON r.id = c.revision_id JOIN projects p ON p.id = r.project_id "
+                       "ORDER BY lower(p.name), (r.status = 'retired'), r.id DESC, c.id")
+    types, by_name = await projects.library_rows(q_all)
+    bid = await bench_id()
+    out = []
+    for r in rows:
+        t = projects.type_info(projects.type_of(types, r["type_id"]), by_name)
+        out.append({"controller_id": r["id"], "name": r["name"], "token": r["upload_token"], "firmware": r["firmware"],
+                    "project_id": r["project_id"], "project": r["project"], "revision_id": r["revision_id"],
+                    "revision": r["revision"], "retired": r["status"] == "retired", "type": t["name"],
+                    "mcu": t["mcu"], "flash_family": t["flash_family"], "default_power": t["default_power"],
+                    "on_bench": r["id"] == bid, "label": f"{r['project']} · {r['name']}"})
+    return out
 
 
 @app.get("/api/flash/settings")
 async def get_flash_settings():
-    """The upload token (anyone who can open the web UI can see it, like the MCP token) and the OTA port."""
-    return {**await flash_settings(), "ota_port": OTA_PUBLIC_PORT if OTA_PORT else None}
+    """Each board's upload token (anyone who can open the web UI can see them, like the MCP tokens) and the OTA
+    port."""
+    return {"boards": await flash_boards(), "ota_port": OTA_PUBLIC_PORT if OTA_PORT else None}
 
 
-@app.post("/api/flash/token")
-async def new_flash_token():
-    """A new upload token; the old one stops working at once."""
-    await save_setting("flash", {**await flash_settings(), "token": secrets.token_urlsafe(32)})
-    return await flash_settings()
+@app.post("/api/flash/boards/{cid:int}/token")
+async def new_flash_token(cid: int):
+    """A new upload token for one board; the old one stops working at once."""
+    r = await q_one("UPDATE controllers SET upload_token = %s, updated_at = now() WHERE id = %s RETURNING id",
+                    (secrets.token_urlsafe(24), cid))
+    if r is None:
+        raise HTTPException(404, "no such controller")
+    return next(b for b in await flash_boards() if b["controller_id"] == cid)
 
 
-async def ota_token() -> str | None:
-    return (await flash_settings()).get("token")
-
-
-async def ota_submit(image: bytes, ip: str) -> int | None:
-    """An Arduino OTA upload: its app image as a flash job like any upload (recording question in the web UI)."""
+async def ota_submit(image: bytes, ip: str, cid: int) -> int | None:
+    """An Arduino OTA upload: its app image as a flash job like any upload, for the board whose token was the
+    password (recording and bench questions in the web UI only: espota can't ask)."""
     try:
-        r = await capture.post("/flash", json=ota.app_only_job(image, ip), timeout=60)
-    except httpx.HTTPError as e:
-        log.warning("OTA upload from %s: capture unreachable: %s", ip, e)
+        r = await start_flash(ota.app_only_job(image, ip), cid, "ask")
+    except HTTPException as e:
+        log.warning("OTA upload from %s refused: %s", ip, e.detail)
         return None
     if r.status_code != 200:
         log.warning("OTA upload from %s refused: %s", ip, r.text[:200])
@@ -1409,14 +2106,19 @@ async def ota_result(job_id: int) -> bool:
 
 @app.post("/api/flash")
 async def flash(request: Request):
-    """Start a flash: {images: [{offset, data_b64}], chip, flash_mode, flash_freq, flash_size, on_recording, meta}.
-    Returns the job; follow it with GET /api/flash/{id}?after=<lines seen>."""
-    await check_flash_token(request)
+    """Start a flash: {images: [{offset, data_b64}], chip, flash_mode, flash_freq, flash_size, on_recording,
+    switch_bench (yes | no | ask), meta}, with the board's upload token. Returns the job; follow it with
+    GET /api/flash/{id}?after=<lines seen>."""
+    cid = await check_flash_token(request)
     try:
-        r = await capture.post("/flash", content=await request.body(), headers={"content-type": "application/json"},
-                               timeout=60)
-    except httpx.HTTPError as e:
-        raise HTTPException(502, f"capture service unreachable: {e}") from e
+        body = await request.json()
+    except ValueError as e:
+        raise HTTPException(422, "the upload isn't JSON") from e
+    if not isinstance(body, dict):
+        raise HTTPException(422, "the upload isn't a JSON object")
+    body.pop("board", None)  # the api says which board, from the token
+    body.pop("bench", None)
+    r = await start_flash(body, cid, body.pop("switch_bench", None) or "ask")
     return Response(r.content, r.status_code, media_type=r.headers.get("content-type"))
 
 
@@ -1427,7 +2129,7 @@ async def flash_latest(request: Request):
 
 @app.get("/api/flash/jobs")
 async def flash_jobs(request: Request):
-    """The last uploads since capture started, newest first."""
+    """The last uploads since capture started, newest first (each with the board it was for)."""
     return await forward(request, "/flash/jobs")
 
 
@@ -1448,9 +2150,21 @@ async def flash_now(job_id: int, request: Request):
     return await forward(request, f"/flash/{job_id}/now")
 
 
+class FlashChoiceIn(BaseModel):
+    choice: str
+
+
 @app.post("/api/flash/{job_id:int}/answer")
-async def flash_answer(job_id: int, request: Request):
-    """What to do with a running recording: {choice: keep|stop|cancel}. From the UI or the upload script."""
+async def flash_answer(job_id: int, body: FlashChoiceIn, request: Request):
+    """The recording question {choice: keep|stop|after|cancel}, or the bench question {choice: switch|cancel}: switch
+    puts the upload's board on the bench, then it flashes. From the UI or the upload script; never from an agent."""
+    if body.choice == "switch":
+        if request.headers.get("x-pst-client") == "mcp":
+            raise HTTPException(403, "agents don't switch the bench for an upload")
+        r = await capture.get(f"/flash/{job_id}", params={"after": 1 << 30})
+        if r.status_code != 200:
+            raise HTTPException(r.status_code, (r.json() or {}).get("detail", r.text))
+        return await switch_bench_for(r.json())
     return await forward(request, f"/flash/{job_id}/answer")
 
 
@@ -1465,8 +2179,19 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import modules  # noqa: E402 (needs the helpers above)
+from . import modules, setup  # noqa: E402 (they need the helpers above)
 
-modules.setup(app, capture, get_setting_value, save_setting)
+module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
+setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),
+                                        lambda: list_instruments(), lambda: recording(), module_api,
+                                        lambda name, values: module_api.set(name, values), lambda: new_bench(),
+                                        lambda: push_streams()))
+module_api.on_enabled = setup_api.module_switched
+module_api.on_wired = wiring_changed
 # through lambdas, so tests can swap the database functions
 chip_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
+controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda: mcp_settings(), Jsonb)
+projects.setup(app, projects.Deps(lambda *a: q_one(*a), lambda *a: q_all(*a), Jsonb, lambda: mcp_settings(),
+                                  lambda: bench_id(), lambda cid: bench_changed(cid), lambda: recording(),
+                                  lambda r, cap: project_overview(r, cap), lambda: stream_sources(), lambda: default_streams(),
+                                  lambda sid: remove_session(sid)))

@@ -38,11 +38,12 @@ class Ring:
         self.capacity = capacity
         self.buf = bytearray(capacity)
         self.end = 0  # absolute number of the next sample
+        self.base = 0  # where the run that streams now began: what's older has no time any more
         self._lock = threading.Lock()
 
     @property
     def start(self) -> int:
-        return max(0, self.end - self.capacity)
+        return max(self.base, self.end - self.capacity)
 
     def append(self, data: bytes) -> None:
         with self._lock:
@@ -110,6 +111,7 @@ class Streamer:
         self.running = False
         self.started_at: float | None = None
         self.restarts = 0
+        self.inject = None  # (chunk) -> chunk: the simulator's made-up UART (demo.py)
         self._proc = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -147,7 +149,7 @@ class Streamer:
                 continue
             # A new run starts at its own sample 0, at ring sample `base`; its timing starts afresh.
             self.timing = Timing(self.rate)
-            base = self.ring.end
+            base = self.ring.base = self.ring.end
             self.started_at = time.time()
             got = 0
             while not self._stop.is_set():
@@ -155,6 +157,8 @@ class Streamer:
                 if not data:
                     break
                 now = time.time()
+                if self.inject is not None:
+                    data = self.inject(data)
                 self.ring.append(data)
                 got += len(data)
                 self.timing.observe(now, base + got)

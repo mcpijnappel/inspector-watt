@@ -1,6 +1,7 @@
 <script lang="ts">
   // Storage overview: disk space, the database, raw data per session (largest first), and the free space below
   // which raw writing stops (a setting).
+  import { sessionHref } from '../../lib/router.svelte';
   import { api, type Storage, type StorageRow } from '../../lib/api';
   import { fmtBytes, fmtDuration } from '../../lib/format';
   import SectionHead from './SectionHead.svelte';
@@ -19,6 +20,13 @@
     }
   }
   $effect(() => void load());
+  // while deleted sessions are being removed: until that line can go
+  const removing = $derived((st?.removing ?? 0) > 0);
+  $effect(() => {
+    if (!removing) return;
+    const t = setInterval(() => void api.storage().then((x) => (st = x)).catch(() => {}), 3000);
+    return () => clearInterval(t);
+  });
   const minChanged = $derived(st != null && parseFloat(minGb.replace(',', '.')) !== st.min_free_gb);
   async function saveMin(e: SubmitEvent) {
     e.preventDefault();
@@ -52,21 +60,22 @@
       <div class="nums">
         <div><div class="label">Free</div><div class="big mono">{fmtBytes(d.free_bytes)}</div><div class="sub">of {fmtBytes(d.total_bytes)}</div></div>
         <div><div class="label">Raw data</div><div class="big mono">{fmtBytes(st.raw_bytes)}</div><div class="sub">Parquet files</div></div>
-        <div><div class="label">Database</div><div class="big mono">{st.database_bytes != null ? fmtBytes(st.database_bytes) : '–'}</div><div class="sub">summaries, logs, events</div></div>
+        <div><div class="label">Database</div><div class="big mono">{st.database_bytes != null ? fmtBytes(st.database_bytes) : '–'}</div><div class="sub">summaries, logs, events, bus messages</div></div>
       </div>
       <div class="bar" role="img" aria-label="Disk: {fmtBytes(d.used_bytes)} used of {fmtBytes(d.total_bytes)}">
         <span class="used" style:width="{pct(d.used_bytes - st.raw_bytes, d.total_bytes)}%"></span>
         <span class="raw" style:width="{pct(st.raw_bytes, d.total_bytes)}%"></span>
-        {#if minFree}<i class="limit" style:left="{100 - pct(minFree, d.total_bytes)}%" title="Raw writing stops below {st.min_free_gb} GB free"></i>{/if}
+        {#if minFree}<i class="limit" style:left="{100 - pct(minFree, d.total_bytes)}%" title="Raw data and bus messages stop below {st.min_free_gb} GB free"></i>{/if}
       </div>
       <div class="legend small">
         <span><i class="sw used"></i>other files</span><span><i class="sw raw"></i>raw data</span>
-        {#if minFree}<span><i class="sw limit"></i>raw writing stops below {st.min_free_gb} GB free (Keep free, below)</span>{/if}
+        {#if minFree}<span><i class="sw limit"></i>raw data and bus messages stop below {st.min_free_gb} GB free (Keep free, below)</span>{/if}
       </div>
+      {#if st.removing}<p class="muted small" role="status">Removing the data of {st.removing} deleted session{st.removing === 1 ? '' : 's'}. The space is free when that is done.</p>{/if}
       <p class="faint small">Detail keeps every sample (about 0.7 GB per busy hour); soak keeps 10 ms summaries plus raw data around wakes.</p>
       <form class="keep" onsubmit={saveMin}>
         <div class="txt"><strong>Keep free</strong>
-          <span class="muted small">Recordings stop writing raw data below this much free disk (their summaries and logs go on).{saved ? ' Saved.' : ''}</span></div>
+          <span class="muted small">Recordings stop writing raw data and bus messages below this much free disk (their summaries and logs go on).{saved ? ' Saved.' : ''}</span></div>
         <span class="input-unit"><input type="text" inputmode="decimal" bind:value={minGb} oninput={() => (saved = false)} aria-label="Keep this many GB free" size="5" /><span class="muted">GB</span></span>
         <button class="btn small" type="submit" disabled={!minChanged}>Save</button>
       </form>
@@ -79,8 +88,8 @@
           <tbody>
             {#each all ? st.sessions : st.sessions.slice(0, 10) as r (r.id)}
               <tr>
-                <td class="name"><a href="#/sessions/{r.id}">#{r.id} {r.name}</a>{#if r.status === 'running'} <span class="rec small">recording</span>{/if}</td>
-                <td>{r.kind}</td>
+                <td class="name"><a href={sessionHref(r)}>#{r.id} {r.name}</a>{#if r.status === 'running'} <span class="rec small">recording</span>{/if}</td>
+                <td>{r.kind ?? 'no current'}</td>
                 <td class="num mono">{fmtDuration(r.duration_s)}</td>
                 <td class="muted">{kept(r)}{r.raw_bytes && !r.raw_kinds.includes('detail') ? ` (${fmtDuration(r.raw_seconds)})` : ''}</td>
                 <td class="num mono">{r.raw_bytes ? fmtBytes(r.raw_bytes) : '–'}</td>
@@ -103,23 +112,23 @@
   .keep { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
   .keep .txt { flex: 1; min-width: min(240px, 100%); display: flex; flex-direction: column; gap: 3px; }
   .nums { display: flex; flex-wrap: wrap; gap: 14px 36px; }
-  .label { font-size: 12px; color: var(--muted); }
-  .big { font-size: 22px; font-weight: 700; }
-  .sub { font-size: 12px; color: var(--faint); }
-  .bar { position: relative; display: flex; height: 12px; border-radius: 6px; background: var(--panel2); overflow: hidden; }
+  .label { font-size: var(--fs-small); color: var(--muted); }
+  .big { font-size: var(--fs-number); font-weight: 700; }
+  .sub { font-size: var(--fs-small); color: var(--faint); }
+  .bar { position: relative; display: flex; height: 12px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; }
   .bar .used { background: var(--faint); opacity: 0.45; }
-  .bar .raw { background: var(--trace); }
+  .bar .raw { background: var(--current); }
   .bar .limit { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--rec); }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
-  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--r-tag); }
   .sw.used { background: var(--faint); opacity: 0.45; }
-  .sw.raw { background: var(--trace); }
+  .sw.raw { background: var(--current); }
   .sw.limit { width: 3px; background: var(--rec); }
   .wrap { overflow-x: auto; }
   table { width: 100%; min-width: 540px; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px; }
-  td { padding: 7px 8px; border-top: 1px solid var(--line); font-size: 13px; }
+  th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 8px; }
+  td { padding: 7px 8px; border-top: 1px solid var(--line); font-size: var(--fs-body); }
   th:first-child, td:first-child { padding-left: 16px; }
   th:last-child, td:last-child { padding-right: 16px; }
   .num { text-align: right; white-space: nowrap; }
