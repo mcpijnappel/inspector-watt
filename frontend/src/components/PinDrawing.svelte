@@ -2,7 +2,7 @@
   // A board's pins drawn where they sit, generated from its layout (the api's footprints.py, or the entry's own):
   // left and right edges with the board in between, then top / bottom edges, pads on the back and the pins whose
   // place isn't known ("other pads"). Tap a pin for its GPIO and what it can do. Fits 360 px wide: labels wrap.
-  // Branch 3's Pins panel passes `label` / `detail` to show a pin's use and clip instead.
+  // The Hardware tab's Pins panel passes `label` / `detail` to show a pin's use instead.
   import type { Snippet } from 'svelte';
   import type { CtlGpio, CtlPin, PinLayout } from '../lib/api';
   import { pinCan } from '../lib/controllers';

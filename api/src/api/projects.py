@@ -11,6 +11,8 @@
   type from the sensor library, or none for a plain part such as a soil probe) and where it sits (I2C main bus or a
   switch port and address, SPI, or no bus). A revision compared with the one before it shows a part replaced,
   moved or removed. Two chips at one I2C address on the same bus are a clash.
+- A revision has a pin map (migration 025, pins.py): what each pin of its controllers does (SDA on D4), shared by
+  all its controllers, with design checks per library entry and the diff against the revision before.
 - Settings resolve project → revision → controller: the project sets the wake threshold, log speed and stream uses; a
   revision's and then a controller's `overrides` change what differs (resolve()).
 - A project has its own phase rules (migration 019: a row in profiles with its project_id), copied from a preset in
@@ -19,8 +21,8 @@
   `overrides.battery` picks another of them (battery_of()). Battery-life estimates use the revision's battery.
 
 The board on the bench is a controller (settings.bench); the api turns it into capture's voltage limit and stream
-uses (main.py: active_bench / push_bench). Agents read projects; they write only sensors, and only when Settings →
-Agents allows library edits.
+uses (main.py: active_bench / push_bench). Agents read projects; they write only sensors and the pin map, and only
+when Settings → Agents allows library edits.
 
 Scratch (migration 017) is the built-in project for a board that isn't part of any project, so every session has a
 project. It always exists, keeps its name and its one revision, and can't be deleted; a deleted project's sessions
@@ -37,6 +39,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import controllers as library
+from . import pins as pin_map
 from . import streams as stream_uses
 
 SETTINGS = ("wake_threshold_ua", "log_baud")  # the ones a revision or controller may override
@@ -511,7 +514,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 P_COLS = ("id, name, notes, (SELECT f.id FROM profiles f WHERE f.project_id = projects.id AND f.revision_id IS NULL) AS profile_id, "
           "wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at")
 R_COLS = ("id, project_id, name, status, notes, (SELECT f.id FROM profiles f WHERE f.revision_id = revisions.id) AS profile_id, "
-          "overrides, sensors, power, created_at, updated_at")
+          "overrides, sensors, pins, power, created_at, updated_at")
 C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 
@@ -659,7 +662,7 @@ def setup(app, d: Deps) -> None:
 
     def people_only(request: Request) -> None:
         if is_agent(request):
-            raise HTTPException(403, "projects are read-only for agents (only their sensors, with Settings → Agents)")
+            raise HTTPException(403, "projects are read-only for agents (only their sensors and pin maps, with Settings → Agents)")
 
     @app.get("/api/bench/choices")
     async def bench_choices():
@@ -792,8 +795,8 @@ def setup(app, d: Deps) -> None:
     # revisions
     @app.post("/api/projects/{pid:int}/revisions")
     async def new_revision(pid: int, body: NewRevisionIn, request: Request):
-        """A new current revision, a copy of another (controllers, sensors, settings, power, its own phase rules if
-        it has them); the current one becomes old."""
+        """A new current revision, a copy of another (controllers, sensors, pin map, settings, power, its own phase
+        rules if it has them); the current one becomes old."""
         people_only(request)
         p = await get_project(pid)
         if p.get("scratch"):
@@ -807,10 +810,11 @@ def setup(app, d: Deps) -> None:
             raise HTTPException(404, "no such revision in this project")
         await q_all("UPDATE revisions SET status = 'old', updated_at = now() WHERE project_id = %s AND status = 'current' "
                     "RETURNING id", (pid,))
-        r = await q_one("INSERT INTO revisions (project_id, name, status, notes, overrides, sensors, power) "
-                        "VALUES (%s, %s, 'current', %s, %s, %s, %s) RETURNING id",
+        r = await q_one("INSERT INTO revisions (project_id, name, status, notes, overrides, sensors, pins, power) "
+                        "VALUES (%s, %s, 'current', %s, %s, %s, %s, %s) RETURNING id",
                         (pid, body.name, body.notes if body.notes is not None else "",
                          Jsonb((src or {}).get("overrides") or {}), Jsonb((src or {}).get("sensors") or []),
+                         Jsonb((src or {}).get("pins") or {}),
                          Jsonb(src["power"]) if src and src.get("power") else None))
         if src:
             await q_all("INSERT INTO controllers (revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides) "
@@ -892,9 +896,9 @@ def setup(app, d: Deps) -> None:
         return await full(r["project_id"])
 
     # sensors
-    async def may_write_sensors(request: Request) -> None:
+    async def may_write_sensors(request: Request, what: str = "project sensors") -> None:
         if is_agent(request) and not (await d.mcp_settings()).get("library"):
-            raise HTTPException(403, "agents may not edit project sensors: switch it on in Settings → Agents")
+            raise HTTPException(403, f"agents may not edit {what}: switch it on in Settings → Agents")
 
     async def save_sensors(rid: int, items: list) -> list[dict]:
         try:
@@ -945,6 +949,40 @@ def setup(app, d: Deps) -> None:
         except ProjectError as e:
             raise bad(e) from e
         return bus_chips(await save_sensors(rid, merged))
+
+    # the pin map
+    async def pins_of(r: dict) -> dict:
+        before = await q_one(f"SELECT {R_COLS} FROM revisions WHERE project_id = %s AND id < %s ORDER BY id DESC LIMIT 1",
+                             (r["project_id"], r["id"]))
+        ctls = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = %s ORDER BY id", (r["id"],))
+        types, by_name = await library_rows(q_all)
+        return pin_map.view(r, before, [(c, type_of(types, c["type_id"])) for c in ctls],
+                            lambda b: library.mcu_of(b, by_name), r["sensors"])
+
+    @app.get("/api/revisions/{rid:int}/pins")
+    async def get_pins(rid: int):
+        """The pin map: its uses (moved / added against the revision before, and the ones gone), and per library
+        entry of the revision's controllers its pins (GPIO, what each can do, the drawing's layout) and the design
+        checks; checks that hold whatever the board under `checks`."""
+        return await pins_of(await get_revision(rid))
+
+    @app.put("/api/revisions/{rid:int}/pins")
+    async def put_pins(rid: int, body: pin_map.PinsIn, request: Request):
+        """All uses at once (points: left out, they stay). An agent's new or changed entries are "not checked" until a
+        person ticks them; agents only when Settings → Agents allows library edits."""
+        await may_write_sensors(request, "the pin map")
+        r = await get_revision(rid)
+        if (await get_project(r["project_id"])).get("scratch"):
+            raise HTTPException(409, "Scratch has no pin map: pins belong to a project's revision")
+        agent = (request.headers.get("x-pst-agent") or "agent") if is_agent(request) else None
+        view = await pins_of(r)
+        try:
+            pins = pin_map.check_map(body, r["pins"], {s["id"] for s in r["sensors"]}, pin_map.known_pins(view["boards"]), agent)
+        except (pin_map.MapError, ValueError) as e:
+            raise bad(e) from e
+        r = await q_one(f"UPDATE revisions SET pins = %s, updated_at = now() WHERE id = %s RETURNING {R_COLS}",
+                        (Jsonb(pins), rid))
+        return await pins_of(r)
 
     # controllers (the real boards)
     async def checked_controller(body: ControllerIn, cid: int | None) -> tuple[dict, dict]:

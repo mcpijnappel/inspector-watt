@@ -1,10 +1,12 @@
 <script lang="ts">
   // The Hardware tab (#/p/<id>/hardware?rev=<rid>): on the left the project's revisions (current on top, retired below,
   // New revision) and its batteries; on the right the revision picked: its battery, Edit and Retire, its controllers,
-  // Logs & buses and sensors. Scratch (built in) has one revision, so no list and no revision of its own to edit.
+  // its pin map (Pins), Logs & buses and sensors. Scratch (built in) has one revision, so no list, no revision of its
+  // own to edit and no pin map.
   import BatteriesCard from './BatteriesCard.svelte';
   import ControllersPanel from './ControllersPanel.svelte';
   import LogsPanel from './LogsPanel.svelte';
+  import PinsPanel from './PinsPanel.svelte';
   import RevisionForm from './RevisionForm.svelte';
   import SensorsPanel from './SensorsPanel.svelte';
   import { api, type Project, type Revision } from '../../lib/api';
@@ -85,7 +87,7 @@
         {#if adding}
           <form class="newrev" onsubmit={add}>
             <label class="field">Name of the new revision<input class="input" type="text" bind:value={newName} maxlength="30" /></label>
-            <p class="cap">A copy of {rev.name}: its controllers, sensors and settings. It becomes the current one{project.revisions.some((r) => r.status === 'current') ? '; the current one becomes old' : ''}.</p>
+            <p class="cap">A copy of {rev.name}: its controllers, sensors, pin map and settings. It becomes the current one{project.revisions.some((r) => r.status === 'current') ? '; the current one becomes old' : ''}.</p>
             <div class="actions">
               <button class="btn small ghost" type="button" onclick={() => (adding = false)}>Cancel</button>
               <button class="btn small primary" type="submit" disabled={busy || !newName.trim()}>Add revision</button>
@@ -144,6 +146,7 @@
     {/if}
     {#key rev.id}
       <ControllersPanel {project} {rev} {onchange} />
+      {#if !project.scratch}<PinsPanel {rev} />{/if}
       <LogsPanel {project} {rev} onchange={onreload} />
       <SensorsPanel {project} {rev} onchange={onreload} />
     {/key}
