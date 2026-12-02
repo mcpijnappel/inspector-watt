@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from . import decode as dec
 from . import demo, sigrok
+from .check import Checker
 from .follow import Follower
 from .reader import UartReader
 from .stream import Streamer, buffer_seconds
@@ -38,8 +39,11 @@ CHECK_EVERY_S = 5.0
 MAX_ITEMS = 5000  # transactions per decode: a noisy pin (or the demo device) would make far more
 POST_BATCH = 1000  # events per request to the api (it takes up to 2000)
 LIVE_LEASE_S = 30.0  # live decoding stays on this long after the last "on" (the Live page renews it while open)
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 PIN_CHOICES = ["off", *dec.PINS]
+# a channel is stored as D0-D7 and shown as "ch 0" to "ch 7"
+PIN = {"type": "choice", "choices": PIN_CHOICES, "choice_labels": {"off": "off", **{p: dec.channel(p) for p in dec.PINS}},
+       "group": "wiring"}
 
 SETTINGS = [
     {"key": "enabled", "type": "bool", "default": True, "label": "On",
@@ -50,14 +54,13 @@ SETTINGS = [
      "label": "Sample rate", "unit": "Hz",
      "hint": "4 MHz covers I2C at 400 kHz and SPI to about 1 MHz. Up to 24 MHz for faster SPI: it may drop samples "
              "on a busy machine and fills the buffer 6x faster (about 24 MB per second)."},
-    {"key": "i2c_sda", "type": "choice", "choices": PIN_CHOICES, "default": "D0", "label": "I2C SDA", "group": "wiring"},
-    {"key": "i2c_scl", "type": "choice", "choices": PIN_CHOICES, "default": "D1", "label": "I2C SCL", "group": "wiring"},
-    {"key": "spi_clk", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI clock", "group": "wiring"},
-    {"key": "spi_mosi", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI MOSI", "group": "wiring"},
-    {"key": "spi_miso", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI MISO", "group": "wiring"},
-    {"key": "spi_cs", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "SPI chip select", "group": "wiring"},
-    {"key": "uart0_rx", "type": "choice", "choices": PIN_CHOICES, "default": "off", "label": "UART (board's TX)",
-     "group": "wiring"},
+    {"key": "i2c_sda", **PIN, "default": "D0", "label": "I2C SDA"},
+    {"key": "i2c_scl", **PIN, "default": "D1", "label": "I2C SCL"},
+    {"key": "spi_clk", **PIN, "default": "off", "label": "SPI clock"},
+    {"key": "spi_mosi", **PIN, "default": "off", "label": "SPI MOSI"},
+    {"key": "spi_miso", **PIN, "default": "off", "label": "SPI MISO"},
+    {"key": "spi_cs", **PIN, "default": "off", "label": "SPI chip select"},
+    {"key": "uart0_rx", **PIN, "default": "off", "label": "UART (board's TX)"},
     {"key": "record", "type": "choice", "choices": ["wakes", "all", "off"], "default": "wakes",
      "choice_labels": {"wakes": "Around each wake", "all": "All of it", "off": "Off"}, "label": "Decode in recordings",
      "hint": "While a recording runs, the bus is decoded by itself and stored with it. All of it also catches bus "
@@ -88,8 +91,9 @@ PROVIDES_UART = [
     {"kind": "bus", "id": "uart", "label": "UART"},
 ]
 TOOLS = [
-    {"name": "status", "description": "Is the analyzer there and streaming, its sample rate and wiring, and its UART pin "
-                                      "(what it's used for, bytes and lines decoded).", "hardware": False},
+    {"name": "status", "description": "Is the analyzer there and streaming, its sample rate and wiring, its UART pin "
+                                      "(what it's used for, bytes and lines decoded), and whether the wires look right "
+                                      "(check: I2C ok or swapped, the UART's text readable).", "hardware": False},
     {"name": "decode", "description": "Decode I2C / SPI in the last seconds of the analyzer's buffer.", "hardware": False},
 ]
 
@@ -123,6 +127,7 @@ class Analyzer:
         self.follower = Follower(self)
         self.live_until = 0.0  # monotonic: live decoding (Live page's toggle) until then
         self.uart = UartReader(self)
+        self.checker = Checker(self)
 
     # settings -------------------------------------------------------------------------------------------
     def apply(self, values: dict) -> None:
@@ -172,7 +177,7 @@ class Analyzer:
                 if self.devices:
                     dev = self.devices[0]
                     self.streamer = self.streamer_cls(self.driver, self.values["samplerate_hz"], dev.get("conn"))
-                    if self.driver == "demo":  # the simulator: a made-up board log on one channel (demo.py)
+                    if self.driver == "demo":  # the simulator: a made-up log and I2C bus (demo.py)
                         self.streamer.inject = demo.from_env(self.values["samplerate_hz"])
                     self.streamer.start()
             elif not s.running and s.error:
@@ -215,6 +220,15 @@ class Analyzer:
             except Exception:
                 log.exception("decoding the UART failed")
             self._stop.wait(self.uart.poll_s)
+
+    def check_wires(self) -> None:
+        """Are the I2C wires on the right channels (check.py)? All the time while streaming."""
+        while not self._stop.is_set():
+            try:
+                self.checker.step()
+            except Exception:
+                log.exception("checking the wires failed")
+            self._stop.wait(self.checker.poll_s)
 
     def stop(self) -> None:
         self._stop.set()
@@ -332,6 +346,7 @@ def create_app(analyzer: Analyzer | None = None, background: bool = True) -> Fas
             threading.Thread(target=a.run, name="analyzer", daemon=True).start()
             threading.Thread(target=a.follow, name="analyzer-follow", daemon=True).start()
             threading.Thread(target=a.read_uart, name="analyzer-uart", daemon=True).start()
+            threading.Thread(target=a.check_wires, name="analyzer-check", daemon=True).start()
         yield
         a.stop()
 
@@ -356,7 +371,7 @@ def create_app(analyzer: Analyzer | None = None, background: bool = True) -> Fas
     def status():
         return {**a.health(), "values": a.values, "devices": a.devices, "last_scan": a.last_scan,
                 "stream": a.streamer.status() if a.streamer else None, "recording": a.follower.status(),
-                "live": a.live_on(), "uart": a.uart.status(),
+                "live": a.live_on(), "uart": a.uart.status(), "check": a.checker.result(),
                 "buffer_s": buffer_seconds(a.values["samplerate_hz"])}
 
     @app.get("/edges")
@@ -366,6 +381,12 @@ def create_app(analyzer: Analyzer | None = None, background: bool = True) -> Fas
             return a.edges()
         except dec.DecodeError as e:
             raise HTTPException(409, str(e)) from e
+
+    @app.get("/check")
+    def check():
+        """Per bus that's wired, whether its wires are right: {state: ok | swapped | unreadable | nonsense | quiet |
+        checking | off, …} (check.py)."""
+        return a.checker.result()
 
     @app.post("/decode")
     def decode_now(body: DecodeIn):

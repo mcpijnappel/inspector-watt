@@ -534,6 +534,7 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 | Lost samples or gaps | Settings → System health. Plug the PPK2 straight into the computer (no hub, short cable) and keep heavy work off that machine. |
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
 | A recording stops writing raw files or bus messages | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
+| "I2C SDA and SCL look swapped" | The analyzer's two I2C clips are the other way round than its settings say. Press *Swap in the settings*, or swap the clips. What was recorded before stays as it was decoded. |
 | The log says a stretch is missing | Its source was away: the reason is in the row. An analyzer that keeps dropping off USB: another port or cable (`dmesg` says why). |
 | Containers restart for no reason (Bazzite) | Run compose through `./dc`, not `docker compose` from `/home/...`. |
 | Upload says "upload token missing or wrong" | Each board has its own token (Settings → Firmware upload): `custom_tracker_token`, `--token` or `PST_FLASH_TOKEN` must be one of them, of a revision that isn't retired. |

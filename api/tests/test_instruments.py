@@ -21,7 +21,8 @@ def own(ppk2=True, uart=True, usb=True) -> list[dict]:
             one("usb", usb, [{"kind": "serial", "id": "usb", "label": "USB"}])]
 
 
-SETTINGS = [{"key": k, "type": "choice", "group": "wiring"} for k in ("i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "uart0_rx")]
+SETTINGS = [{"key": k, "type": "choice", "group": "wiring", "label": k.upper(),
+             "choice_labels": {f"D{i}": f"ch {i}" for i in range(8)}} for k in ("i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "uart0_rx")]
 OFF = {s["key"]: "off" for s in SETTINGS}
 PROVIDES = [{"kind": "bus", "id": "i2c", "label": "I2C"}, {"kind": "bus", "id": "spi", "label": "SPI"},
             {"kind": "serial", "id": "uart0", "label": "UART on the analyzer"}, {"kind": "bus", "id": "uart", "label": "UART"}]
@@ -53,8 +54,8 @@ def test_a_module_as_an_instrument():
     assert state({"health": {"ok": False, "detail": "no analyzer"}}) == (True, "failing", "offline", "no analyzer")
     assert state(up, enabled=False) == (True, "idle", "switched off", None)
     assert state(up) == (True, "ok", "nothing wired", None)
-    assert state(up, uart0_rx="D7")[2] == "UART on D7"
-    assert state(up, uart0_rx="D2", i2c_sda="D0", i2c_scl="D1")[2] == "UART on D2 · I2C"
+    assert state(up, uart0_rx="D7")[2] == "UART on ch 7"
+    assert state(up, uart0_rx="D2", i2c_sda="D0", i2c_scl="D1")[2] == "UART on ch 2 · I2C"
     assert state(up, i2c_sda="D0", spi_clk="D3", spi_mosi="D4")[2] == "SPI"
     i = instrument("analyzer", up, None, PROVIDES, about())
     assert i["id"] == i["module"] == "analyzer" and i["label"] == "Logic analyzer" and i["provides"] == PROVIDES

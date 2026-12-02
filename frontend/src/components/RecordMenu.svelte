@@ -11,6 +11,7 @@
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
   import { recordMode, recordsText } from '../lib/signals';
+  import WireWarnings from './WireWarnings.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -191,6 +192,7 @@
 <div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="Start recording">
   {#if mode !== 'current'}
   <div class="top">
+    <WireWarnings />
     {#if mode === 'offline'}
       <p class="warnbox">{live.status?.meter?.label} is set up but not connected: the recording gets no current. Plug it in first, or record without.</p>
     {/if}
@@ -218,6 +220,7 @@
   </div>
   {:else}
   <div class="top">
+    <WireWarnings />
     <label class="field">Name<input class="input" type="text" maxlength="200" bind:value={name} placeholder={autoName(showForm ? form.kind : (last?.kind ?? 'detail'))} /></label>
     <button class="btn record big" type="button" disabled={busy} onclick={() => startWith(last ?? DEFAULTS)}>
       <span class="dot" style="background:#fff"></span>Record

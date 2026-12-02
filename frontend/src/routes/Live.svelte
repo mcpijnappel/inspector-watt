@@ -10,6 +10,7 @@
   import { library } from '../lib/chips.svelte';
   import { batteryHours, batteryText } from '../lib/battery';
   import { bus } from '../lib/bus.svelte';
+  import WireWarnings from '../components/WireWarnings.svelte';
   import TimelineStrip from '../components/TimelineStrip.svelte';
   import ControlStrip from '../components/ControlStrip.svelte';
   import { api, type ResetGroup } from '../lib/api';
@@ -210,6 +211,7 @@
     <div class="banner">Measuring is off. <button class="btn small primary" type="button" onclick={startMeasuring}>Start measuring</button></div>
   {/if}
   {#if actionError}<div class="banner bad">{actionError}</div>{/if}
+  {#if busPanel}<WireWarnings later />{/if}
 
   <ControlStrip bind:saveOpen />
 

@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Which of the analyzer's pins is on which signal of the board: the module's own wiring settings.
+  // Which of the analyzer's channels is on which signal of the board: the module's own wiring settings.
   import { api, type ModuleInfo } from '../../lib/api';
+  import { chName } from '../../lib/buswords';
   import Wiring, { type Wire } from './Wiring.svelte';
 
   let { run, busy }: { run: (fn: () => Promise<unknown>) => Promise<boolean>; busy: boolean } = $props();
@@ -9,7 +10,7 @@
   $effect(() => void load().catch(() => {}));
   const wiring = $derived(m?.module?.settings.filter((s) => s.group === 'wiring') ?? []);
   const wires = $derived<Wire[]>([
-    ...wiring.filter((s) => m!.values[s.key] !== 'off').map((s) => ({ from: String(m!.values[s.key]), to: s.label.replace("UART (board's TX)", 'TX (its log)') })),
+    ...wiring.filter((s) => m!.values[s.key] !== 'off').map((s) => ({ from: chName(m!.values[s.key]), to: s.label.replace("UART (board's TX)", 'TX (its log)') })),
     { from: 'GND', to: 'GND', kind: 'ground' }]);
   const set = (key: string, value: string) => run(async () => {
     if (m) m.values = await api.setModuleSettings('analyzer', { [key]: value });
@@ -17,12 +18,12 @@
 </script>
 
 {#if m?.module}
-  <p>Pick the analyzer pin that each signal of the board is on. Ground is always needed.</p>
+  <p>Pick the analyzer channel that each signal of the board is on. Ground is always needed.</p>
   <div class="pins">
     {#each wiring as s (s.key)}
       <label class="pin"><span class="muted small">{s.label}</span>
         <select class="input" value={m.values[s.key]} disabled={busy} onchange={(e) => set(s.key, (e.target as HTMLSelectElement).value)}>
-          {#each s.choices ?? [] as c (c)}<option value={c}>{c}</option>{/each}
+          {#each s.choices ?? [] as c (c)}<option value={c}>{chName(c)}</option>{/each}
         </select></label>
     {/each}
   </div>

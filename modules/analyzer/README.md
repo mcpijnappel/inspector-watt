@@ -11,11 +11,38 @@ Install: Settings › Instruments › Logic analyzer goes through it.
 1. USB access: `sudo sh setup.sh`, once (`host-setup/setup.sh` in the repository, or the download in Settings ›
    Instruments). Its rules cover FX2 analyzers.
 2. In `.env`: `COMPOSE_PROFILES=analyzer`, then `docker compose up -d` (in a clone: `./dc up -d`).
-3. The guide shows whether it was found, which pin carries what, and whether each wired pin changes (`GET
-   /api/modules/analyzer/edges`).
+3. The guide shows whether it was found, which channel carries what, whether each wired channel changes (`GET
+   /api/modules/analyzer/edges`), and whether the wires look right (below).
 
-The simulator uses sigrok's demo device (`ANALYZER_DRIVER=demo`). It has no UART, so `ANALYZER_DEMO_UART=D7:115200`
-(in `sim.env`) writes a made-up board log, one line a second, onto that channel of what it streams.
+A channel is stored as `D0` to `D7` and shown as "ch 0" to "ch 7", as on the analyzer's case: "D0" is also a pin of many
+boards.
+
+The simulator uses sigrok's demo device (`ANALYZER_DRIVER=demo`). It has no UART and no I2C, so `ANALYZER_DEMO_UART=D7:115200`
+(in `sim.env`) writes a made-up board log, one line a second, onto that channel of what it streams, and
+`ANALYZER_DEMO_I2C=D0:D1` an I2C bus (SDA:SCL) with a switch and two sensors. Swap SDA and SCL in the settings to see the
+warning.
+
+## Do the wires look right?
+
+`GET /api/modules/analyzer/check` says it per bus that's wired, counted all the time on the samples that stream anyway
+(`src/pst_analyzer/check.py`):
+
+| State | I2C | UART (a log) |
+|---|---|---|
+| `ok` | the messages fit the order in the settings | its bytes are readable text |
+| `swapped` | they fit with SDA and SCL the other way round, and not this way | |
+| `unreadable` | | they aren't: a wrong speed, or the clip is elsewhere |
+| `nonsense` | neither order: not I2C, a clip that's off, noise | |
+| `quiet` | nothing changes on the wires | nothing came in yet |
+| `checking` | not enough seen yet | not enough came in yet |
+| `off` | not streaming | not streaming, or not used as a log (a bus may send binary) |
+
+How it knows: between a start and the next start or stop, I2C's clock ticks 9 times per byte, plus once. In the right order
+every message fits that; swapped, none does, whatever is sent. The verdict comes after 20 messages that fit, and stays while
+the bus is idle. `swapped` and `unreadable` are shown on Live, in the Record menu and in the analyzer's guide; "Swap in the
+settings" changes the two channels. Nothing changes by itself, and recording stays possible. The wiring and the verdict at
+the start are kept with a recording, and with a piece saved from Live (`config.bench.wiring`: `channels`, `check`, and
+`changes` when the wiring was changed while it ran).
 
 ## In recordings
 
@@ -30,7 +57,7 @@ read them with the MCP tool `session_bus`. Only the decoded messages are kept, n
 ## UART
 
 Wire the board's TX (or the sensor's) to a channel and GND to GND, and pick that channel as *UART (board's TX)*
-(`uart0_rx`) under Wiring. The pin numbers are the analyzer's own and the same for every board; a pin can't be used
+(`uart0_rx`) under Wiring. The channels are the analyzer's own and the same for every board; a channel can't be used
 by a bus and the UART at once. While it's wired, the module provides the serial source `analyzer:uart0` (and the bus
 kind `uart`).
 
