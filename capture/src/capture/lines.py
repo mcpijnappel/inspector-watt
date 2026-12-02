@@ -8,6 +8,8 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
+from . import storable
+
 
 @dataclass
 class LogLine:
@@ -74,7 +76,8 @@ def decode_line(raw: bytes) -> str:
 
 
 class LineLog:
-    """Bounded log of one source's recent lines; readers poll with the last sequence number they saw."""
+    """Bounded log of one source's recent lines; readers poll with the last sequence number they saw. The lines of
+    every source come in here: what the database can't hold is replaced (Live shows what a recording has)."""
 
     def __init__(self, source: str, maxlen: int = 20000):
         self.source = source
@@ -88,7 +91,7 @@ class LineLog:
 
     def add(self, wall: float, at: float, sample_idx: int | None, text: str) -> LogLine:
         with self._lock:
-            line = LogLine(self.source, self._next_seq, wall, at, sample_idx, text)
+            line = LogLine(self.source, self._next_seq, wall, at, sample_idx, storable.text(text))
             self._lines.append(line)
             self._next_seq += 1
             return line
@@ -96,6 +99,7 @@ class LineLog:
     def add_gap(self, wall: float, at: float, start_idx: int, end_idx: int, reason: str) -> None:
         """Lines of this stretch were lost (the source was away): an entry of its own, where the stretch begins."""
         with self._lock:
+            reason = storable.text(reason)
             text = f"[{(end_idx - start_idx) * 1e-5:.2f} s of the log are missing: {reason}]"
             self._lines.append(LogLine(self.source, self._next_seq, wall, at, start_idx, text, {"end_idx": end_idx, "reason": reason}))
             self._next_seq += 1

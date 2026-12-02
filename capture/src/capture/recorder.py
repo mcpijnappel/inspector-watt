@@ -28,6 +28,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import storable
 from .clockpoints import ClockPoints
 from .modules import is_bus_message
 from .ppk2 import SAMPLE_PERIOD_S, SAMPLE_RATE_HZ
@@ -250,7 +251,7 @@ class SessionRecorder:
                module: str | None = None) -> dict:
         return {"kind": kind, "start_idx": self.sidx(start), "end_idx": None if end is None else self.sidx(end),
                 "ts": self.ts(start), "end_ts": None if end is None else self.ts(end),
-                "peak_a": peak, "mean_a": mean, "charge_c": charge, "data": data or {}, "module": module}
+                "peak_a": peak, "mean_a": mean, "charge_c": charge, "data": storable.data(data or {}), "module": module}
 
     # main step -------------------------------------------------------------------------------------------
     def tick(self, final: bool = False) -> dict:

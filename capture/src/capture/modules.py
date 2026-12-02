@@ -13,6 +13,8 @@ from __future__ import annotations
 import threading
 from collections import deque
 
+from . import storable
+
 LIVE_KEEP = 5000  # module events kept in memory for Live
 BUS_KINDS = ("i2c", "spi", "uart")  # events that are decoded messages: a table of their own (bus_messages)
 
@@ -42,7 +44,7 @@ class ModuleEvents:
         for it in items:
             start = self.index_at_wall(it["t"])
             end = self.index_at_wall(it["end_t"]) if it.get("end_t") is not None else None
-            data = it.get("data") or {}
+            data = storable.data(it.get("data") or {})
             if to_live:
                 with self._lock:
                     self._seq += 1
