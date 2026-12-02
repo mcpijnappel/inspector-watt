@@ -113,6 +113,14 @@ def fake_api(calls):
                 return httpx.Response(200, json=json.loads(req.content))
             return httpx.Response(200, json=[{"id": "s1", "role": "temperature, humidity", "name": "", "chip": "SHT4x", "bus": "i2c", "address": 68},
                                              {"id": "s2", "role": "light", "name": "old", "chip": "VEML7700", "bus": "i2c", "port": 0, "address": 16}])
+        if p == "/api/revisions/9/pins":
+            if req.method == "PUT":
+                sent = json.loads(req.content)
+                STATE["pins_put"] = (sent, req.headers.get("x-pst-agent"))
+                return httpx.Response(200, json={**PIN_MAP, "uses": [{**u, "id": u.get("id") or "u9", "source": "agent",
+                                                                       "agent": req.headers.get("x-pst-agent"), "checked": False}
+                                                                      for u in sent["uses"]]})
+            return httpx.Response(200, json=PIN_MAP)
         if p == "/api/chips" and req.method == "GET":
             return httpx.Response(200, json=[{"id": 3, "name": "SHT4x", "body": {"name": "SHT4x", "buses": [{"bus": "i2c", "addresses": [68], "style": "commands"}]},
                                               "source": "built-in", "agent": None, "checked": False, "boards": []}])
@@ -146,6 +154,21 @@ def fake_api(calls):
     return handler
 
 
+PIN_MAP = {
+    "revision": {"id": 9, "name": "Rev B"}, "before": "Rev A", "points": [],
+    "uses": [{"id": "u1", "pin": "D4", "name": "SDA", "kind": "i2c_sda", "for": [], "notes": "", "source": "you", "checked": True,
+              "status": "same"},
+             {"id": "u2", "pin": "D9", "name": "LED data", "kind": "output", "for": ["s1"], "notes": "", "source": "agent",
+              "agent": "claude-code", "checked": False, "status": "moved", "was": "D3"}],
+    "gone": [{"name": "Battery voltage", "pin": "D0", "kind": "analog"}],
+    "sensors": [{"id": "s1", "label": "SHT4x", "bus": "i2c"}, {"id": "s2", "label": "old", "bus": "i2c"}],
+    "boards": [{"type_id": 6, "name": "XIAO ESP32C3", "kind": "board", "mcu": "ESP32-C3", "controllers": ["C3 #1"], "layout": None,
+                "pins": [{"pin": "D9", "gpio": "GPIO9", "can": ["pwm", "strap"], "onboard": ["BOOT button"]},
+                         {"pin": "D0", "gpio": "GPIO2", "can": ["pwm", "adc", "wake", "strap"], "adc": "ADC1_CH2"}, {"pin": "5V", "gpio": None, "can": []}],
+                "checks": [{"code": "onboard", "level": "warn", "use": "u2", "pin": "D9", "message": "LED data is on D9 (GPIO9), which the XIAO ESP32C3's own BOOT button uses.", "fine": None},
+                           {"code": "strap", "level": "warn", "use": "u2", "pin": "D9", "message": "LED data is on D9 (GPIO9), a strapping pin.", "fine": "pulled up"}]}],
+    "checks": [{"code": "no_i2c", "level": "note", "use": None, "pin": None, "message": "no SCL", "fine": None}],
+}
 CTL_MCU = {"id": 5, "kind": "mcu", "name": "ESP32-C6", "vendor": "Espressif", "based_on": None, "mcu": "ESP32-C6",
            "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": ["XIAO ESP32C6"]}
 CTL_BOARD = {"id": 6, "kind": "board", "name": "XIAO ESP32C6", "vendor": "Seeed Studio", "based_on": "ESP32-C6",
@@ -238,7 +261,7 @@ def test_only_safe_writes():
     for m, p in [("POST", "/api/device/power"), ("POST", "/api/device/meter/stream"), ("POST", "/api/sessions"),
                  ("POST", "/api/sessions/stop"), ("PUT", "/api/bench"), ("DELETE", "/api/sessions/3"),
                  ("POST", "/api/projects"), ("PUT", "/api/projects/1"), ("DELETE", "/api/projects/1"),
-                 ("POST", "/api/projects/1/revisions"), ("PUT", "/api/revisions/1"), ("POST", "/api/projects/1/controllers"),
+                 ("POST", "/api/projects/1/revisions"), ("PUT", "/api/revisions/1"), ("POST", "/api/revisions/1/pins"), ("POST", "/api/projects/1/controllers"),
                  ("PUT", "/api/projects/1/controllers/2"), ("DELETE", "/api/revisions/1"),
                  ("DELETE", "/api/profiles/1"), ("PATCH", "/api/sessions/3"), ("POST", "/api/revisions/1/rules"), ("POST", "/api/device/sessions/save-buffer"),
                  ("POST", "/api/flash"), ("GET", "/api/flash/settings"), ("POST", "/api/flash/1/answer"),
@@ -259,7 +282,7 @@ def test_only_safe_writes():
                  ("POST", "/api/sessions/3/types/test"), ("GET", "/api/flash/jobs"),
                  ("GET", "/api/flash/3"), ("POST", "/api/agents/requests"), ("GET", "/api/agents/requests/3"),
                  ("POST", "/api/agents/actions"), ("POST", "/api/chips"), ("PUT", "/api/chips/3"),
-                 ("PUT", "/api/revisions/1/sensors"), ("PUT", "/api/revisions/1/bus-chips"), ("POST", "/api/modules/analyzer/decode"),
+                 ("PUT", "/api/revisions/1/sensors"), ("PUT", "/api/revisions/1/bus-chips"), ("PUT", "/api/revisions/1/pins"), ("POST", "/api/modules/analyzer/decode"),
                  ("POST", "/api/controllers"), ("PUT", "/api/controllers/5")]:
         assert allowed(m, p), (m, p)
     with pytest.raises(ApiError, match="not allowed"):
@@ -279,7 +302,7 @@ READ_TOOLS = {"list_sessions", "get_session", "range_stats", "current_over_time"
               "test_phase_rules", "test_cycle_types", "save_profile", "usb_console_lines", "list_uploads",
               "chips_list", "chip_get", "chip_save", "bus_decode", "session_bus",
               "controllers_list", "controller_get", "controller_save",
-              "project_list", "project_get", "project_sensors", "set_project_sensors"}
+              "project_list", "project_get", "project_sensors", "set_project_sensors", "pin_map", "set_pin_map"}
 
 
 def test_tools_are_registered_with_schemas(calls):
@@ -584,6 +607,32 @@ def test_project_tools(calls):
     s = run(server.project_sensors())  # the bench's
     assert s["revision"] == "Rev B" and s["sensors"][0] == {"id": "s1", "chip": "SHT4x", "bus": "i2c", "address": 68,
                                                             "place": "0x44", "status": "replaced", "was": "HDC2010"}
+
+
+def test_pin_map_tools(calls):
+    m = run(server.pin_map())  # the bench's revision
+    assert (m["project"], m["revision"], m["before"]) == ("Garden node", "Rev B", "Rev A")
+    assert m["uses"][1] == {"id": "u2", "pin": "D9", "name": "LED data", "kind": "output", "parts": ["SHT4x"],
+                            "by": "agent claude-code, not checked", "since_before": "moved from D3"}
+    assert m["uses"][0]["by"] == "you" and m["gone"][0]["pin"] == "D0"
+    b = m["boards"][0]
+    assert b["pins"] == {"D9": "GPIO9 · strap · board's BOOT button", "D0": "GPIO2 · ADC1_CH2 · wake · strap", "5V": "no GPIO"}
+    assert b["checks"][1].endswith("[marked fine: pulled up]") and m["checks"] == ["no SCL"]
+    # set: change by name, add, remove; the parts by name; the agent's name goes along
+    ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(
+        clientInfo=SimpleNamespace(name="claude-code", version="2.1")))))
+    r = run(server.set_pin_map(ctx, [server.PinUseEdit(name="led data", pin="D10", parts=["old"]),
+                                     server.PinUseEdit(pin="D2", name="Accel. interrupt", kind="interrupt", wake=True)],
+                               remove=["u1"]))
+    sent, who = STATE["pins_put"]
+    assert who.startswith("claude-code")
+    assert [(u.get("id"), u["pin"], u["name"], u.get("for"), u.get("wake")) for u in sent["uses"]] == [
+        ("u2", "D10", "LED data", ["s2"], None), (None, "D2", "Accel. interrupt", None, True)]
+    assert [u["by"] for u in r["uses"]] == ["agent " + who + ", not checked"] * 2
+    with pytest.raises(ApiError, match="no use"):
+        run(server.set_pin_map(ctx, remove=["nope"]))
+    with pytest.raises(ApiError, match="no part"):
+        run(server.set_pin_map(ctx, [server.PinUseEdit(id="u2", parts=["nothing"])]))
 
 
 def test_sensor_library_tools_only_with_a_bus_module(calls):

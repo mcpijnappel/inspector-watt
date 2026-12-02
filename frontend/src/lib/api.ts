@@ -307,6 +307,32 @@ export type Sensor = { id?: string; role: string; name: string; chip?: string; b
 /** As the project shows it: where it sits, and how it changed against the revision before. */
 export type SensorView = Sensor & { id: string; place: string; status?: 'same' | 'moved' | 'replaced' | 'added'; was?: string };
 export type PowerIn = { name: string; min_mv: number | null; max_mv: number };
+/** What a pin does in a revision's pin map (api pins.py KINDS). */
+export const PIN_KINDS = ['i2c_sda', 'i2c_scl', 'spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs', 'uart_tx', 'uart_rx', 'output', 'input', 'interrupt', 'analog', 'other'] as const;
+export type PinKind = (typeof PIN_KINDS)[number];
+/** A warning a person marked fine: holds while the use stays on `pin`. */
+export type PinFine = { check: string; reason: string; pin?: string | null };
+/** One use in a revision's pin map: what a pin does in this hardware design. `for`: the parts (sensor ids) it serves. */
+export type PinUse = {
+  id?: string; pin: string; name: string; kind: PinKind; for: string[]; wake?: boolean; notes: string;
+  /** who wrote it; an agent's entry is not checked until a person ticks it */
+  source?: 'you' | 'agent'; agent?: string; checked?: boolean; fine?: PinFine[];
+};
+export type PinUseView = PinUse & { id: string; status?: 'same' | 'moved' | 'added'; was?: string };
+export type PinCheck = { code: string; level: 'warn' | 'note'; use: string | null; pin: string | null; message: string; fine: string | null };
+/** A library entry's pin with what its GPIO can do (and the board's own parts on it). */
+export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; gpio_notes?: string; onboard?: string[] };
+/** The controllers of a revision on one library entry: its pins, its drawing and the design checks on it. */
+export type PinBoard = {
+  type_id: number | null; name: string; kind: CtlKind | 'generic'; mcu: string | null; footprint?: string; controllers: string[];
+  layout: PinLayout | null; pins: PinPin[]; checks: PinCheck[];
+};
+export type PinMapView = {
+  revision: { id: number; name: string }; before: string | null; uses: PinUseView[]; gone: { name: string; pin: string; kind: PinKind }[];
+  points: unknown[]; sensors: { id: string; label: string; bus: string }[]; boards: PinBoard[];
+  /** checks that hold whatever the board (a pin used twice, I2C parts without SDA / SCL) */
+  checks: PinCheck[];
+};
 export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'; notes: string; overrides: Overrides; power: PowerIn | null };
 export type Revision = RevisionForm & {
   id: number; project_id: number; created_at: string;
@@ -837,6 +863,8 @@ export const api = {
   updateRevision: (rid: number, r: RevisionForm) => req<Project>('PUT', `/api/revisions/${rid}`, r),
   deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),
   setSensors: (rid: number, s: Sensor[]) => req<Sensor[]>('PUT', `/api/revisions/${rid}/sensors`, s),
+  pins: (rid: number) => req<PinMapView>('GET', `/api/revisions/${rid}/pins`),
+  setPins: (rid: number, uses: PinUse[]) => req<PinMapView>('PUT', `/api/revisions/${rid}/pins`, { uses }),
   addController: (pid: number, c: ControllerForm) => req<Project>('POST', `/api/projects/${pid}/controllers`, c),
   updateProjectController: (pid: number, cid: number, c: ControllerForm) => req<Project>('PUT', `/api/projects/${pid}/controllers/${cid}`, c),
   deleteProjectController: (pid: number, cid: number) => req<Project>('DELETE', `/api/projects/${pid}/controllers/${cid}`),

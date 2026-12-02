@@ -88,6 +88,14 @@ on the bench (Scratch is the built-in project for a board that isn't part of one
 project_sensors / set_project_sensors read and change a revision's parts (the latter only with "Agents may edit the
 library" in Settings → Agents).
 
+Pin map: per revision, what each pin of its controllers does (SDA on D4, Log TX on D6, sensor power on D8), by pin name,
+so all controllers of a revision share it; the GPIO behind a pin and what it can do come per board from the controller
+library. pin_map reads it with the design checks (strapping pins, no ADC, can't wake, a pin the board's own parts use,
+a pin used twice, ...) per board and what moved against the revision before; set_pin_map fills it, e.g. from the
+firmware's pin definitions (config.h, platformio.ini), behind the same switch as the sensors. What you save is "by
+agent, not checked" until the user ticks it. The logic analyzer's channels are the bench's, not the map's: never
+change them from a pin map.
+
 Start with list_sessions, then get_session / cycle_summary / search_log. For "what is the device doing now",
 use live_status and live_window. To add phases: search_log for the lines, test_phase_rules, then save_profile.
 """
@@ -750,6 +758,124 @@ async def set_project_sensors(
             now.append(d)
     saved = await api.request("PUT", f"/api/revisions/{rev['id']}/sensors", json=now)
     return {"project": full["name"], "revision": rev["name"], "sensors": saved}
+
+
+PIN_KINDS = Literal["i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_miso", "spi_cs", "uart_tx", "uart_rx", "output",
+                    "input", "interrupt", "analog", "other"]
+
+
+class PinUseEdit(BaseModel):
+    id: str | None = Field(None, description="The use's id (u1, u2, ... from pin_map) to change it; leave out to match by "
+                                             "name, or to add a use")
+    pin: str | None = Field(None, max_length=24, description="The pin's name as the board prints it (D4, GP2, a module "
+                                                             "pad number, or a bare chip's GPIO5)")
+    name: str | None = Field(None, max_length=40, description="What it does here, short: SDA, Log TX, Sensor power, LED data")
+    kind: PIN_KINDS | None = Field(None, description="i2c_sda / i2c_scl, spi_clk / spi_mosi / spi_miso / spi_cs, uart_tx "
+                                                      "(the board sends) / uart_rx, output, input, interrupt, analog "
+                                                      "(analog in), other (e.g. a supply pin)")
+    parts: list[str] | None = Field(None, description="The parts it serves (sensor ids s1.. or names from project_sensors), "
+                                                      "e.g. the sensors a power pin switches")
+    wake: bool | None = Field(None, description="interrupt only: it wakes the board from deep sleep")
+    notes: str | None = Field(None, max_length=300)
+
+
+def _by(u: dict) -> str:
+    if u.get("source") != "agent":
+        return "you"
+    return f"agent {u.get('agent') or ''}".strip() + (", checked" if u.get("checked") else ", not checked")
+
+
+def _pin_map(m: dict, project: str) -> dict:
+    labels = {s["id"]: s["label"] for s in m["sensors"]}
+
+    def check(c: dict) -> str:
+        return c["message"] + (f" [marked fine: {c['fine']}]" if c.get("fine") else "")
+
+    def can(p: dict) -> str:
+        bits = [p["gpio"]] if p.get("gpio") else ["no GPIO"]
+        bits += [p["adc"]] if p.get("adc") else []
+        bits += [c for c in p.get("can", []) if c not in ("pwm", "adc")]
+        bits += [f"board's {o}" for o in p.get("onboard", [])]
+        return " · ".join(bits)
+    return {"project": project, "revision": m["revision"]["name"], "before": m["before"],
+            "uses": [{k: v for k, v in {"id": u["id"], "pin": u["pin"], "name": u["name"], "kind": u["kind"],
+                                        "parts": [labels.get(i, i) for i in u.get("for") or []] or None,
+                                        "wake": u.get("wake"), "notes": u.get("notes") or None, "by": _by(u),
+                                        "since_before": (f"moved from {u['was']}" if u.get("status") == "moved"
+                                                         else u.get("status")) if m["before"] else None}.items()
+                      if v is not None} for u in m["uses"]],
+            **({"gone": m["gone"]} if m["gone"] else {}),
+            "boards": [{"entry": b["name"], "controllers": b["controllers"], "mcu": b["mcu"],
+                        "pins": {p["pin"]: can(p) for p in b["pins"]}, "checks": [check(c) for c in b["checks"]]}
+                       for b in m["boards"]],
+            "checks": [check(c) for c in m["checks"]]}
+
+
+@mcp.tool()
+async def pin_map(
+    project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
+    revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
+) -> dict:
+    """A revision's pin map: each use (id, pin, name, kind, the parts it serves, whether it wakes, who wrote it and
+    whether a person checked it, how it changed against the revision before) and the uses that are gone; per library
+    entry of its controllers every pin with its GPIO and what it can do, and the design checks (a warning a person
+    marked fine says why). Empty uses: nothing is filled in yet."""
+    full, rev = await _revision(project, revision)
+    return _pin_map(await api.get(f"/api/revisions/{rev['id']}/pins"), full["name"])
+
+
+@mcp.tool()
+async def set_pin_map(
+    ctx: Context,
+    uses: Annotated[list[PinUseEdit], Field(description="Uses to add or change: by id, else by name (only the fields "
+                                                         "given change; a new one needs pin, name and kind)")] = [],
+    remove: Annotated[list[str], Field(description="Uses to take off, by id or name")] = [],
+    project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
+    revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
+) -> dict:
+    """Add uses to a revision's pin map, change or remove them; the others stay. Use the pin names the board prints
+    (pin_map lists them per board). What you save is marked "by agent, not checked" until the user ticks it. Never
+    touches the logic analyzer's channels. Needs "Agents may edit the library" in Settings → Agents; if it's off, ask
+    the user to switch it on."""
+    full, rev = await _revision(project, revision)
+    m = await api.get(f"/api/revisions/{rev['id']}/pins")
+    now = [dict(u) for u in m["uses"]]
+    parts = {s["id"]: s for s in m["sensors"]}
+
+    def find(key: str) -> dict | None:
+        return next((u for u in now if u["id"] == key), None) or next(
+            (u for u in now if u["name"].lower() == key.lower()), None)
+
+    def part(key: str) -> str:
+        if key in parts:
+            return key
+        hit = [s["id"] for s in m["sensors"] if s["label"].lower() == key.lower()]
+        if len(hit) != 1:
+            raise ApiError(f"no part {key!r} in {full['name']} {rev['name']} (project_sensors lists them)" if not hit
+                           else f"{len(hit)} parts are called {key!r}: give its id")
+        return hit[0]
+    for key in remove:
+        hit = find(key)
+        if hit is None:
+            raise ApiError(f"no use {key!r} in the pin map of {full['name']} {rev['name']}")
+        now.remove(hit)
+    for e in uses:
+        d = e.model_dump(exclude_none=True, exclude={"id", "parts"})
+        if e.parts is not None:
+            d["for"] = [part(k) for k in e.parts]
+        hit = find(e.id) if e.id else (find(e.name) if e.name else None)
+        if e.id and hit is None:
+            raise ApiError(f"no use {e.id} in the pin map of {full['name']} {rev['name']}")
+        if hit:
+            if not e.id:
+                d.pop("name", None)  # matched by name: a rename goes by id
+            hit.update(d)
+            if hit.get("kind") != "interrupt":
+                hit.pop("wake", None)
+        else:
+            now.append(d)
+    saved = await api.request("PUT", f"/api/revisions/{rev['id']}/pins", json={"uses": now}, agent=hw.client_name(ctx))
+    return _pin_map(saved, full["name"])
 
 
 @mcp.tool()

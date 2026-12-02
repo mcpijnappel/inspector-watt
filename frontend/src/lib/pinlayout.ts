@@ -1,5 +1,5 @@
 // The pin drawing's data: a board's layout (from the api, footprints.py) joined with its library pins. Used by
-// PinDrawing in the library and, later, the Hardware tab's Pins panel.
+// PinDrawing in the library and in the Hardware tab's Pins panel.
 import type { CtlPin, PinLayout } from './api';
 
 /** One place in the drawing: a pin of the board, or a name that isn't one (GND, NC), drawn without a GPIO. */

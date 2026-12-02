@@ -245,7 +245,7 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 
 - A project has **hardware revisions** (Rev A on breakouts, Rev B on a carrier PCB, …): one is current, old ones
   stay, a retired one stays readable with its sessions but can't go on the bench. A new revision starts as a copy
-  of another (controllers, parts, settings).
+  of another (controllers, parts, pin map, settings).
 - A revision has **controllers**: the real boards ("C6 #1"), each a dev board, module or bare chip from the
   controller library, with its power input, default voltage and a **voltage limit that the capture service
   enforces** (at most the input's highest voltage, never above the tracker's own limit). A revision on a bare chip
@@ -253,6 +253,12 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 - A revision has **sensors**: the parts list, each with a role (what it measures), the chip from the sensor library
   (or a plain part such as a soil probe) and where it sits (I2C main bus or switch port and address, SPI, no bus).
   Against the revision before, a part shows as replaced, moved or removed; two chips at one I2C address are flagged.
+- A revision has a **pin map**: what each pin does in this hardware design (SDA on D4, Log TX on D6, sensor power on
+  D8), by the pin's name, so every controller of the revision shares it; the GPIO behind a pin comes per board from
+  the controller library. It's checked per board: a pin used twice, a strapping, flash or USB pin, a pin the board's
+  own parts use, an analog input without ADC, a wake interrupt on a pin that can't wake, a pin the board lacks, I2C
+  parts but no SDA or SCL. A warning can be marked fine with a reason; it comes back when the pin changes. Against
+  the revision before, a use shows as moved, new or gone.
 - **Settings** (wake threshold, log speed, stream uses) are the project's; a revision and then a controller can
   override them. A controller's details say where a value comes from.
 - The **Phases** tab: the phase rules and cycle types, edited next to a session's log and tried on it. *Load a preset*
@@ -260,8 +266,9 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
   project's rules unless you give it its own. The measurements never change, only how they are read.
 - A project lists its **batteries**, one of them the default; a revision can pick another. Live, the Overview and the
   session pages estimate battery life with the revision's battery.
-- The **Hardware** tab: the revisions (current on top) and the batteries; per revision its battery, controllers, logs
-  and buses, and sensors (with the analyzer: whether each answered, and its last readings).
+- The **Hardware** tab: the revisions (current on top) and the batteries; per revision its battery, controllers, pins
+  (drawn where they sit on the board, or a table), logs and buses, and sensors (with the analyzer: whether each
+  answered, and its last readings).
 - The **bench menu** in the top bar ("Garden node · C6 #1") picks the controller being measured: a powered board is
   switched off first, it's refused while recording, and the new limit applies at once. Sessions remember project,
   revision and controller, and keep the settings used in `config.bench`.
@@ -307,7 +314,7 @@ it on (below). It never flashes firmware and can't see the upload tokens.
 Tools: `list_sessions`, `get_session`, `range_stats`, `current_over_time`, `search_log`, `list_events`,
 `cycle_summary`, `get_cycle`, `battery_life`, `live_status`, `live_window`, `usb_console_lines`,
 `list_uploads`, `list_profiles`, `test_phase_rules`, `test_cycle_types`, `save_profile`, `controllers_list`,
-`controller_get`, `project_list`, `project_get`, `project_sensors`, `chips_list`, `chip_get`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
+`controller_get`, `project_list`, `project_get`, `project_sensors`, `pin_map`, `chips_list`, `chip_get`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
 
 **Sensor library** (Library → Chips and sensors): chip tables shared by every board, one
 entry per bus a chip talks on (I2C addresses, or SPI's read/write bit), each with its own registers or commands and
@@ -317,8 +324,9 @@ made it or whether a project uses it; add and edit chips in a form (formulas are
 checked as you type) or as JSON, and import or export a chip as a JSON file. The built-in tables (29 common chips)
 were checked against the datasheet each one names; change one and it's yours, with *Back to built in* to undo that.
 With *Agents may edit the library* on (Settings → Agents, off by default), agents can also use
-`chip_save` (e.g. a table from a datasheet) and `set_project_sensors` (a revision's parts); tables they save are marked *not checked* until
-you check it. Agents can't check, restore or delete tables.
+`chip_save` (e.g. a table from a datasheet), `set_project_sensors` (a revision's parts) and `set_pin_map` (a revision's
+pin map, e.g. from the firmware's pin definitions; never the analyzer's channels); what they save is marked *not
+checked* until you check it. Agents can't check, restore or delete tables.
 
 **Controller library** (Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
 (ADC channel, wakes from deep sleep, strapping, USB, JTAG, flash/PSRAM, …), the modules built on them with their
