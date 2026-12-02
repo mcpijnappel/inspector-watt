@@ -31,6 +31,7 @@ from .migrate import migrate
 from .removal import Removal
 from .resources import Resources
 from . import ota
+from . import pins as pin_map
 from . import projects
 from . import resets as reset_finder
 from . import streams as stream_uses
@@ -1364,7 +1365,7 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"bench": "/api/bench", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
+OWN_ENDPOINT = {"bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
                 "streams": "/api/projects/{id} (streams)", "instruments": "/api/setup"}
 
 
@@ -1793,11 +1794,59 @@ async def wiring_changed(channels: list[dict]) -> None:
         log.warning("could not store the new wiring with the recording: %s", e)
 
 
+async def bench_wiring(w: dict | None, b: dict | None, store: bool = True, moved: bool = False) -> dict:
+    """The clip list for the board on the bench (pins.clip_list) from the bench's wiring w (wiring_now()). Where each
+    signal's clip sits is remembered (settings `clips`), so a board or map that puts it elsewhere says "move" until
+    "Moved" (moved) or the bus decodes."""
+    pmap, where, layout = None, None, True
+    if b and not b["project"]["scratch"]:
+        r = await q_one("SELECT pins FROM revisions WHERE id = %s", (b["revision"]["id"],))
+        pmap, where = (r or {}).get("pins") or {}, b["revision"]["name"]
+        layout = b["controller"]["type"]["kind"] in ("board", "generic")
+    if not w:
+        return {"analyzer": False, "board": b["label"] if b else None, "revision": where, "clips": [], "ground": None,
+                "moves": [], "checks": [], "check": {}}
+    positions = await get_setting_value(CLIPS_KEY) or {}
+    if moved:
+        done = pin_map.moved(pin_map.clip_list(w["channels"], w.get("check"), pmap, where, positions, time.time(), layout))
+        positions = done
+        await save_setting(CLIPS_KEY, done)
+    out = pin_map.clip_list(w["channels"], w.get("check"), pmap, where, positions, time.time(), layout)
+    if store and out["positions"] != positions:
+        await save_setting(CLIPS_KEY, out["positions"])
+    del out["positions"]
+    return {"analyzer": True, "board": b["label"] if b else None, "revision": where, **out, "check": w.get("check") or {}}
+
+
+CLIPS_KEY = "clips"  # where each signal's clip was last known to sit: {at: {signal: "D4"}, seen: {signal: t}}
+
+
+@app.get("/api/bench/wiring")
+async def get_bench_wiring():
+    """The clip list for the board on the bench: per channel of the logic analyzer (its own settings; they never move to
+    a project) the signal it reads, where its clip goes (the revision's outside point for that signal when there is
+    one, else the pin), what the check of the wires says it reads, and which clips to move since the last board or map;
+    plus the bench checks (a channel whose signal the revision lacks, swapped or unreadable wires). Nothing is blocked."""
+    return await bench_wiring(await wiring_now(), await active_bench())
+
+
+@app.post("/api/bench/wiring/moved")
+async def bench_clips_moved():
+    """The clips were moved where the list says: no more "move" for them."""
+    return await bench_wiring(await wiring_now(), await active_bench(), moved=True)
+
+
 async def link_session(sid: int, b: dict) -> None:
     """A new session belongs to the board on the bench: its project, revision and controller (its phase rules come
-    from there), in config.bench what applied (and in its wiring, how the bench is wired and whether that looked right) and
-    in config.firmware what the tracker last flashed on it."""
+    from there), in config.bench what applied (and in its wiring, how the bench is wired, where each clip went and
+    whether that looked right) and in config.firmware what the tracker last flashed on it."""
     w = await wiring_now()
+    if w:
+        try:
+            cl = await bench_wiring(w, b, store=False)
+            w = {**w, "clips": [{k: c[k] for k in ("channel", "signal", "at")} for c in cl["clips"]]}
+        except Exception as e:  # never keeps a recording from starting
+            log.warning("could not work out the clip list: %s", e)
     await q_all("UPDATE sessions SET project_id = %s, revision_id = %s, controller_id = %s, config = config || %s "
                 "WHERE id = %s RETURNING id",
                 (b["project"]["id"], b["revision"]["id"], b["controller"]["id"],

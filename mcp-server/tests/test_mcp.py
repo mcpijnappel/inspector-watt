@@ -101,6 +101,8 @@ def fake_api(calls):
             return httpx.Response(200, json={"messages": [{"t_s": 180.6, "chip": "SHT4x", "kind": "cmd"}], "more": False})
         if p == "/api/bench":
             return httpx.Response(200, json=BENCH)
+        if p == "/api/bench/wiring":
+            return httpx.Response(200, json=WIRING if STATE["analyzer"] else {"analyzer": False, "clips": [], "moves": [], "checks": []})
         if p == "/api/projects":
             return httpx.Response(200, json=[{"id": 4, "name": "Garden node", "notes": "", "revisions": [
                 {"id": 9, "name": "Rev B", "status": "current"}, {"id": 8, "name": "Rev A", "status": "retired"}],
@@ -119,7 +121,9 @@ def fake_api(calls):
                 STATE["pins_put"] = (sent, req.headers.get("x-pst-agent"))
                 return httpx.Response(200, json={**PIN_MAP, "uses": [{**u, "id": u.get("id") or "u9", "source": "agent",
                                                                        "agent": req.headers.get("x-pst-agent"), "checked": False}
-                                                                      for u in sent["uses"]]})
+                                                                      for u in sent["uses"]],
+                                                 "points": [{**x, "id": x.get("id") or "x9", "label": x["signal"]}
+                                                            for x in sent.get("points", PIN_MAP["points"])]})
             return httpx.Response(200, json=PIN_MAP)
         if p == "/api/chips" and req.method == "GET":
             return httpx.Response(200, json=[{"id": 3, "name": "SHT4x", "body": {"name": "SHT4x", "buses": [{"bus": "i2c", "addresses": [68], "style": "commands"}]},
@@ -155,7 +159,11 @@ def fake_api(calls):
 
 
 PIN_MAP = {
-    "revision": {"id": 9, "name": "Rev B"}, "before": "Rev A", "points": [],
+    "revision": {"id": 9, "name": "Rev B"}, "before": "Rev A",
+    "points": [{"id": "x1", "at": "J1-3", "group": "J1", "signal": "u1", "notes": "", "source": "you", "checked": True,
+                "label": "SDA", "use": "u1", "pin": "D4", "kind": "i2c_sda"},
+               {"id": "x2", "at": "TP1", "group": "", "signal": "gnd", "notes": "", "source": "you", "checked": True,
+                "label": "GND", "use": None, "pin": None, "kind": None}],
     "uses": [{"id": "u1", "pin": "D4", "name": "SDA", "kind": "i2c_sda", "for": [], "notes": "", "source": "you", "checked": True,
               "status": "same"},
              {"id": "u2", "pin": "D9", "name": "LED data", "kind": "output", "for": ["s1"], "notes": "", "source": "agent",
@@ -173,6 +181,14 @@ CTL_MCU = {"id": 5, "kind": "mcu", "name": "ESP32-C6", "vendor": "Espressif", "b
            "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": ["XIAO ESP32C6"]}
 CTL_BOARD = {"id": 6, "kind": "board", "name": "XIAO ESP32C6", "vendor": "Seeed Studio", "based_on": "ESP32-C6",
              "mcu": "ESP32-C6", "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": []}
+WIRING = {"analyzer": True, "board": "Garden node · C6 #1", "revision": "Rev B", "ground": "TP1", "check": {},
+          "clips": [{"channel": "D1", "name": "ch 1", "signal": "i2c_sda", "label": "I2C SDA", "short": "SDA",
+                     "use": {"id": "u1", "name": "SDA", "pin": "D4"}, "at": "J1-3", "on": "point", "reads": "ok",
+                     "move": {"from": "D4", "to": "J1-3"}},
+                    {"channel": "D2", "name": "ch 2", "signal": "uart0_rx", "label": "UART (board's TX)", "short": "TX",
+                     "use": None, "at": None, "on": None, "reads": None, "move": None}],
+          "moves": [{"channel": "D1", "name": "ch 1 (SDA)", "from": "D4", "to": "J1-3"}],
+          "checks": [{"code": "lacks", "level": "note", "channel": "D2", "message": "ch 2 (TX) reads UART, but Rev B has none."}]}
 STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True, "bench_empty": False, "ppk2": True}
 
 
@@ -633,6 +649,41 @@ def test_pin_map_tools(calls):
         run(server.set_pin_map(ctx, remove=["nope"]))
     with pytest.raises(ApiError, match="no part"):
         run(server.set_pin_map(ctx, [server.PinUseEdit(id="u2", parts=["nothing"])]))
+    assert "points" not in sent  # uses alone: the points stay as they are
+
+
+def test_pin_map_points(calls):
+    m = run(server.pin_map())
+    assert m["points"] == [{"id": "x1", "at": "J1-3", "group": "J1", "carries": "SDA", "pin": "D4", "by": "you"},
+                           {"id": "x2", "at": "TP1", "carries": "GND", "by": "you"}]
+    ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(
+        clientInfo=SimpleNamespace(name="claude-code", version="2.1")))))
+    r = run(server.set_pin_map(ctx, points=[server.PinPointEdit(at="j1-3", signal="Log TX"),
+                                            server.PinPointEdit(at="TP2", signal="3V3", notes="near the USB")],
+                               remove_points=["x2"]))
+    sent, _ = STATE["pins_put"]
+    assert sent["points"] == [{"id": "x1", "at": "J1-3", "group": "J1", "signal": "Log TX", "notes": "", "checked": True},
+                              {"at": "TP2", "signal": "3V3", "notes": "near the USB"}]
+    assert [p["at"] for p in r["points"]] == ["J1-3", "TP2"]
+    run(server.set_pin_map(ctx, points=[server.PinPointEdit(id="x1", at="J2-1")]))
+    assert STATE["pins_put"][0]["points"][0] == {"id": "x1", "at": "J2-1", "group": "", "signal": "u1", "notes": "", "checked": True}
+    for bad, why in [({"points": [server.PinPointEdit(at="TP9")]}, "needs at and signal"),
+                     ({"points": [server.PinPointEdit(id="x7", at="TP9")]}, "no point x7"),
+                     ({"remove_points": ["J9-9"]}, "no point")]:
+        with pytest.raises(ApiError, match=why):
+            run(server.set_pin_map(ctx, **bad))
+
+
+def test_live_status_has_the_clip_list(calls):
+    w = run(server.live_status())["wiring"]
+    assert w["clips"][0] == {"channel": "ch 1", "reads_signal": "I2C SDA", "use": "SDA", "goes_on": "J1-3", "on": "point",
+                             "reads_now": "ok", "move_from": "D4"}
+    assert w["clips"][1] == {"channel": "ch 2", "reads_signal": "UART (board's TX)"}
+    assert w["move"] == ["ch 1 (SDA) from D4 to J1-3"] and w["ground_goes_on"] == "TP1"
+    assert w["checks"] == ["ch 2 (TX) reads UART, but Rev B has none."]
+    assert "D1" not in json.dumps(w)  # channels as people say them
+    STATE["analyzer"] = False
+    assert run(server.live_status())["wiring"] is None
 
 
 def test_sensor_library_tools_only_with_a_bus_module(calls):

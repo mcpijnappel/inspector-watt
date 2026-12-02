@@ -258,7 +258,15 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
   the controller library. It's checked per board: a pin used twice, a strapping, flash or USB pin, a pin the board's
   own parts use, an analog input without ADC, a wake interrupt on a pin that can't wake, a pin the board lacks, I2C
   parts but no SDA or SCL. A warning can be marked fine with a reason; it comes back when the pin changes. Against
-  the revision before, a use shows as moved, new or gone.
+  the revision before, a use shows as moved, new or gone. A carrier PCB also lists its **outside points**:
+  connector pins and test points (J1-3, TP1) and what each carries (a use, 3V3, GND or a name); one whose signal no
+  pin carries is flagged. A dev board on its own has none: its pins are the points. A module or chip on a custom
+  PCB is drawn in two levels, its pins on the left and the points that carry them on the right.
+- With the logic analyzer, its guide's *Wire it* step lists the **clips** for the board on the bench: per channel
+  (ch 0 to ch 7, the analyzer's own settings: the same for every board) the signal, where the clip goes (the
+  revision's outside point for it, else the pin) and what it reads now. Another board, or a pin map that puts a
+  signal elsewhere, says which clips to move ("ch 1 (SDA) from D4 to J1-3") in the bench menu and on Live, until
+  *Moved* or the bus decodes from the new place. Nothing is blocked. A recording keeps where each clip went.
 - **Settings** (wake threshold, log speed, stream uses) are the project's; a revision and then a controller can
   override them. A controller's details say where a value comes from.
 - The **Phases** tab: the phase rules and cycle types, edited next to a session's log and tried on it. *Load a preset*
@@ -325,7 +333,7 @@ checked as you type) or as JSON, and import or export a chip as a JSON file. The
 were checked against the datasheet each one names; change one and it's yours, with *Back to built in* to undo that.
 With *Agents may edit the library* on (Settings → Agents, off by default), agents can also use
 `chip_save` (e.g. a table from a datasheet), `set_project_sensors` (a revision's parts) and `set_pin_map` (a revision's
-pin map, e.g. from the firmware's pin definitions; never the analyzer's channels); what they save is marked *not
+pin map and its outside points, e.g. from the firmware's pin definitions; never the analyzer's channels); what they save is marked *not
 checked* until you check it. Agents can't check, restore or delete tables.
 
 **Controller library** (Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
@@ -748,6 +756,7 @@ each project's log speed in its Hardware tab.
 | `GET /api/instruments` | every instrument, capture's and the modules': `id`, `label`, `module`, `on_bench`, `state` (ok, idle, failing, none), `detail`, `error`, `port`, `provides` |
 | `GET /api/setup`, `PUT /api/setup/{id}` `{"on_bench", "port"}`, `PUT …/{id}/steps`, `POST /api/setup/first-start` | Settings › Instruments: each instrument's port, guide steps and the ports plugged in; changes only from the web UI |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
+| `GET /api/bench/wiring`, `POST /api/bench/wiring/moved` | the analyzer's clip list for the board on the bench (channel, signal, goes on, reads), clips to move and the bench checks; *Moved* |
 | `GET /api/streams` | what each serial source is for with the bench board (set on its project: `streams`, a UART's `baud`) |
 | `GET /api/modules/{name}/streams` | a module's own serial sources: `{"uart0": {"use", "baud"}}` |
 | `POST /api/modules/{name}/events`, `.../lines` | from modules only (refused through the web port): events, and lines of a serial source they provide |

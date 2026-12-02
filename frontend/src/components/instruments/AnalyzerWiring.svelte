@@ -1,24 +1,25 @@
 <script lang="ts">
-  // Which of the analyzer's channels is on which signal of the board: the module's own wiring settings.
+  // The analyzer guide's "Wire it": the clip list for the board on the bench (which channel goes where on it), then which
+  // signal each channel reads: the module's own wiring settings (they're the bench's, never a project's).
+  import ClipList from '../ClipList.svelte';
   import { api, type ModuleInfo } from '../../lib/api';
   import { chName } from '../../lib/buswords';
-  import Wiring, { type Wire } from './Wiring.svelte';
+  import { clips } from '../../lib/clips.svelte';
 
   let { run, busy }: { run: (fn: () => Promise<unknown>) => Promise<boolean>; busy: boolean } = $props();
   let m = $state<ModuleInfo | null>(null);
   const load = async () => (m = (await api.modules()).find((x) => x.name === 'analyzer') ?? null);
   $effect(() => void load().catch(() => {}));
   const wiring = $derived(m?.module?.settings.filter((s) => s.group === 'wiring') ?? []);
-  const wires = $derived<Wire[]>([
-    ...wiring.filter((s) => m!.values[s.key] !== 'off').map((s) => ({ from: chName(m!.values[s.key]), to: s.label.replace("UART (board's TX)", 'TX (its log)') })),
-    { from: 'GND', to: 'GND', kind: 'ground' }]);
   const set = (key: string, value: string) => run(async () => {
     if (m) m.values = await api.setModuleSettings('analyzer', { [key]: value });
+    await clips.load();
   });
 </script>
 
 {#if m?.module}
-  <p>Pick the analyzer channel that each signal of the board is on. Ground is always needed.</p>
+  <ClipList />
+  <p>Which signal each analyzer channel reads. Ground is always needed. These stay the same for every board: the list above works out where each clip goes.</p>
   <div class="pins">
     {#each wiring as s (s.key)}
       <label class="pin"><span class="muted small">{s.label}</span>
@@ -27,7 +28,6 @@
         </select></label>
     {/each}
   </div>
-  <Wiring left="Analyzer" right="Board" {wires} />
   <p class="muted">3.3 V signals only. Its other settings (sample rate, decoding in recordings) are in <a href="#/settings/modules">Settings › Modules</a>.</p>
 {:else}
   <p class="muted">The module isn't running: step 1.</p>

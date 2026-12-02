@@ -6,7 +6,11 @@
 - `uses` (level 1): {id "u1", pin "D4", name "SDA", kind, for [sensor ids], wake? (interrupts), notes, source, agent,
   checked, fine?}. A person's entry is checked; an agent's is "by agent, not checked" until a person ticks it (or edits
   it). Agents write only behind Settings → Agents → library edits, the same switch as the sensors.
-- `points` (level 2: connectors, test points) are stored but not filled in yet: the next branch (pin-points) does.
+- `points` (level 2): the outside points of the design you can clip on, connectors and test points: {id "x1", at
+  "J1-3", group "J1", signal, notes, source, agent, checked}. The signal is a use's id ("u1": the point carries what
+  that pin does), "3v3" or "gnd", or a name (EN, 5V). A dev board without a carrier has none: its own pins are the
+  points. A point named after a use is joined to it; a point whose use is removed keeps that use's name. Agents as for
+  uses.
 - No limit on how many SDA, SCL, SPI or UART uses a map has: some boards have two I2C buses.
 - Design checks (check()): read from the library and the revision only, no hardware. A warning can be marked "fine"
   with a reason; that mark belongs to one check on one use and holds only while the use stays on the same pin.
@@ -32,7 +36,9 @@ KIND_NAMES = {"i2c_sda": "I2C data", "i2c_scl": "I2C clock", "spi_clk": "SPI clo
 DRIVES = {"i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_cs", "uart_tx", "output"}  # the pin must be an output
 # check codes: per board (from its library entry), and for the whole map
 CHECKS = ("missing", "no_gpio", "adc", "wake", "input_only", "strap", "flash", "usb", "onboard", "twice", "no_i2c",
-          "no_spi")
+          "no_spi", "point_signal")
+POWER = {"3v3": "3V3", "gnd": "GND"}  # what a point carries without a pin behind it
+POWER_WORDS = {"3v3": "3v3", "3.3v": "3v3", "+3v3": "3v3", "gnd": "gnd", "ground": "gnd", "0v": "gnd"}
 PIN = r"^\S(.{0,22}\S)?$"
 MAX_USES = 128
 
@@ -70,13 +76,19 @@ class Use(BaseModel):
 
 
 class Point(BaseModel):
-    """An outside point of the design (connector pin, test point): filled in by the pin-points branch."""
-    id: str | None = Field(None, pattern=r"^x[0-9]{1,4}$")
-    at: str = Field(min_length=1, max_length=24)  # J1-3, TP1
-    group: str = Field("", max_length=24)  # J1
-    signal: str = Field(min_length=1, max_length=40)  # a use's id, 3v3, gnd, or a name
+    """An outside point of the design (level 2): a connector's pin or a test point, and what it carries."""
+    id: str | None = Field(None, pattern=r"^x[0-9]{1,4}$")  # None: a new point
+    at: str = Field(min_length=1, max_length=24, pattern=PIN)  # J1-3, TP1: as printed on the PCB
+    group: str = Field("", max_length=24)  # J1; empty: from `at` (J1-3 is on J1)
+    signal: str = Field(min_length=1, max_length=40)  # a use's id (u1) or name, 3v3, gnd, or another name (EN, 5V)
     notes: str = Field("", max_length=300)
-    checked: bool = True
+    checked: bool = True  # a person's tick on an agent's entry; ignored from agents
+
+
+def group_of(at: str) -> str:
+    """The connector a point is on, from its name: J1-3 and J1.3 are on J1; TP1 is on nothing."""
+    m = re.fullmatch(r"(.+?)[-.:/][0-9A-Za-z]+", at)
+    return m.group(1) if m else ""
 
 
 class PinsIn(BaseModel):
@@ -140,18 +152,27 @@ def check_map(body: PinsIn | dict, stored: dict | None, sensor_ids: set[str], kn
             d["fine"] = list(kept.values())
         out.append(d)
     if m.points is None:
-        points = stored.get("points") or []
+        points = [dict(p) for p in stored.get("points") or []]
+        _join(points, out, before, strict=False)
     else:
         points = []
         pids = [int(p.id[1:]) for p in m.points if p.id]
         if len(pids) != len(set(pids)):
             raise MapError("two points have the same id")
+        ats = [p.at.lower() for p in m.points]
+        twice = sorted({p.at for p in m.points if ats.count(p.at.lower()) > 1})
+        if twice:
+            raise MapError(f"{', '.join(twice)}: two points at the same place")
         old = {p["id"]: p for p in stored.get("points") or []}
         pn = max([*pids, *(int(i[1:]) for i in old)], default=0) + 1
         for p in m.points:
-            d = p.model_dump(exclude={"checked"})
+            d = {"id": p.id, "at": p.at, "group": p.group.strip() or group_of(p.at), "signal": p.signal.strip(),
+                 "notes": p.notes.strip()}
             if not d["id"]:
                 d["id"], pn = f"x{pn}", pn + 1
+            points.append(d)
+        _join(points, out, before)
+        for d, p in zip(points, m.points):
             prev = old.get(d["id"])
             same = prev is not None and all(prev.get(k) == d.get(k) for k in ("at", "group", "signal", "notes"))
             if agent and not same:
@@ -163,8 +184,54 @@ def check_map(body: PinsIn | dict, stored: dict | None, sensor_ids: set[str], kn
             else:
                 d.update(source="agent", checked=True if not same else p.checked,
                          **({"agent": prev["agent"]} if prev.get("agent") else {}))
-            points.append(d)
     return {"uses": out, "points": points}
+
+
+def _join(points: list[dict], uses: list[dict], before: dict[str, dict], strict: bool = True) -> None:
+    """A point's signal as stored: a use's id when it names a use of the map (by id or by name), 3v3 / gnd, else the
+    name. A point whose use is gone keeps that use's name (a later use may get its id)."""
+    ids = {u["id"]: u for u in uses}
+    names: dict[str, list[dict]] = {}
+    for u in uses:
+        names.setdefault(u["name"].lower(), []).append(u)
+    for d in points:
+        sig = d["signal"]
+        if re.fullmatch(r"u[0-9]{1,4}", sig):
+            if sig in ids:
+                continue
+            if sig in before:
+                d["signal"] = before[sig]["name"]
+                continue
+            if strict:
+                raise MapError(f"{d['at']}: the map has no use {sig}")
+            continue
+        if sig.lower() in POWER_WORDS:
+            d["signal"] = POWER_WORDS[sig.lower()]
+        elif len(names.get(sig.lower(), [])) == 1:
+            d["signal"] = names[sig.lower()][0]["id"]
+
+
+def carried(p: dict, uses: list[dict]) -> dict:
+    """What a point carries, for people: {label: SDA | 3V3 | GND | the name, use: the use's id, pin, kind} (use, pin and
+    kind None when no use of the map is behind it)."""
+    sig = p.get("signal") or ""
+    u = next((x for x in uses if x["id"] == sig), None)
+    if u:
+        return {"label": u["name"], "use": u["id"], "pin": u["pin"], "kind": u["kind"]}
+    return {"label": POWER.get(sig, sig), "use": None, "pin": None, "kind": None}
+
+
+def point_checks(uses: list[dict], points: list[dict], pin_names: list[str]) -> list[dict]:
+    """A point whose signal no pin carries: not a use of the map, not 3V3 or GND, not a pin of the boards (5V, EN)."""
+    known = {n.lower() for n in pin_names} | {u["name"].lower() for u in uses}
+    out = []
+    for p in points:
+        c = carried(p, uses)
+        if c["use"] or p.get("signal") in POWER or c["label"].lower() in known:
+            continue
+        out.append({"code": "point_signal", "level": "warn", "use": None, "pin": None, "point": p["id"],
+                    "message": f"{p['at']} carries {c['label']}, but no pin of the map does."})
+    return out
 
 
 def diff(before: dict | None, now: dict) -> tuple[dict[str, dict], list[dict]]:
@@ -309,6 +376,7 @@ def view(revision: dict, before: dict | None, controllers: list[tuple[dict, dict
     body}; kind "generic" for a Generic board); mcu_of(body) -> the MCU's body or None."""
     pmap = revision.get("pins") or {}
     uses = pmap.get("uses") or []
+    points = pmap.get("points") or []
     status, gone = diff((before or {}).get("pins") if before else None, pmap)
     boards: list[dict] = []
     for c, t in controllers:
@@ -328,12 +396,124 @@ def view(revision: dict, before: dict | None, controllers: list[tuple[dict, dict
              "layout": resolve(body) if t["kind"] == "board" else None, "pins": bp}
         b["checks"] = with_fine(board_checks(uses, b), uses) if uses else []
         boards.append(b)
+    checks = (map_checks(uses, sensors) if uses else []) + point_checks(uses, points, known_pins(boards))
     return {"revision": {"id": revision["id"], "name": revision["name"]}, "before": before["name"] if before else None,
-            "uses": [{**u, **status.get(u["id"], {})} for u in uses], "gone": gone, "points": pmap.get("points") or [],
+            "uses": [{**u, **status.get(u["id"], {})} for u in uses], "gone": gone,
+            "points": [{**p, **carried(p, uses)} for p in points],
             "sensors": [{"id": s["id"], "label": s.get("name") or s.get("chip") or s.get("role") or s["id"],
                          "bus": s.get("bus", "none")} for s in sensors],
-            "boards": boards, "checks": with_fine(map_checks(uses, sensors), uses) if uses else []}
+            "boards": boards, "checks": with_fine(checks, uses)}
 
 
 def known_pins(boards: list[dict]) -> list[str]:
     return list(dict.fromkeys(p["pin"] for b in boards for p in b["pins"]))
+
+
+# the bench: which clip goes where ------------------------------------------------------------------------------------
+# The analyzer's wiring settings (they keep their keys: the bench is global) and the kind of use each one reads.
+READS = {"i2c_sda": "i2c_sda", "i2c_scl": "i2c_scl", "spi_clk": "spi_clk", "spi_mosi": "spi_mosi",
+         "spi_miso": "spi_miso", "spi_cs": "spi_cs", "uart0_rx": "uart_tx"}
+SHORT = {"i2c_sda": "SDA", "i2c_scl": "SCL", "spi_clk": "SCK", "spi_mosi": "MOSI", "spi_miso": "MISO", "spi_cs": "CS",
+         "uart0_rx": "TX"}
+BUS_OF = {"i2c_sda": "i2c", "i2c_scl": "i2c", "uart0_rx": "uart0"}  # the check (GET /check) that says what it reads
+CLIP_CHECKS = ("no_map", "lacks", "two", "on_module", "swapped", "nonsense", "quiet", "unreadable")
+
+
+def channel_name(ch: str) -> str:
+    """Stored D0-D7, said "ch 0" to "ch 7": D0 is also a pin of a board and of the PPK2."""
+    return re.sub(r"^D([0-7])$", r"ch \1", ch)
+
+
+def clip_list(channels: list[dict], check: dict | None, pmap: dict | None, where: str | None,
+              positions: dict | None, now: float, layout: bool = True) -> dict:
+    """GET /api/bench/wiring: per analyzer channel the signal it reads, where its clip goes on the board on the bench
+    (the outside point that carries it, else the pin itself) and what the check of the wires says it reads; the clips
+    to move since they were last where they belong; the bench checks.
+
+    channels: modules.channels_of(), [{channel D1, signal i2c_sda, label}]. check: the analyzer's GET /check. pmap: the
+    pin map of the revision on the bench (None: nothing on the bench, or Scratch). where: the revision ("Rev A"), for
+    the words. positions: where each signal's clip was last known to sit, {at: {signal: "D4"}, seen: {signal: t}}
+    (settings `clips`). layout: the bench's board is drawn with its pins (a dev board): a bare module's pin can't be
+    reached by hand. Returns also `positions`, to store when it changed."""
+    check = check or {}
+    pmap = pmap or {}
+    uses, points = pmap.get("uses") or [], pmap.get("points") or []
+    pos = {"at": dict((positions or {}).get("at") or {}), "seen": dict((positions or {}).get("seen") or {})}
+    clips, moves, out = [], [], []
+
+    def note(code: str, level: str, msg: str, channel: str | None = None) -> None:
+        out.append({"code": code, "level": level, "channel": channel, "message": msg})
+
+    if where and not uses:
+        note("no_map", "note", f"{where} has no pin map yet, so this list can't say where each clip goes "
+                               "(Hardware › Pins).")
+    for c in channels:
+        sig, ch = c["signal"], c["channel"]
+        kind = READS.get(sig)
+        name = f"{channel_name(ch)} ({SHORT.get(sig, c['label'])})"
+        mine = [u for u in uses if u["kind"] == kind] if kind else []
+        u = mine[0] if mine else None
+        at_point = next((p for p in points if u and p.get("signal") == u["id"]), None)
+        at, on = (at_point["at"], "point") if at_point else ((u["pin"], "pin") if u else (None, None))
+        bus = BUS_OF.get(sig)
+        res = check.get(bus) if bus else None
+        reads = res.get("state") if isinstance(res, dict) else None
+        if uses and kind and not u:
+            note("lacks", "note", f"{name} reads {c['label']}, but {where or 'this board'} has no "
+                                  f"{KIND_NAMES[kind]} in its pin map: that channel isn't used.", ch)
+        if len(mine) > 1:
+            note("two", "note", f"{where} has {len(mine)} pins for {KIND_NAMES[kind]} "
+                                f"({', '.join(x['name'] + ' on ' + x['pin'] for x in mine)}): {name} goes on the first.", ch)
+        if u and on == "pin" and points and not layout:
+            note("on_module", "note", f"{name} goes on the module's pin {u['pin']} itself: no outside point carries "
+                                      f"{u['name']}.", ch)
+        row = {"channel": ch, "name": channel_name(ch), "signal": sig, "label": c["label"], "short": SHORT.get(sig, ""),
+               "use": {"id": u["id"], "name": u["name"], "pin": u["pin"]} if u else None, "at": at, "on": on,
+               "reads": reads, "move": None}
+        was = pos["at"].get(sig)
+        if at and was and was != at:
+            seen = pos["seen"].setdefault(sig, now)
+            if _decodes(sig, res, now - seen):
+                pos["at"][sig] = at  # the bus decodes from where it is now: the clip was moved
+                pos["seen"].pop(sig, None)
+            else:
+                row["move"] = {"from": was, "to": at}
+                moves.append({"channel": ch, "name": name, "from": was, "to": at})
+        elif at:
+            pos["at"][sig] = at
+            pos["seen"].pop(sig, None)
+        clips.append(row)
+    gnd = next((p["at"] for p in points if p.get("signal") == "gnd"), None)
+    i2c, uart = check.get("i2c"), check.get("uart0")
+    if isinstance(i2c, dict):
+        sda, scl = channel_name(i2c.get("sda", "")), channel_name(i2c.get("scl", ""))
+        if i2c.get("state") == "swapped":
+            note("swapped", "warn", f"I2C SDA and SCL look swapped: {sda} behaves like the clock and {scl} like the "
+                                    "data. Swap them in the analyzer's settings.")
+        elif i2c.get("state") == "nonsense":
+            note("nonsense", "warn", f"Nothing sensible on I2C ({sda}, {scl}): the messages fit neither order. Is each "
+                                     "clip on its signal, and ground connected?")
+        elif i2c.get("state") == "quiet" and uses:
+            note("quiet", "note", f"Nothing changes on I2C ({sda}, {scl}) now: a sleeping board, or clips that aren't on.")
+    if isinstance(uart, dict) and uart.get("state") == "unreadable":
+        note("unreadable", "warn", f"The log on {channel_name(uart.get('pin', ''))} isn't readable text at "
+                                   f"{uart.get('baud')} baud: check its speed, and that the clip is on the board's TX.")
+    return {"clips": clips, "ground": gnd or "GND", "moves": moves, "checks": out, "positions": pos}
+
+
+def _decodes(sig: str, res: dict | None, since_s: float) -> bool:
+    """The bus a clip reads decodes from where it is now: a verdict on traffic that came after the clip had to move."""
+    if not isinstance(res, dict) or res.get("state") != "ok":
+        return False
+    if sig.startswith("i2c_"):
+        idle = res.get("idle_s")
+        return idle is not None and idle < since_s
+    if sig == "uart0_rx":  # readable text in the last 10 s, all of it after the move
+        return since_s > 10.0 and (res.get("recent_bytes") or 0) > 0
+    return False
+
+
+def moved(clips: dict) -> dict:
+    """"Moved": every clip is where the list says now."""
+    pos = clips["positions"]
+    return {"at": {**pos["at"], **{c["signal"]: c["at"] for c in clips["clips"] if c["at"]}}, "seen": {}}

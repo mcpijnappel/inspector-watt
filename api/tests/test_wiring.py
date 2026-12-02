@@ -113,7 +113,8 @@ def test_recordings_keep_it(api, monkeypatch):  # noqa: F811
     for path in ("/api/sessions", "/api/device/sessions/save-buffer"):
         cap.session_id = new_session(url)
         assert c.post(path, json={"name": "t", "start_idx": 0, "end_idx": 10}).status_code == 200
-        assert of(cap.session_id)["wiring"] == wiring and of(cap.session_id)["project"] == "Scratch"
+        clips = [{"channel": x["channel"], "signal": x["signal"], "at": None} for x in CHANNELS]  # Scratch: no pin map
+        assert of(cap.session_id)["wiring"] == {**wiring, "clips": clips} and of(cap.session_id)["project"] == "Scratch"
     saved = cap.session_id
     # changed while one runs: it keeps both
     cap.session_id = sid = new_session(url, status="running")

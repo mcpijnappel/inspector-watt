@@ -2,14 +2,26 @@
   // The pin map's editor (Hardware › Pins › Edit): one row per use: the pin, what it's for here, its kind (an
   // interrupt says whether it wakes the board), the parts it serves and a note. An agent's row says "by agent" with a
   // tick box: ticked, a person checked it. A wide table that scrolls sideways on a phone: editing is bench-PC work.
-  import { api, PIN_KINDS, type PinMapView, type PinUse, type Revision } from '../../lib/api';
-  import { KIND_NAMES } from '../../lib/pinmap';
+  // Below it the outside points (level 2): a carrier PCB's connectors and test points, each with what it carries (a
+  // use, 3V3, GND or a name). A dev board without a carrier has none: its own pins are the points.
+  import { api, PIN_KINDS, type PinMapView, type PinPoint, type PinUse, type Revision } from '../../lib/api';
+  import { KIND_NAMES, POWER_SIGNALS, signalChoice } from '../../lib/pinmap';
 
-  type Props = { rev: Revision; map: PinMapView; start: PinUse[]; startDirty: boolean; dirty: boolean; onsaved: (v: PinMapView) => void };
-  let { rev, map, start, startDirty, dirty = $bindable(), onsaved }: Props = $props();
+  const autoGroup = (at: string) => at.match(/^(.+?)[-.:/][0-9A-Za-z]+$/)?.[1] ?? '';
+
+  type Props = { rev: Revision; map: PinMapView; start: PinUse[]; startPoints: PinPoint[]; startDirty: boolean; dirty: boolean; onsaved: (v: PinMapView) => void };
+  let { rev, map, start, startPoints, startDirty, dirty = $bindable(), onsaved }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   let rows = $state<PinUse[]>(start.length ? start : [empty()]);
+  // svelte-ignore state_referenced_locally
+  let points = $state<PinPoint[]>(startPoints.map((p) => ({ ...p })));
+  /** Per point row: its connector follows its place (J1-3 is on J1) until typed in. */
+  // svelte-ignore state_referenced_locally
+  let autoG = $state<boolean[]>(startPoints.map((p) => !p.group || p.group === autoGroup(p.at)));
+  /** Per point row: what its picker shows ('' = a typed name). */
+  // svelte-ignore state_referenced_locally
+  let picks = $state<string[]>(startPoints.map((p) => signalChoice(p, start)));
   let busy = $state(false);
   let error = $state('');
 
@@ -30,13 +42,31 @@
   }
   const forText = (r: PinUse) => r.for.map((i) => map.sensors.find((s) => s.id === i)?.label ?? i).join(', ');
 
+  function addPoint() {
+    points.push({ at: '', group: '', signal: '', notes: '' });
+    autoG.push(true);
+    picks.push(rows.find((r) => r.id)?.id ?? '3v3');
+    points[points.length - 1].signal = picks[picks.length - 1];
+    changed();
+  }
+  function pickSignal(i: number, v: string) {
+    picks[i] = v;
+    points[i].signal = v;
+    changed();
+  }
+  /** The uses a point can carry: saved ones only (a new row has no id yet; name it and save first). */
+  const named = $derived(rows.filter((r) => r.id && r.name.trim()));
+
   async function save() {
     const bad = rows.find((r) => !r.pin.trim() || !r.name.trim());
     if (bad) return void (error = bad.name.trim() ? `${bad.name}: which pin?` : `${bad.pin || 'A row'}: give it a name (SDA, Sensor power, …)`);
+    const badPoint = points.find((p) => !p.at.trim() || !p.signal.trim());
+    if (badPoint) return void (error = badPoint.at.trim() ? `${badPoint.at}: what does it carry?` : 'An outside point: where is it (J1-3, TP1)?');
     busy = true;
     error = '';
     try {
-      const v = await api.setPins(rev.id, rows.map((r) => ({ ...r, pin: r.pin.trim(), name: r.name.trim(), ...(r.kind === 'interrupt' ? {} : { wake: undefined }) })));
+      const v = await api.setPins(rev.id, rows.map((r) => ({ ...r, pin: r.pin.trim(), name: r.name.trim(), ...(r.kind === 'interrupt' ? {} : { wake: undefined }) })),
+        points.map((p) => ({ ...p, at: p.at.trim(), group: p.group.trim(), signal: p.signal.trim(), notes: p.notes.trim() })));
       dirty = false;
       onsaved(v);
     } catch (e) {
@@ -96,10 +126,48 @@
 </div>
 <div class="s-foot">
   <button class="btn small" type="button" onclick={() => { rows.push(empty()); changed(); }}>Add use</button>
+</div>
+
+<h3 class="lv2">Outside points <span class="muted small">connectors and test points on your PCB, where a clip can go</span></h3>
+{#if points.length}
+  <div class="s-tablewrap">
+    <table class="s-table uses pts">
+      <thead><tr><th>At</th><th>Carries</th><th>Connector</th><th>Notes</th><th>Checked</th><th></th></tr></thead>
+      <tbody>
+        {#each points as p, i (i)}
+          <tr class:agent={p.source === 'agent' && !p.checked}>
+            <td><input class="input sm mono at" bind:value={p.at} oninput={() => { if (autoG[i]) p.group = autoGroup(p.at); changed(); }} maxlength="24" placeholder="J1-3" aria-label="At" /></td>
+            <td class="sig">
+              <select class="input sm" value={picks[i]} onchange={(e) => pickSignal(i, (e.target as HTMLSelectElement).value)} aria-label="Carries">
+                {#each named as u (u.id)}<option value={u.id}>{u.name} · {u.pin}</option>{/each}
+                {#each Object.entries(POWER_SIGNALS) as [k, label] (k)}<option value={k}>{label}</option>{/each}
+                <option value="">another name…</option>
+              </select>
+              {#if picks[i] === ''}<input class="input sm" bind:value={p.signal} oninput={changed} maxlength="40" placeholder="5V, EN" aria-label="Name" />{/if}
+            </td>
+            <td><input class="input sm mono" bind:value={p.group} oninput={() => { autoG[i] = false; changed(); }} maxlength="24" placeholder={autoGroup(p.at) || '–'} aria-label="Connector" /></td>
+            <td><input class="input sm" bind:value={p.notes} oninput={changed} maxlength="300" aria-label="Notes" /></td>
+            <td>
+              {#if p.source === 'agent'}
+                <label class="check" title={p.agent ? `Written by ${p.agent}` : 'Written by an agent'}><input type="checkbox" bind:checked={p.checked} onchange={changed} /> by agent</label>
+              {:else}<span class="faint">–</span>{/if}
+            </td>
+            <td><button class="btn small ghost" type="button" aria-label="Remove point" onclick={() => { points.splice(i, 1); picks.splice(i, 1); autoG.splice(i, 1); changed(); }}>×</button></td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{:else}
+  <p class="small faint intro">None. A dev board on its own needs none: its pins are where the clips go. On a carrier PCB, add the connector pins and test points you can reach; the analyzer's clip list then points at them.</p>
+{/if}
+<div class="s-foot">
+  <button class="btn small" type="button" onclick={addPoint}>Add point</button>
+  {#if rows.some((r) => !r.id && r.name.trim())}<span class="small faint">New uses can be picked for a point once saved.</span>{/if}
   <span class="spacer"></span>
   {#if error}<span class="error">{error}</span>{/if}
   {#if dirty}
-    <button class="btn small ghost" type="button" onclick={() => { rows = start.length ? start.map((u) => ({ ...u, for: [...u.for] })) : [empty()]; dirty = startDirty; error = ''; }}>Undo</button>
+    <button class="btn small ghost" type="button" onclick={() => { rows = start.length ? start.map((u) => ({ ...u, for: [...u.for] })) : [empty()]; points = startPoints.map((p) => ({ ...p })); picks = startPoints.map((p) => signalChoice(p, start)); autoG = startPoints.map((p) => !p.group || p.group === autoGroup(p.at)); dirty = startDirty; error = ''; }}>Undo</button>
     <button class="btn small primary" type="button" disabled={busy} onclick={save}>Save pin map</button>
   {/if}
 </div>
@@ -121,4 +189,11 @@
   .menu { top: calc(100% + 4px); left: 0; padding: 8px 12px; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }
   tr.agent td { background: var(--warn-bg); }
   .faint { color: var(--faint); }
+  .lv2 { margin: 0; padding: 12px 16px 0; font-size: var(--fs-body); font-weight: 600; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+  .lv2 .muted { font-weight: 400; }
+  .pts { min-width: 700px; }
+  .at { width: 100px; }
+  td input.input.sm.at { min-width: 80px; }
+  .sig { display: flex; flex-wrap: wrap; gap: 6px; }
+  .sig input.input.sm { width: 120px; min-width: 100px; }
 </style>
