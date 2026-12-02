@@ -20,6 +20,10 @@ MSG = {"label": "0x44 R6", "addr": 0x44, "parts": [{"rw": "R", "addr": 0x44, "by
 
 def recording(url, name="bus", hours=2.0, every_s=0.0, n=0, start=T0):
     """A session as capture writes one: summaries, a log, events and n messages every every_s seconds."""
+    # The data is dated in the past, so TimescaleDB's compression job would compress it at any moment: it races the
+    # tests' own compress_chunk ("already compressed") and deadlocks with the background delete. The tests compress
+    # what they need themselves.
+    sql(url, "SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression'")
     sid = sql(url, "INSERT INTO sessions (name, kind, status, started_at, stopped_at, n_samples, config) VALUES "
                    "(%s, 'soak', 'stopped', %s, %s, %s, '{\"main_log\": \"uart\"}') RETURNING id",
               (name, start, start + timedelta(hours=hours), int(hours * 3600 * 1e5)))[0]["id"]
@@ -122,7 +126,7 @@ def test_counts_and_messages_on_the_pages(api, analyzer):
     assert c.get(f"/api/sessions/{sid}/bus/named", params={"start_s": 10, "end_s": 20}).json()["messages"]
     assert [e["kind"] for e in c.get(f"/api/sessions/{sid}/events").json()] == ["wake"]
     # the same after its chunk was compressed, and with messages that came in later
-    sql(url, "SELECT compress_chunk(c) FROM show_chunks('bus_messages') c")
+    sql(url, "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('bus_messages') c")
     sql(url, "INSERT INTO bus_messages VALUES (%s, %s, 'analyzer:1', 'spi', 1025000, 1025010, '{}')", (sid, T0 + timedelta(seconds=10.25)))
     b = c.get(f"/api/sessions/{sid}/bus", params={"start_s": 10, "end_s": 11}).json()
     assert [(m["kind"], m["start_idx"]) for m in b["messages"]] == [("i2c", 1_000_000), ("spi", 1_025_000), ("i2c", 1_050_000)]
@@ -235,7 +239,7 @@ def test_a_large_number_of_messages(api, analyzer):
     """300,000 over three hours, two of them compressed: pages are quick, and deleting answers at once."""
     c, _cap, url = api
     sid = recording(url, hours=3, n=300_000, every_s=0.036)
-    sql(url, "SELECT compress_chunk(c) FROM show_chunks('bus_messages', older_than => %s::timestamptz) c", (T0 + timedelta(hours=2),))
+    sql(url, "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('bus_messages', older_than => %s::timestamptz) c", (T0 + timedelta(hours=2),))
     sql(url, "ANALYZE bus_messages")
 
     def timed(path, **params):
