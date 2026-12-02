@@ -1,7 +1,7 @@
 // A revision's pin map on the client (Hardware › Pins): words and colours for the kinds of use, the table's order, a
 // pin's uses and checks, and a first map from what the board prints next to its pins. The data and the checks come
 // from /api/revisions/{id}/pins (api pins.py).
-import type { PinBoard, PinCheck, PinKind, PinMapView, PinUse, PinUseView } from './api';
+import type { PinBoard, PinCheck, PinKind, PinMapView, PinPoint, PinPointView, PinUse, PinUseView } from './api';
 
 export const KIND_NAMES: Record<PinKind, string> = {
   i2c_sda: 'I2C data', i2c_scl: 'I2C clock', spi_clk: 'SPI clock', spi_mosi: 'SPI MOSI', spi_miso: 'SPI MISO', spi_cs: 'SPI chip select',
@@ -55,7 +55,7 @@ export function sinceText(u: PinUseView, before: string | null, rev: string): st
 }
 
 /** Who wrote a use, when it's worth saying: an agent's entry that no person has ticked yet. */
-export const unchecked = (u: PinUse) => u.source === 'agent' && !u.checked;
+export const unchecked = (u: Pick<PinUse, 'source' | 'checked'>) => u.source === 'agent' && !u.checked;
 
 const LABELLED: Partial<Record<string, [PinKind, string]>> = { i2c_sda: ['i2c_sda', 'SDA'], i2c_scl: ['i2c_scl', 'SCL'], uart_tx: ['uart_tx', 'TX'], uart_rx: ['uart_rx', 'RX'] };
 
@@ -86,4 +86,36 @@ export function markFine(uses: PinUseView[], c: PinCheck, reason: string | null)
     if (reason) fine.push({ check: c.code, reason, pin: u.pin });
     return { ...toSave(u), fine };
   });
+}
+
+// outside points (level 2) ------------------------------------------------------------------------------------------
+/** The outside points that carry a use (J1-3 and TP3 may both carry SDA). */
+export const pointsOf = (points: PinPointView[], use: string) => points.filter((p) => p.use === use);
+
+/** Natural order of places on a PCB: J1-2 before J1-10, TP2 before TP10. */
+export function byPlace<T extends { at: string }>(points: T[]): T[] {
+  return [...points].sort((a, b) => a.at.localeCompare(b.at, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+export type LevelRow = { use: PinUseView | null; points: PinPointView[] };
+
+/** The two-level picture, one row per signal: each use (by kind, as the table) with the points that carry it on the
+ *  same row, then the points no use is behind (3V3, GND, a name) in their order on the PCB. */
+export function levelRows(uses: PinUseView[], points: PinPointView[]): LevelRow[] {
+  const rows: LevelRow[] = byKind(uses).map((u) => ({ use: u, points: byPlace(pointsOf(points, u.id)) }));
+  const ids = new Set(uses.map((u) => u.id));
+  for (const p of byPlace(points.filter((p) => !p.use || !ids.has(p.use)))) rows.push({ use: null, points: [p] });
+  return rows;
+}
+
+/** A point's signal as the editor's picker has it: a use's id, '3v3', 'gnd', or '' for a typed name. */
+export const POWER_SIGNALS: Record<string, string> = { '3v3': '3V3', gnd: 'GND' };
+export function signalChoice(p: Pick<PinPoint, 'signal'>, uses: { id?: string }[]): string {
+  return uses.some((u) => u.id && u.id === p.signal) || p.signal in POWER_SIGNALS ? p.signal : '';
+}
+
+/** What the api takes back: a point without what the view adds. */
+export function pointToSave(p: PinPointView | PinPoint): PinPoint {
+  const { label: _l, use: _u, pin: _p, kind: _k, ...rest } = p as PinPointView;
+  return rest;
 }

@@ -319,7 +319,15 @@ export type PinUse = {
   source?: 'you' | 'agent'; agent?: string; checked?: boolean; fine?: PinFine[];
 };
 export type PinUseView = PinUse & { id: string; status?: 'same' | 'moved' | 'added'; was?: string };
-export type PinCheck = { code: string; level: 'warn' | 'note'; use: string | null; pin: string | null; message: string; fine: string | null };
+export type PinCheck = { code: string; level: 'warn' | 'note'; use: string | null; pin: string | null; message: string; fine: string | null; point?: string };
+/** An outside point of the design (level 2): a connector's pin or a test point you can clip on. `signal`: a use's id
+ *  (it carries what that pin does), 3v3, gnd, or another name (5V, EN). */
+export type PinPoint = {
+  id?: string; at: string; group: string; signal: string; notes: string;
+  source?: 'you' | 'agent'; agent?: string; checked?: boolean;
+};
+/** As the map shows it: what it carries (a use's name, 3V3, GND or the name) and the pin behind it. */
+export type PinPointView = PinPoint & { id: string; label: string; use: string | null; pin: string | null; kind: PinKind | null };
 /** A library entry's pin with what its GPIO can do (and the board's own parts on it). */
 export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; gpio_notes?: string; onboard?: string[] };
 /** The controllers of a revision on one library entry: its pins, its drawing and the design checks on it. */
@@ -329,9 +337,26 @@ export type PinBoard = {
 };
 export type PinMapView = {
   revision: { id: number; name: string }; before: string | null; uses: PinUseView[]; gone: { name: string; pin: string; kind: PinKind }[];
-  points: unknown[]; sensors: { id: string; label: string; bus: string }[]; boards: PinBoard[];
+  points: PinPointView[]; sensors: { id: string; label: string; bus: string }[]; boards: PinBoard[];
   /** checks that hold whatever the board (a pin used twice, I2C parts without SDA / SCL) */
   checks: PinCheck[];
+};
+/** One channel of the logic analyzer, for the board on the bench (GET /api/bench/wiring). */
+export type Clip = {
+  /** stored D0-D7; name: "ch 0".."ch 7" */
+  channel: string; name: string; signal: string; label: string; short: string;
+  use: { id: string; name: string; pin: string } | null;
+  /** where its clip goes: the outside point that carries the signal, else the pin; null: not known */
+  at: string | null; on: 'point' | 'pin' | null;
+  /** what the check of the wires says (its bus's state), null: nothing checks it */
+  reads: string | null;
+  move: { from: string; to: string } | null;
+};
+export type ClipMove = { channel: string; name: string; from: string; to: string };
+export type BenchWiring = {
+  analyzer: boolean; board: string | null; revision: string | null; clips: Clip[]; ground: string | null; moves: ClipMove[];
+  checks: { code: string; level: 'warn' | 'note'; channel: string | null; message: string }[];
+  check: import('./buswords').WiringCheck;
 };
 export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'; notes: string; overrides: Overrides; power: PowerIn | null };
 export type Revision = RevisionForm & {
@@ -864,7 +889,10 @@ export const api = {
   deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),
   setSensors: (rid: number, s: Sensor[]) => req<Sensor[]>('PUT', `/api/revisions/${rid}/sensors`, s),
   pins: (rid: number) => req<PinMapView>('GET', `/api/revisions/${rid}/pins`),
-  setPins: (rid: number, uses: PinUse[]) => req<PinMapView>('PUT', `/api/revisions/${rid}/pins`, { uses }),
+  /** points left out: they stay as they are. */
+  setPins: (rid: number, uses: PinUse[], points?: PinPoint[]) => req<PinMapView>('PUT', `/api/revisions/${rid}/pins`, { uses, ...(points ? { points } : {}) }),
+  benchWiring: () => req<BenchWiring>('GET', '/api/bench/wiring'),
+  clipsMoved: () => req<BenchWiring>('POST', '/api/bench/wiring/moved'),
   addController: (pid: number, c: ControllerForm) => req<Project>('POST', `/api/projects/${pid}/controllers`, c),
   updateProjectController: (pid: number, cid: number, c: ControllerForm) => req<Project>('PUT', `/api/projects/${pid}/controllers/${cid}`, c),
   deleteProjectController: (pid: number, cid: number) => req<Project>('DELETE', `/api/projects/${pid}/controllers/${cid}`),

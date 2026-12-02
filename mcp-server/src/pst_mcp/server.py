@@ -312,7 +312,9 @@ async def live_status() -> dict:
     """Right now: the instruments on this bench (how each is doing, what it provides), the current meter (connected,
     measuring; null: this bench has none), the board's power (what powers it, whether it can be switched from here, on,
     voltage, limit), the board on the bench (project, revision, controller), the serial logs (each source's use: main,
-    extra, bus or off; which one is the main log), and the session being recorded (if any; recorded: what it stores)."""
+    extra, bus or off; which one is the main log), the session being recorded (if any; recorded: what it stores), and
+    the logic analyzer's wiring: per channel the signal it reads, where its clip goes on the board on the bench (an
+    outside point of its revision, else the pin), what it reads now, clips to move and the bench checks."""
     st = await api.get("/api/device/status")
     m, p = st.get("meter"), st.get("power") or {}
     sources = st.get("sources") or {}
@@ -339,7 +341,27 @@ async def live_status() -> dict:
         "idle_power_off": st.get("idle_power_off"),
         "usb": usb_brief(sources.get("usb")),
         "last_flash": flash_brief(st.get("flash")),
+        "wiring": await _wiring_brief(),
     }
+
+
+async def _wiring_brief() -> dict | None:
+    """The clip list (GET /api/bench/wiring), in a few words per channel. None: no analyzer on this bench."""
+    try:
+        w = await api.get("/api/bench/wiring")
+    except ApiError:
+        return None
+    if not w.get("analyzer"):
+        return None
+    return {"clips": [{k: v for k, v in {"channel": c["name"], "reads_signal": c["label"],
+                                          "use": (c.get("use") or {}).get("name"),
+                                          "goes_on": c["at"], "on": c["on"], "reads_now": c["reads"],
+                                          "move_from": (c.get("move") or {}).get("from")}.items() if v is not None}
+                      for c in w["clips"]],
+            "ground_goes_on": w.get("ground"),
+            **({"move": [f"{m['name']} from {m['from']} to {m['to']}" for m in w["moves"]]} if w.get("moves") else {}),
+            "checks": [c["message"] for c in w.get("checks") or []],
+            "note": "the analyzer's channels are the bench's own settings: agents don't change them"}
 
 
 def _recording_brief(s: dict, meter: dict | None) -> dict:
@@ -779,6 +801,17 @@ class PinUseEdit(BaseModel):
     notes: str | None = Field(None, max_length=300)
 
 
+class PinPointEdit(BaseModel):
+    id: str | None = Field(None, description="The point's id (x1, x2, ... from pin_map) to change it; leave out to match by "
+                                             "`at`, or to add a point")
+    at: str | None = Field(None, max_length=24, description="Where it is on the PCB, as printed: J1-3, TP1")
+    group: str | None = Field(None, max_length=24, description="The connector it's on (J1); left out: from `at`")
+    signal: str | None = Field(None, max_length=40, description="What it carries: a use's id or name (SDA, Log TX: the "
+                                                               "point carries what that pin does), 3V3, GND, or another "
+                                                               "name (5V, EN)")
+    notes: str | None = Field(None, max_length=300)
+
+
 def _by(u: dict) -> str:
     if u.get("source") != "agent":
         return "you"
@@ -805,6 +838,10 @@ def _pin_map(m: dict, project: str) -> dict:
                                                          else u.get("status")) if m["before"] else None}.items()
                       if v is not None} for u in m["uses"]],
             **({"gone": m["gone"]} if m["gone"] else {}),
+            "points": [{k: v for k, v in {"id": p["id"], "at": p["at"], "group": p.get("group") or None,
+                                          "carries": p.get("label") or p["signal"], "pin": p.get("pin"),
+                                          "notes": p.get("notes") or None, "by": _by(p)}.items() if v is not None}
+                       for p in m.get("points") or []],
             "boards": [{"entry": b["name"], "controllers": b["controllers"], "mcu": b["mcu"],
                         "pins": {p["pin"]: can(p) for p in b["pins"]}, "checks": [check(c) for c in b["checks"]]}
                        for b in m["boards"]],
@@ -816,10 +853,12 @@ async def pin_map(
     project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
     revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
 ) -> dict:
-    """A revision's pin map: each use (id, pin, name, kind, the parts it serves, whether it wakes, who wrote it and
-    whether a person checked it, how it changed against the revision before) and the uses that are gone; per library
-    entry of its controllers every pin with its GPIO and what it can do, and the design checks (a warning a person
-    marked fine says why). Empty uses: nothing is filled in yet."""
+    """A revision's pin map: each use (level 1: id, pin, name, kind, the parts it serves, whether it wakes, who wrote it
+    and whether a person checked it, how it changed against the revision before) and the uses that are gone; the
+    outside points of the design (level 2: connectors and test points you can clip on, what each carries and the pin
+    behind it; none on a dev board without a carrier: its own pins are the points); per library entry of its
+    controllers every pin with its GPIO and what it can do, and the design checks (a warning a person marked fine says
+    why). Empty uses: nothing is filled in yet."""
     full, rev = await _revision(project, revision)
     return _pin_map(await api.get(f"/api/revisions/{rev['id']}/pins"), full["name"])
 
@@ -830,13 +869,17 @@ async def set_pin_map(
     uses: Annotated[list[PinUseEdit], Field(description="Uses to add or change: by id, else by name (only the fields "
                                                          "given change; a new one needs pin, name and kind)")] = [],
     remove: Annotated[list[str], Field(description="Uses to take off, by id or name")] = [],
+    points: Annotated[list[PinPointEdit], Field(description="Outside points to add or change: by id, else by `at` (only "
+                                                             "the fields given change; a new one needs at and signal)")] = [],
+    remove_points: Annotated[list[str], Field(description="Outside points to take off, by id or at")] = [],
     project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
     revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
 ) -> dict:
-    """Add uses to a revision's pin map, change or remove them; the others stay. Use the pin names the board prints
-    (pin_map lists them per board). What you save is marked "by agent, not checked" until the user ticks it. Never
-    touches the logic analyzer's channels. Needs "Agents may edit the library" in Settings → Agents; if it's off, ask
-    the user to switch it on."""
+    """Add uses (level 1: what a pin of the module or dev board does) and outside points (level 2: a carrier PCB's
+    connectors and test points, and what each carries) to a revision's pin map, change or remove them; the others stay.
+    Use the pin names the board prints (pin_map lists them per board). What you save is marked "by agent, not checked"
+    until the user ticks it. Never touches the logic analyzer's channels. Needs "Agents may edit the library" in
+    Settings → Agents; if it's off, ask the user to switch it on."""
     full, rev = await _revision(project, revision)
     m = await api.get(f"/api/revisions/{rev['id']}/pins")
     now = [dict(u) for u in m["uses"]]
@@ -874,7 +917,35 @@ async def set_pin_map(
                 hit.pop("wake", None)
         else:
             now.append(d)
-    saved = await api.request("PUT", f"/api/revisions/{rev['id']}/pins", json={"uses": now}, agent=hw.client_name(ctx))
+    body: dict = {"uses": now}
+    if points or remove_points:
+        pts = [{k: p[k] for k in ("id", "at", "group", "signal", "notes", "checked") if k in p} for p in m.get("points") or []]
+
+        def find_point(key: str) -> dict | None:
+            return next((p for p in pts if p["id"] == key), None) or next(
+                (p for p in pts if p["at"].lower() == key.lower()), None)
+        for key in remove_points:
+            hit = find_point(key)
+            if hit is None:
+                raise ApiError(f"no point {key!r} in the pin map of {full['name']} {rev['name']}")
+            pts.remove(hit)
+        for e in points:
+            d = e.model_dump(exclude_none=True, exclude={"id"})
+            hit = find_point(e.id) if e.id else (find_point(e.at) if e.at else None)
+            if e.id and hit is None:
+                raise ApiError(f"no point {e.id} in the pin map of {full['name']} {rev['name']}")
+            if hit:
+                if not e.id:
+                    d.pop("at", None)  # matched by its place: a move goes by id
+                if "at" in d and "group" not in d:
+                    hit["group"] = ""  # from the new place
+                hit.update(d)
+            elif not (e.at and e.signal):
+                raise ApiError("a new point needs at and signal")
+            else:
+                pts.append(d)
+        body["points"] = pts
+    saved = await api.request("PUT", f"/api/revisions/{rev['id']}/pins", json=body, agent=hw.client_name(ctx))
     return _pin_map(saved, full["name"])
 
 

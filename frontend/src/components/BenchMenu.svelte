@@ -1,9 +1,10 @@
 <script lang="ts">
   // The bench chip's menu: the board on the bench (Change board), its power (Turn on / off, or what powers it when nothing
   // here does), and the bench's instruments (lib/instruments.ts: only the ones this bench has), with the board USB's console actions and a link to
-  // System health.
+  // System health. When the board (or its pin map) puts a signal elsewhere than its analyzer clip sat: which clips to move.
   // Changing the board while it is powered switches it off first (the next board may not take the same voltage); not
   // possible while a session records. The new board's voltage limit applies at once.
+  import ClipMoves from './ClipMoves.svelte';
   import { api } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
   import { volts } from '../lib/controllers';
@@ -127,6 +128,7 @@
       </span>
       <button class="btn small" type="button" disabled={busy} onclick={() => (view = 'pick')}>{bench.now ? 'Change board' : 'Put a board on the bench'}</button>
     </div>
+    <ClipMoves menu />
     {#if p && !p.can_switch}
       {#if bench.now}<div class="mrow"><span class="grow">Powered over USB</span></div>{/if}
       {#if live.noMeter}<p class="hint pad nometer">No current meter on this bench. <a href="#/settings/instruments" onclick={onclose}>Set up instruments</a></p>{/if}

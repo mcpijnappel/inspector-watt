@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { byKind, checksFor, fromLabels, kindColor, kindText, markFine, sinceText, toSave, unchecked, usesOn, warned } from '../src/lib/pinmap.ts';
+import { byKind, byPlace, checksFor, fromLabels, kindColor, kindText, levelRows, markFine, pointsOf, pointToSave, signalChoice, sinceText, toSave, unchecked, usesOn, warned } from '../src/lib/pinmap.ts';
 
 // a light-sensor node's hardware 0.1 (Rev A), as the api gives it back
 const USES = [
@@ -68,4 +68,32 @@ test("a first map from the board's own labels: its I2C and UART pins", () => {
     { pin: 'D7', gpio: 'GPIO17', label: 'RX', default: ['uart_rx'], can: [] }, { pin: 'D8', gpio: 'GPIO19', label: 'SCK', default: ['spi_sck'], can: [] },
   ] };
   assert.deepEqual(fromLabels(xiao).map((u) => `${u.name}@${u.pin}:${u.kind}`), ['SDA@D4:i2c_sda', 'SCL@D5:i2c_scl', 'TX@D6:uart_tx', 'RX@D7:uart_rx']);
+});
+
+// a carrier PCB: SDA and SCL on J1, the log on a test point, power and ground on J1 too
+const POINTS = [
+  { id: 'x1', at: 'J1-10', group: 'J1', signal: 'gnd', notes: '', label: 'GND', use: null, pin: null, kind: null },
+  { id: 'x2', at: 'J1-3', group: 'J1', signal: 'u1', notes: '', label: 'SDA', use: 'u1', pin: 'D4', kind: 'i2c_sda' },
+  { id: 'x3', at: 'TP1', group: '', signal: 'u3', notes: 'under the battery', label: 'Log TX', use: 'u3', pin: 'D6', kind: 'uart_tx',
+    source: 'agent', checked: false },
+  { id: 'x4', at: 'J1-2', group: 'J1', signal: '3v3', notes: '', label: '3V3', use: null, pin: null, kind: null },
+  { id: 'x5', at: 'TP3', group: '', signal: 'u1', notes: '', label: 'SDA', use: 'u1', pin: 'D4', kind: 'i2c_sda' },
+];
+
+test('outside points: one row per signal, then the ones no pin is behind', () => {
+  assert.deepEqual(pointsOf(POINTS, 'u1').map((p) => p.at), ['J1-3', 'TP3']);
+  assert.deepEqual(byPlace(POINTS).map((p) => p.at), ['J1-2', 'J1-3', 'J1-10', 'TP1', 'TP3']);
+  const rows = levelRows(USES, POINTS);
+  assert.deepEqual(rows.map((r) => [r.use?.name ?? null, r.points.map((p) => p.at)]), [
+    ['SDA', ['J1-3', 'TP3']], ['SCL', []], ['Log TX', ['TP1']], ['Sensor power', []], ['LED data', []], ['Accel. interrupt', []],
+    ['Battery voltage', []], [null, ['J1-2']], [null, ['J1-10']]]);
+  assert.equal(unchecked(POINTS[2]), true);
+});
+
+test('the editor picks a use, 3V3, GND or a typed name; the api gets the point back without the view', () => {
+  assert.equal(signalChoice({ signal: 'u1' }, USES), 'u1');
+  assert.equal(signalChoice({ signal: 'gnd' }, USES), 'gnd');
+  assert.equal(signalChoice({ signal: 'EN' }, USES), '');
+  assert.equal(signalChoice({ signal: 'u99' }, USES), '');
+  assert.deepEqual(pointToSave(POINTS[2]), { id: 'x3', at: 'TP1', group: '', signal: 'u3', notes: 'under the battery', source: 'agent', checked: false });
 });

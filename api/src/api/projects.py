@@ -968,8 +968,8 @@ def setup(app, d: Deps) -> None:
 
     @app.put("/api/revisions/{rid:int}/pins")
     async def put_pins(rid: int, body: pin_map.PinsIn, request: Request):
-        """All uses at once (points: left out, they stay). An agent's new or changed entries are "not checked" until a
-        person ticks them; agents only when Settings → Agents allows library edits."""
+        """All uses at once, and all outside points (left out: they stay). An agent's new or changed entries are "not
+        checked" until a person ticks them; agents only when Settings → Agents allows library edits."""
         await may_write_sensors(request, "the pin map")
         r = await get_revision(rid)
         if (await get_project(r["project_id"])).get("scratch"):
