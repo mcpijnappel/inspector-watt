@@ -12,7 +12,8 @@ A recording without current (`current` False) has only the last of these and the
 timeline and looks at no sample, also when a meter is plugged in while it runs (what it records is fixed at its start).
 
 The recorder works in stream indices (ring buffer positions); session index = stream index - s0.
-It never talks to the database itself: tick() returns a batch, the session manager writes it.
+It never talks to the database itself: tick() returns a batch, the session manager writes it. A line or an event from
+outside that can't be placed in it (a time out of range) is left out on its own: the rest of the tick is kept.
 """
 
 from __future__ import annotations
@@ -247,6 +248,14 @@ class SessionRecorder:
         with self._notes_lock:
             self._notes.append({"kind": kind, "start": stream_idx, "end": end_stream_idx, "data": data, "module": module})
 
+    def _outside(self, batch: dict, kind: str, start: int, end: int | None, data=None, module: str | None = None) -> bool:
+        """An event from outside (or one about them) into the batch. False: its time is out of range, it's left out."""
+        try:
+            batch["events"].append(self._event(kind, start, end, data=data, module=module))
+            return True
+        except (OverflowError, ValueError):
+            return False
+
     def _event(self, kind: str, start: int, end: int | None, peak=None, mean=None, charge=None, data=None,
                module: str | None = None) -> dict:
         return {"kind": kind, "start_idx": self.sidx(start), "end_idx": None if end is None else self.sidx(end),
@@ -319,11 +328,13 @@ class SessionRecorder:
         stretch they're in is marked as missed instead, with the reason."""
         with self._notes_lock:
             notes, self._notes = self._notes, []
+        lost = 0
         if any(is_bus_message(n) for n in notes):
             free = shutil.disk_usage(self.data_dir).free
             if free < self.min_free_bytes and not self._bus_low:
                 first = next(n for n in notes if is_bus_message(n))
-                batch["events"].append(self._event("low_disk", first["start"], None, data={"skipped": "bus messages"}))
+                if not self._outside(batch, "low_disk", first["start"], None, data={"skipped": "bus messages"}):
+                    self._outside(batch, "low_disk", self.cursor, None, data={"skipped": "bus messages"})
                 log.error("session %d: disk almost full, bus messages are no longer stored", self.session_id)
             self._bus_low = free < self.min_free_bytes
         for n in notes:
@@ -333,16 +344,18 @@ class SessionRecorder:
                 span[1] = max(span[1], n["end"] or n["start"])
                 continue
             if n["kind"] == "bus_window" and n["module"] and n["end"] is not None:
-                lost = [k for k, (a, _) in self._unstored.items() if k[0] == n["module"] and n["start"] <= a < n["end"]]
-                if lost:
+                unstored = [k for k, (a, _) in self._unstored.items() if k[0] == n["module"] and n["start"] <= a < n["end"]]
+                if unstored:
                     data = self._not_stored(data)
-                    for k in lost:
+                    for k in unstored:
                         del self._unstored[k]
-            batch["events"].append(self._event(n["kind"], n["start"], n["end"], data=data, module=n.get("module")))
+            lost += not self._outside(batch, n["kind"], n["start"], n["end"], data=data, module=n.get("module"))
         for (module, kind), (a, b) in list(self._unstored.items()):
             if final or (self.cursor - b) * SAMPLE_PERIOD_S > UNSTORED_WAIT_S or (b - a) * SAMPLE_PERIOD_S > UNSTORED_MAX_S:
-                batch["events"].append(self._event("bus_window", a, b, data=self._not_stored(), module=module))
+                lost += not self._outside(batch, "bus_window", a, b, data=self._not_stored(), module=module)
                 del self._unstored[module, kind]
+        if lost:
+            log.warning("session %d: %d events left out, at a time that can't be stored", self.session_id, lost)
 
     def _not_stored(self, data: dict | None = None) -> dict:
         why = f"less than {self.min_free_bytes / 2**30:g} GB was free on the disk"
@@ -353,8 +366,9 @@ class SessionRecorder:
         start = max(start, self.first)
         if self.stop_at is not None:
             end = min(end, self.stop_at)
-        if end > start:
-            batch["events"].append(self._event("log_gap", start, end, data={"source": src.id, "label": src.label, "reason": reason}))
+        if end > start and not self._outside(batch, "log_gap", start, end,
+                                              data={"source": src.id, "label": src.label, "reason": reason}):
+            log.warning("session %d: a gap in %s's log left out, at a time that can't be stored", self.session_id, src.id)
 
     def _last_log_gaps(self, batch: dict) -> None:
         """The recording ends (here): a source that's away is until here. And a piece of the live buffer has the gaps
@@ -471,6 +485,7 @@ class SessionRecorder:
                 self.state.raw_bytes += size
 
     def _collect_lines(self, batch: dict) -> None:
+        lost = 0
         for sid, src in list(self.sources.items()):
             if sid not in self.cursors:
                 self.cursors[sid] = -1  # appeared while recording: all its lines are new
@@ -488,10 +503,16 @@ class SessionRecorder:
                     if self.stop_at is None:  # (a fixed range: _last_log_gaps)
                         self._log_gap(batch, src, ln.sample_idx, ln.gap["end_idx"], ln.gap["reason"])
                     continue
-                wall = datetime.fromtimestamp(ln.wall, timezone.utc)
-                if ln.sample_idx is not None:
-                    si = ln.sample_idx - self.s0
-                    ts = self.ts(ln.sample_idx)
-                else:
-                    si, ts = None, wall
+                try:
+                    wall = datetime.fromtimestamp(ln.wall, timezone.utc)
+                    if ln.sample_idx is not None:
+                        si = ln.sample_idx - self.s0
+                        ts = self.ts(ln.sample_idx)
+                    else:
+                        si, ts = None, wall
+                except (OverflowError, ValueError, OSError):  # (OSError: the platform's own date conversion)
+                    lost += 1
+                    continue
                 batch["lines"].append((self.session_id, sid, ts, si, wall, ln.text))
+        if lost:
+            log.warning("session %d: %d lines left out, at a time that can't be stored", self.session_id, lost)

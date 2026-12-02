@@ -13,12 +13,17 @@ The PC being suspended is a jump of the count too (hostclock.now includes it), r
 
 The live buffer (ring) holds the count: its end is the newest step. Clock times: `wall_at` (index → unix time) and
 `stamp` (a moment → index) are the only conversions in capture.
+
+Modules send unix times of their own (modules.py, sources.ExternalSource): one that can't be a moment of this machine
+(`placeable`) is left out where it comes in, and said in capture's log (`Unplaced`).
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import threading
+import time
 
 import numpy as np
 
@@ -37,6 +42,47 @@ METER, PC = "meter", "pc"
 NO_METER = "no_meter"  # why the PC runs the count: the meter wasn't there (yet)
 MEASURING_OFF = "measuring_off"
 SUSPEND = "suspend"
+
+# A unix time further from now than this can't be a moment of this machine's: a module sent milliseconds or
+# microseconds as seconds, or 0 for "not set". Far more than any recording or module run lasts.
+PLACEABLE_S = 10 * 365 * 86400
+UNPLACED_LOG_S = 60.0  # what a module sends at such times is said in the log at most this often (per module and kind)
+
+
+def placeable(wall) -> bool:
+    """A unix time that a module sent can be placed on the timeline, and a recording can store it: a number (not NaN
+    or infinite) within PLACEABLE_S of now."""
+    return (isinstance(wall, (int, float)) and not isinstance(wall, bool) and math.isfinite(wall)
+            and abs(wall - hostclock.wall()) <= PLACEABLE_S)
+
+
+class Unplaced:
+    """Says in capture's log what a module sent at a time that can't be placed (and was left out): right away, then at
+    most once every UNPLACED_LOG_S per module and kind, with how many since (a module with that bug sends them all the
+    time)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._since: dict[tuple[str, str], tuple[float, int]] = {}  # (who, what) -> (logged at, left out since)
+
+    def note(self, who: str, what: str, n: int, example) -> None:
+        """who: the module ("analyzer:1"); what: what happened to them ("events left out"); n: how many."""
+        if n <= 0:
+            return
+        now = time.monotonic()
+        with self._lock:
+            at, count = self._since.get((who, what), (None, 0))
+            count += n
+            if at is not None and now - at < UNPLACED_LOG_S:
+                self._since[who, what] = (at, count)
+                return
+            self._since[who, what] = (now, 0)
+        log.warning("%s: %s: %d%s, at a time that can't be placed on the timeline (e.g. %r: not a number, or more than "
+                    "%d years from now)", who, what, count, "" if at is None else f" in the last {now - at:.0f} s",
+                    example, PLACEABLE_S // (365 * 86400))
+
+
+unplaced = Unplaced()
 
 
 class Timeline:

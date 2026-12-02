@@ -30,7 +30,7 @@ from . import hostclock
 from .instruments import FAILING, OK, entry
 from .lines import LineLog, LineSplitter, decode_line
 from .sim import SimUartSerial
-from .timeline import Timeline
+from .timeline import Timeline, placeable, unplaced
 
 log = logging.getLogger(__name__)
 
@@ -260,6 +260,14 @@ def no_uart(on: bool = False) -> dict:
     return entry("uart", "UART adapter", "", UART_PROVIDES, on=on)
 
 
+def unplaceable(*times) -> list:
+    """Those of the times (None: not given) that can't be placed on the timeline."""
+    return [t for t in times if t is not None and not placeable(t)]
+
+
+_UNKNOWN = {}  # a reading at times that can't be placed: as if it wasn't sent (not: "it doesn't read it")
+
+
 class ExternalSource(Source):
     """Lines a module decoded itself (the logic analyzer's UART pin, …), pushed in with their unix times on this
     machine's clock (POST /modules/lines)."""
@@ -278,17 +286,26 @@ class ExternalSource(Source):
         a line: what came from t to end_t is lost. run, first: the module's run and the number of the first item in it,
         so items that are sent again after an answer that got lost aren't added twice. away: {since, reason} while the
         module can't read it at all. reading: {since, upto} of this run; another run going on later than the one before
-        got to has missed what's in between. None: it isn't reading it, on purpose."""
+        got to has missed what's in between. None: it isn't reading it, on purpose. A time that can't be placed
+        (timeline.placeable) leaves its item out, makes the away start now and the reading as if it wasn't sent; the
+        rest is taken, and capture's log says so."""
+        if reading is not None and not self._placed(reading["since"], reading.get("upto"), what="readings ignored"):
+            reading = _UNKNOWN
         if run is not None:
             if run != self._run:
-                if reading and self._upto is not None and self.use in STORED_USES:
+                if reading and reading is not _UNKNOWN and self._upto is not None and self.use in STORED_USES:
                     self._gap(self._upto, reading["since"], "the module that reads it was restarted")
                 self._run, self._next, self._upto = run, 0, None
             items, first = items[max(0, self._next - first):], max(first, self._next)
             self._next = max(self._next, first + len(items))
         if items or away is None:
             self.away = None
+        wrong = []
         for it in items:
+            bad = unplaceable(it["t"], (it.get("end_t") or None) if it.get("gap") else None)
+            if bad:
+                wrong.append(bad[0])
+                continue
             t = float(it["t"])
             if it.get("gap"):
                 self._gap(t, float(it["end_t"] or t), str(it["gap"]))
@@ -296,12 +313,21 @@ class ExternalSource(Source):
             self.log.add(t, self.timeline.time_of(t), self.timeline.stamp(wall=t), str(it["text"]).rstrip("\r\n"))
             self.last_at = t if self.last_at is None else max(self.last_at, t)
         if away is not None:
-            self.gone(self.timeline, str(away["reason"]), self.timeline.time_of(float(away["since"])))
+            since = away["since"]
+            at = self.timeline.time_of(float(since)) if self._placed(since, what="away from now instead") else None
+            self.gone(self.timeline, str(away["reason"]), at)
         if reading is None:
             self._upto = None
-        elif reading["upto"] is not None:
+        elif reading is not _UNKNOWN and reading["upto"] is not None:
             self._upto = reading["upto"]
-        return {"added": len(items)}
+        unplaced.note(self.id, "lines left out", len(wrong), wrong and wrong[0])
+        return {"added": len(items) - len(wrong), "skipped": len(wrong)}
+
+    def _placed(self, *times, what: str) -> bool:
+        """The times (None: not given) can be placed on the timeline; if not, capture's log says what happens instead."""
+        bad = unplaceable(*times)
+        unplaced.note(self.id, what, 1 if bad else 0, bad and bad[0])
+        return not bad
 
     def set_use(self, use: str) -> None:
         super().set_use(use)

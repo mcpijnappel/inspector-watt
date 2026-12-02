@@ -379,13 +379,13 @@ def test_module_lines_on_the_same_clock_as_the_uart(client):
     svc = client.app.state.svc
     r = client.post("/modules/lines", json={"source": "analyzer:uart0", "label": "Analyzer UART",
                                             "lines": [{"t": time.time(), "text": "early\r\n"}]}).json()
-    assert r == {"added": 1}  # not measuring: the PC's clock runs the timeline
+    assert r == {"added": 1, "skipped": 0}  # not measuring: the PC's clock runs the timeline
     client.post("/meter/stream", json={"on": True})
     wait_samples(client, 1000)
     t = time.time()
     now = hostclock.now()
     assert client.post("/modules/lines", json={"source": "analyzer:uart0", "lines": [
-        {"t": t - 0.2, "text": "a"}, {"t": t, "text": "b"}]}).json() == {"added": 2}
+        {"t": t - 0.2, "text": "a"}, {"t": t, "text": "b"}]}).json() == {"added": 2, "skipped": 0}
     lines = client.get("/sources/analyzer:uart0/lines").json()
     assert [ln["text"] for ln in lines] == ["early", "a", "b"] and lines[0]["sample_idx"] > 0
     assert all(ln["source"] == "analyzer:uart0" for ln in lines)
