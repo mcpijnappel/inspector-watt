@@ -692,6 +692,13 @@ export type CtlPin = { pin: string; gpio?: string | null; label?: string; defaul
 export type CtlPower = { name: string; pin?: string; min_mv?: number | null; max_mv?: number | null; charger?: boolean; notes?: string };
 export type CtlUsb = { connector: string; kind?: 'native' | 'bridge' | ''; bridge?: string; needs_vbus?: boolean | null; notes?: string };
 export type CtlPart = { name: string; gpio?: string[]; chip?: string; bus?: CtlBus | ''; address?: number | null; notes?: string };
+export type CtlSide = 'left' | 'right' | 'top' | 'bottom' | 'back';
+export type CtlUsbSide = 'top' | 'bottom' | 'left' | 'right' | '';
+/** Where a board's pins sit, seen from the top: left / right top to bottom, top / bottom left to right, back underneath. */
+export type CtlLayout = Partial<Record<CtlSide, string[]>> & { usb?: CtlUsbSide };
+/** A board's drawing as the api resolves it (its own layout, else its footprint's): every side, and `other` = its
+ *  pins that aren't on an edge (their place isn't known). Names that aren't pins of the board (GND, NC) are drawn as is. */
+export type PinLayout = Record<CtlSide, string[]> & { usb: CtlUsbSide; other: string[]; from: 'entry' | 'footprint' | 'name'; source: string };
 export type CtlBody = {
   kind: CtlKind; name: string; vendor?: string; url?: string; datasheet?: string; datasheet_url?: string; notes?: string;
   // mcu
@@ -701,7 +708,7 @@ export type CtlBody = {
   // module, board
   based_on?: string; memory?: string; pins?: CtlPin[];
   // board
-  footprint?: string; power_inputs?: CtlPower[]; usb?: CtlUsb[]; flash?: { family?: 'esp32' | 'rp2' | 'none' | null; default_power?: 'ppk2' | 'usb' | null }; onboard?: CtlPart[];
+  footprint?: string; layout?: CtlLayout; power_inputs?: CtlPower[]; usb?: CtlUsb[]; flash?: { family?: 'esp32' | 'rp2' | 'none' | null; default_power?: 'ppk2' | 'usb' | null }; onboard?: CtlPart[];
 };
 /** A library entry as the list has it (no pin tables). */
 export type CtlSummary = {
@@ -714,7 +721,7 @@ export type CtlSummary = {
   checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
 };
 /** One entry in full: its body, and for a module or board its MCU's GPIOs and (a board) its module. */
-export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; module: CtlBody | null; problems: string[] };
+export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
 
 /** now / min / avg / max over the chosen period */
 export type Mmm = { now: number; min: number; avg: number; max: number };

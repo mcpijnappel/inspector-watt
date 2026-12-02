@@ -104,10 +104,12 @@ def part(name: str, gpio: str = "", chip: str = "", bus: str = "", address: int 
 
 def board(name: str, vendor: str, based_on: str, pin_text: str, *, power_inputs: list[dict], usb_ports: list[dict],
           onboard: list[dict], url: str, doc: str, default_power: str | None = None, footprint: str = "",
-          notes: str = "") -> dict:
-    """A dev board; `url` is the maker's pinout page that was read, `doc` its title."""
+          notes: str = "", layout: dict | None = None) -> dict:
+    """A dev board; `url` is the maker's pinout page that was read, `doc` its title. `layout`: only for a board whose
+    pins don't fit its footprint's layout by name (footprints.py)."""
     return {"kind": "board", "name": name, "vendor": vendor, "based_on": based_on,
-            **({"footprint": footprint} if footprint else {}), "pins": pins(pin_text), "power_inputs": power_inputs,
+            **({"footprint": footprint} if footprint else {}), **({"layout": layout} if layout else {}),
+            "pins": pins(pin_text), "power_inputs": power_inputs,
             "usb": usb_ports, **({"flash": {"default_power": default_power}} if default_power else {}),
             "onboard": onboard, "url": url, "datasheet": doc, "datasheet_url": url, **({"notes": notes} if notes else {})}
 
@@ -1299,16 +1301,19 @@ _LM20 = _SEEED + "xiao_nrf54lm20a_getting_started/"
 _LM20_POWER = [power("Battery pads", "BAT+ / BAT−", None, 4200, True, _LIPO + "; the nPM1300 charges it"),
                power("VBUS pin", "VBUS", 5000, 5000, notes="from USB-C"), power("3V3 pin", "3V3", notes=_V3)]
 _LM20_USB = usb("USB-C", "", notes="Seeed's page doesn't say whether it goes to the chip's USB or the SAMD11")
+# Seeed's front pinout of the nRF54LM20A: the XIAO's 14 pins in the usual places (A0-A3, SDA, SCL, TX at D0-D6; RX,
+# SCK, MISO, MOSI at D7-D10), named as Seeed's pin table names them
+_LM20_LAYOUT = {"left": "A0 A1 A2 A3 SDA SCL TX".split(), "right": "VBUS GND 3V3 MOSI MISO SCK RX".split(), "usb": "top"}
 
 XIAO_NRF54LM20A = board("XIAO nRF54LM20A", "Seeed Studio", "nRF54LM20A", _LM20_PINS, power_inputs=_LM20_POWER,
     usb_ports=[_LM20_USB], onboard=_LM20_ONBOARD, url=_LM20, doc="Getting Started with XIAO nRF54LM20A Sense",
-    footprint="XIAO")
+    footprint="XIAO", layout=_LM20_LAYOUT)
 XIAO_NRF54LM20A_SENSE = board("XIAO nRF54LM20A Sense", "Seeed Studio", "nRF54LM20A", _LM20_PINS,
     power_inputs=_LM20_POWER, usb_ports=[_LM20_USB],
     onboard=[*_LM20_ONBOARD, part("IMU, 6-axis", "P0.08 P0.07 P3.12 P0.06", "LSM6DS3TR-C", "i2c",
                                   notes="SDA P0.08, SCL P0.07, CS P3.12, INT1 P0.06"),
              part("Microphone", "P1.14 P1.13", "MSM261DGT006", "pdm", notes="DATA P1.14, CLK P1.13")],
-    url=_LM20, doc="Getting Started with XIAO nRF54LM20A Sense", footprint="XIAO")
+    url=_LM20, doc="Getting Started with XIAO nRF54LM20A Sense", footprint="XIAO", layout=_LM20_LAYOUT)
 
 XIAO_STM32C5 = board("XIAO STM32C5", "Seeed Studio", "STM32C5A3", """
 D0 PA0 A0
@@ -1365,8 +1370,9 @@ def _kit_parts(*more: dict, boot: str = "") -> list[dict]:
 
 def kit(name: str, based_on: str, pin_text: str, path: str, doc: str, *, usb_ports: list[dict], onboard: list[dict],
         power_inputs: list[dict] | None = None, notes: str = "") -> dict:
+    # each kit's headers differ, so its footprint is its own name (footprints.DEVKITS)
     return board(name, "Espressif", based_on, pin_text, power_inputs=power_inputs or _kit_power(), usb_ports=usb_ports,
-                 onboard=onboard, url=_KITS + path, doc=doc, default_power="ppk2", footprint="DevKit", notes=notes)
+                 onboard=onboard, url=_KITS + path, doc=doc, default_power="ppk2", footprint=name, notes=notes)
 
 
 _MICRO_BRIDGE = usb("Micro-USB", "bridge", notes=_BRIDGE)

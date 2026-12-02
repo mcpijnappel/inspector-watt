@@ -327,7 +327,10 @@ it, power inputs with the maker's range (battery pads, 5V, 3V3), USB ports (the 
 it needs 5 V), how it's flashed (esp32, rp2 or *no flash yet*: its chip's, unless the board sets its own) and its onboard parts (LEDs, buttons, RF switch,
 sensors with their chip from the chip library). Built in: every Seeed XIAO (with the Sense and Plus versions), the
 plain Espressif DevKits and the modules they use, and the Raspberry Pi Pico, Pico W, Pico 2 and Pico 2 W, each
-taken from the maker's pinout page or datasheet (linked on the entry) and counted as checked. *Add dev board*
+taken from the maker's pinout page or datasheet (linked on the entry) and counted as checked. A dev board's pins
+show as a drawing (where each pin sits on the board; tap one for its GPIO) or as the table, with a *Drawing | Table*
+switch this browser remembers. The drawing comes from the footprint's name (XIAO, XIAO Plus, Pico, each DevKit),
+so an edited or copied board keeps it, or from the entry's own `layout`. *Add dev board*
 copies one (Form or JSON); a changed built-in can go *Back to built in*, and built-ins can't be deleted. Agents read
 it with `controllers_list` / `controller_get`, and with the library switch on add or fill entries with
 `controller_save` (marked *not checked*). The library is the base for projects: a project's controller (a real
