@@ -37,6 +37,7 @@ SNAP_MIN_RATIO = 2.0  # a "step" must change the current at least this much
 POWERED = ("power_on", "dut_restore")
 SWITCHED = (*POWERED, "power_off", "dut_not_restored")
 POWERED_SLACK_S = 0.05
+MISSING_MAX = 200  # cycles listed per rule that wasn't found in them (match_counts)
 
 
 def compile_rule(rule: dict) -> re.Pattern:
@@ -56,6 +57,7 @@ class Phase:
     peak_a: float | None = None
     coverage: float = 0.0
     switched: bool = False  # the board's power was switched in it
+    line: int = -1  # index of the log line that started it (in the lines given to find_cycles)
 
     @property
     def usable(self) -> bool:
@@ -86,21 +88,23 @@ def find_cycles(lines: list[tuple[float, str]], rules: list[dict], end_s: float,
         return []
     rx = [compile_rule(r) for r in rules]
     times = [t for t, _ in lines]
-    starts = [t for t, text in lines if rx[0].search(text)]
+    first = [j for j, (_, text) in enumerate(lines) if rx[0].search(text)]
+    starts = [lines[j][0] for j in first]
     cycles = []
     for ci, t0 in enumerate(starts):
         t1 = starts[ci + 1] if ci + 1 < len(starts) else end_s
-        found = [(0, t0)]
+        found = [(0, t0, first[ci])]
         lo = bisect.bisect_left(times, t0)
         hi = bisect.bisect_left(times, t1)
         pos = lo + 1
         for k in range(1, len(rules)):
             for j in range(pos, hi):
                 if rx[k].search(lines[j][1]):
-                    found.append((k, lines[j][0]))
+                    found.append((k, lines[j][0], j))
                     pos = j + 1
                     break
-        phases = [Phase(rule=k, t=t, end_t=found[i + 1][1] if i + 1 < len(found) else t1) for i, (k, t) in enumerate(found)]
+        phases = [Phase(rule=k, t=t, end_t=found[i + 1][1] if i + 1 < len(found) else t1, line=j)
+                  for i, (k, t, j) in enumerate(found)]
         reason = None
         if wake is not None:
             for j in range(lo, hi):
@@ -112,14 +116,31 @@ def find_cycles(lines: list[tuple[float, str]], rules: list[dict], end_s: float,
     return cycles
 
 
-def match_counts(lines: list[tuple[float, str]], rules: list[dict], end_s: float, wake: re.Pattern | None = None) -> dict:
-    """How many cycles each rule was found in, and the wake reasons found (for the rule editor)."""
+def match_counts(lines: list[tuple[float, str]], rules: list[dict], end_s: float, wake: re.Pattern | None = None,
+                 mark_lines: int = 0) -> dict:
+    """How many cycles each rule was found in, and the wake reasons found (for the rule editor).
+
+    marks: [line, rule] for each line among the first mark_lines that started a phase (line: index in `lines`), so a log
+    that shows those lines can mark them. missing: per rule, the cycles it wasn't found in as [cycle (1-based), line
+    and time where the cycle starts], at most MISSING_MAX each (found and cycles still give how many)."""
     cycles = find_cycles(lines, rules, end_s, wake)
     counts = [0] * len(rules)
-    for c in cycles:
+    marks: list[list[int]] = []
+    missing: list[list[list]] = [[] for _ in rules]
+    for ci, c in enumerate(cycles):
+        start = c.phases[0]
+        seen = 0
         for p in c.phases:
             counts[p.rule] += 1
-    return {"cycles": len(cycles), "found": counts, "woken_by": count_wakes(c.wake for c in cycles)}
+            seen |= 1 << p.rule
+            if p.line < mark_lines:
+                marks.append([p.line, p.rule])
+        if seen != (1 << len(rules)) - 1:
+            for k in range(len(rules)):
+                if not seen >> k & 1 and len(missing[k]) < MISSING_MAX:
+                    missing[k].append([ci + 1, start.line, start.t])
+    return {"cycles": len(cycles), "found": counts, "woken_by": count_wakes(c.wake for c in cycles),
+            "marks": marks, "missing": missing}
 
 
 def count_wakes(reasons) -> dict[str, int]:

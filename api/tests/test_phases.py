@@ -30,7 +30,40 @@ def test_cycles_and_phases():
 
 
 def test_match_counts():
-    assert match_counts(LINES, RULES, 160.0) == {"cycles": 3, "found": [3, 2, 1, 2], "woken_by": {}}
+    got = match_counts(LINES, RULES, 160.0)
+    assert {k: got[k] for k in ("cycles", "found", "woken_by")} == {"cycles": 3, "found": [3, 2, 1, 2], "woken_by": {}}
+    assert got["marks"] == []  # none asked for
+
+
+def test_marks_and_missing():
+    got = match_counts(LINES, RULES, 160.0, mark_lines=len(LINES))
+    # the second WiFi attempt (line 3) matches but isn't a start: WiFi already started at line 2
+    assert got["marks"] == [[0, 0], [2, 1], [4, 2], [5, 3], [6, 0], [7, 1], [8, 3], [9, 0]]
+    # cycle 2 has no "Connected"; cycle 3 (cut off by the end) has only its boot
+    assert got["missing"] == [[], [[3, 9, 155.0]], [[2, 6, 77.3], [3, 9, 155.0]], [[3, 9, 155.0]]]
+    # only the lines the log shows get marks; missing cycles are listed whatever is shown
+    few = match_counts(LINES, RULES, 160.0, mark_lines=6)
+    assert few["marks"] == [[0, 0], [2, 1], [4, 2], [5, 3]] and few["missing"] == got["missing"]
+
+
+def test_marks_rule_found_out_of_order():
+    # "Connected" before the WiFi attempt: WiFi is found, then Connected isn't (it only looks after WiFi's start)
+    lines = [(0.0, "rst:0x1"), (1.0, "WiFi connected"), (2.0, "Connecting to WiFi (attempt 1/3)"), (3.0, "Going to deep sleep")]
+    got = match_counts(lines, RULES, 10.0, mark_lines=10)
+    assert got["found"] == [1, 1, 0, 1]
+    assert got["marks"] == [[0, 0], [2, 1], [3, 3]]
+    assert got["missing"] == [[], [], [[1, 0, 0.0]], []]
+    # without the WiFi rule, Connected is found at line 1 and Sleep after it
+    rules = [RULES[0], RULES[2], RULES[3]]
+    assert match_counts(lines, rules, 10.0, mark_lines=10)["marks"] == [[0, 0], [1, 1], [3, 2]]
+
+
+def test_missing_is_capped(monkeypatch):
+    import api.phases as ph
+    monkeypatch.setattr(ph, "MISSING_MAX", 2)
+    lines = [(float(i), "rst:0x5") for i in range(5)]
+    got = match_counts(lines, RULES[:2], 5.0)
+    assert got["found"] == [5, 0] and got["missing"][1] == [[1, 0, 0.0], [2, 1, 1.0]]
 
 
 def test_all_wakes_summary_uses_complete_cycles():

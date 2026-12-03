@@ -226,3 +226,28 @@ def test_session_detail_lists_its_logs(monkeypatch):
     r = TestClient(main.app).get("/api/sessions/3/lines", params={"source": "usb", "q": "usb"}).json()
     assert [x["text"] for x in r] == ["usb line"] and r[0]["source"] == "usb"
     assert TestClient(main.app).get("/api/sessions/3/uart").status_code == 404  # gone: no old routes
+
+
+def test_try_rules_marks_lines_as_the_log_shows_them(monkeypatch):
+    """Marks are indices into GET lines from 0 s: a line stamped before the start doesn't count."""
+    s = {**session(), "duration_s": 30.0}
+    lines = [(-0.5, "rst:0x1 early"), (0.0, "boot"), (1.0, "rst:0x5"), (2.0, "work"), (11.0, "rst:0x5"), (12.0, "sleep")]
+
+    async def get_session(sid):
+        return s
+
+    async def main_lines(_):
+        return lines
+    monkeypatch.setattr(main, "get_session", get_session)
+    monkeypatch.setattr(main, "main_lines", main_lines)
+    c = TestClient(main.app)
+    rules = [{"name": "Boot", "pattern": "rst:0x"}, {"name": "Work", "pattern": "work"}]
+    r = c.post("/api/sessions/1/phases/test", json={"rules": rules, "mark_lines": 3})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["cycles"] == 3 and got["found"] == [3, 1]
+    # GET lines shows boot, rst, work, rst, sleep as 0..4: of the first 3, rst (1) and work (2) start phases
+    assert got["marks"] == [[1, 0], [2, 1]]
+    assert got["missing"] == [[], [[1, -1, -0.5], [3, 3, 11.0]]]
+    # without mark_lines (the MCP server, the rules popup): no marks
+    assert c.post("/api/sessions/1/phases/test", json={"rules": rules}).json()["marks"] == []
