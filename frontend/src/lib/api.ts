@@ -540,6 +540,16 @@ export type SessionEvent = {
 
 export type SessionLogLine = { t: number; sample_idx: number | null; wall: string; text: string; source: string };
 
+/** Phase rules tried on a session (unsaved). A line is its index in the main log as sessionLines gives it from 0 s. */
+export type RulesTest = {
+  cycles: number;
+  found: number[];
+  woken_by: Record<string, number>;
+  /** [line, rule]: the lines (of the first markLines) that start a phase, in order. */
+  marks: [number, number][];
+  /** Per rule, the cycles it wasn't found in (at most 200): [cycle number, line and time where the cycle starts]. */
+  missing: [number, number, number][][];
+};
 export type Rule = { name: string; color: string; match: 'contains' | 'regex'; pattern: string; snap: boolean };
 /** A cycle type: begins at a phase, optionally ends at one (before it or including it), must have / may not have
  *  some phases. Phases by name. */
@@ -862,8 +872,9 @@ export const api = {
     }
     return req<Battery>('GET', `/api/sessions/${id}/battery?${p}`, undefined, signal);
   },
-  testRules: (id: number, rules: Rule[], wake_pattern?: string | null) =>
-    req<{ cycles: number; found: number[]; woken_by: Record<string, number> }>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null }),
+  /** Phase rules tried on a session; markLines: the log shows its first this many lines, mark which start a phase. */
+  testRules: (id: number, rules: Rule[], wake_pattern?: string | null, markLines = 0) =>
+    req<RulesTest>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null, mark_lines: markLines }),
   /** Cycle types on a session, with phase rules that needn't be saved yet. */
   testTypes: (id: number, types: CycleType[], rules: Rule[], wake_pattern?: string | null) =>
     req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types, rules, wake_pattern: wake_pattern || null }),

@@ -8,9 +8,10 @@
   import { fmtSessionTime } from '../../lib/format';
   import type { LiveLine } from '../../lib/live.svelte';
   import { freeColor, problemOf, ruleOf, rulesOf, sessionsText, toPatch, type RuleSet } from '../../lib/rules';
+  import { otherColor } from '../../lib/palette';
   import { drafts } from '../../lib/rulesdraft';
-  import LogPanel from '../LogPanel.svelte';
-  import RulesForm from '../RulesForm.svelte';
+  import LogPanel, { type PhaseMark } from '../LogPanel.svelte';
+  import RulesForm, { type Tested } from '../RulesForm.svelte';
   import LoadPreset from './LoadPreset.svelte';
   import SavePreset from './SavePreset.svelte';
 
@@ -122,6 +123,46 @@
   let selected = $state<LiveLine | null>(null);
   const LIMIT = 2000;
 
+  // Which line starts which phase, from the rules as they are now (saved or not), and the phase each line falls in.
+  let tested = $state<Tested | null>(null);
+  let logPanel = $state<ReturnType<typeof LogPanel>>();
+  const marks = $derived.by(() => {
+    const out: (PhaseMark | null)[] = [];
+    const t = tested;
+    if (!t || t.sid !== sid || t.markLines !== lines.length || !lines.length) return out; // not for this log (yet)
+    const starts = new Map(t.marks);
+    let cur: PhaseMark | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const k = starts.get(i);
+      const r = k == null ? null : t.rules[k];
+      if (r) {
+        cur = { color: r.color || otherColor() };
+        out.push({ ...cur, name: r.name || `Phase ${k! + 1}` });
+      } else out.push(cur);
+    }
+    return out;
+  });
+  const phaseOf = (l: LiveLine) => marks[l.seq] ?? null;
+  /** Each rule's start lines in the log, and which one its name showed last. */
+  const startsOf = $derived.by(() => {
+    const m = new Map<number, number[]>();
+    if (!marks.length) return m;
+    for (const [line, k] of tested?.marks ?? []) m.set(k, [...(m.get(k) ?? []), line]);
+    return m;
+  });
+  let lastShown = new Map<number, number>();
+  function showRule(i: number) {
+    const at = startsOf.get(i) ?? [];
+    if (!at.length) {
+      note = tested ? `${set.rules[i]?.name || 'That phase'} doesn't start in the ${lines.length} lines shown.` : '';
+      return;
+    }
+    const next = at.find((x) => x > (lastShown.get(i) ?? -1)) ?? at[0];
+    lastShown.set(i, next);
+    note = '';
+    logPanel?.reveal(next);
+  }
+
   async function loadCycles(id: number | null) {
     cycles = [];
     if (id == null) return;
@@ -138,6 +179,7 @@
     shown = s?.id ?? null;
     lines = [];
     selected = null;
+    lastShown = new Map();
     if (!s) return void (cycles = []);
     logBusy = true;
     void loadCycles(s.id);
@@ -193,7 +235,8 @@
         <button class="btn small ghost" type="button" onclick={() => (confirmFollow = false)}>Cancel</button></div></div>
     {/if}
     {#if view === 'phases'}<p class="intro">A phase starts at the first log line that matches its rule and runs until the next phase starts. The <strong>first rule starts a new cycle</strong>.</p>{/if}
-    {#if loaded}<RulesForm bind:set sessionId={sid} {view} bind:highlight bind:status bind:statusBad inline />{:else}<p class="intro">Loading…</p>{/if}
+    {#if loaded}<RulesForm bind:set sessionId={sid} {view} bind:highlight bind:status bind:statusBad inline markLines={lines.length} bind:tested
+      onjump={(line) => logPanel?.reveal(line)} onrule={showRule} />{:else}<p class="intro">Loading…</p>{/if}
     <div class="foot">
       <span class:error={statusBad} class:muted={!statusBad}>{status}</span>
       {#if dirty && problem}<span class="error">{problem}</span>{:else if dirty}<span class="unsaved">Unsaved changes</span>{:else if note}<span class="muted">{note}</span>{/if}
@@ -205,7 +248,7 @@
 
   <div class="log">
     {#if session}
-      <LogPanel {lines} selected={selected?.seq ?? null} onselect={(l) => (selected = selected?.seq === l.seq ? null : l)} oncontext={(l) => ruleFromLine(l)}
+      <LogPanel bind:this={logPanel} {lines} {phaseOf} selected={selected?.seq ?? null} onselect={(l) => (selected = selected?.seq === l.seq ? null : l)} oncontext={(l) => ruleFromLine(l)}
         timeOf={(l) => fmtSessionTime(l.x ?? 0, 0.5)} follow={false}
         status={logBusy ? 'Loading…' : lines.length >= LIMIT ? `The first ${LIMIT} lines` : `${lines.length} lines`} empty={logBusy ? 'Loading…' : 'No log lines in this session'}>
         {#snippet head()}

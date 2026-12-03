@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import math
 import re
@@ -913,14 +914,23 @@ def types_json(cycles, rules: list[dict], types: list[dict]) -> list[dict]:
 class RulesTestIn(BaseModel):
     rules: list[RuleIn]
     wake_pattern: str | None = None
+    # the log shows the first this many lines of GET lines (from 0 s): mark which of them start a phase
+    mark_lines: int = Field(0, ge=0, le=20000)
 
 
 @app.post("/api/sessions/{sid}/phases/test")
 async def test_rules(sid: int, body: RulesTestIn):
-    """How many cycles each rule matches in this session (no charge calculation; for the rule editor)."""
+    """How many cycles each rule matches in this session (no charge calculation; for the rule editor). With mark_lines:
+    which of the log's first lines start a phase, and per rule the cycles it wasn't found in. A line is its index in
+    the main log as GET lines returns it from 0 s (lines stamped before the start don't count)."""
     s = await get_session(sid)
     rules = check_rules(body.rules)
-    return match_counts(await main_lines(s), rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)))
+    lines = await main_lines(s)
+    before = bisect.bisect_left(lines, 0.0, key=lambda x: x[0])
+    out = match_counts(lines, rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)), before + body.mark_lines)
+    out["marks"] = [[i - before, k] for i, k in out["marks"] if i >= before]
+    out["missing"] = [[[c, i - before, t] for c, i, t in m] for m in out["missing"]]
+    return out
 
 
 async def session_views(sid: int) -> tuple[dict, list, list[dict]]:
