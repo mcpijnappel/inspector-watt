@@ -1,0 +1,143 @@
+{
+  "mcu": "ESP32-C61",
+  "sources": [
+    {
+      "doc": "ESP32-C61 Series Datasheet",
+      "version": "v1.1",
+      "url": "https://documentation.espressif.com/esp32-c61_datasheet_en.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "LED PWM (LEDC)",
+      "count": "6 channels, duty resolution up to 20 bits",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Keeps running while the CPU is in Light-sleep, not in Deep-sleep.",
+      "source": "datasheet v1.1 §4.2.1.6"
+    },
+    {
+      "kind": "uart",
+      "name": "UART",
+      "count": "3 (UART0, UART1, UART2)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "UART0 defaults to U0TXD/U0RXD on GPIO11/GPIO10 (IO MUX, used at boot and in download mode) but can be moved through the GPIO matrix. UART1 and UART2 go on any GPIO. Up to 5 MBaud.",
+      "source": "datasheet v1.1 §4.2.1.1"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI2 (general-purpose SPI)",
+      "count": "1 (SPI0/SPI1 are used for flash/PSRAM)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Master up to 80 MHz, slave up to 60 MHz; 6 chip-select lines (FSPICS0-5). Fast IO MUX pins: FSPICLK GPIO6, FSPIHD GPIO3, FSPIWP GPIO4, FSPICS0 GPIO8 (see §4.2.1.2); FSPICS1-5 only through the GPIO matrix.",
+      "source": "datasheet v1.1 §4.2.1.2"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Master and slave; 100 and 400 kbit/s. No LP I2C on this chip.",
+      "source": "datasheet v1.1 §4.2.1.3"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.1 §4.2.1.4"
+    },
+    {
+      "kind": "usb",
+      "name": "USB Serial/JTAG",
+      "count": "1 (USB 2.0 full speed, device only)",
+      "pins": {
+        "USB_D-": ["GPIO12"],
+        "USB_D+": ["GPIO13"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.1 §4.2.1.5, Table 2-6"
+    },
+    {
+      "kind": "sdio",
+      "name": "SDIO 2.0 slave",
+      "count": "1",
+      "pins": {
+        "CMD": ["GPIO25"],
+        "CLK": ["GPIO26"],
+        "DATA0": ["GPIO27"],
+        "DATA1": ["GPIO28"],
+        "DATA2": ["GPIO22"],
+        "DATA3": ["GPIO23"]
+      },
+      "sleep": false,
+      "notes": "Fixed IO MUX pins.",
+      "source": "datasheet v1.1 §4.2.1.7, Table 2-3"
+    },
+    {
+      "kind": "adc",
+      "name": "SAR ADC (12-bit)",
+      "count": "1 ADC, 4 channels",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "ADC1_CH0-3 on GPIO1, GPIO3, GPIO4, GPIO5.",
+      "source": "datasheet v1.1 §4.2.2.1, Table 2-6"
+    },
+    {
+      "kind": "comparator",
+      "name": "Analog voltage comparator",
+      "count": "1",
+      "pins": {
+        "ZCD0 (reference)": ["GPIO8"],
+        "ZCD1 (test pad)": ["GPIO9"]
+      },
+      "sleep": false,
+      "notes": "Compares GPIO9 against GPIO8 or against an internal reference (0 to 0.7 × VDD_PST).",
+      "source": "datasheet v1.1 §4.2.2.3, Table 2-6"
+    },
+    {
+      "kind": "timer",
+      "name": "Timer groups (TIMG0, TIMG1)",
+      "count": "2 × 54-bit general-purpose timer (16-bit prescaler)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Each group also holds one main system watchdog.",
+      "source": "datasheet v1.1 §4.1.3.10"
+    },
+    {
+      "kind": "timer",
+      "name": "System timer (SYSTIMER)",
+      "count": "2 × 52-bit counters, 3 comparators",
+      "pins": "none",
+      "sleep": false,
+      "notes": "OS tick / alarms.",
+      "source": "datasheet v1.1 §4.1.3.6"
+    },
+    {
+      "kind": "rtc",
+      "name": "RTC timer",
+      "count": "1 × 46-bit",
+      "pins": "none",
+      "sleep": true,
+      "notes": "Keeps counting in any state; wakes the chip from sleep on a target value.",
+      "source": "datasheet v1.1 §4.1.3.9"
+    },
+    {
+      "kind": "wake",
+      "name": "Deep-sleep wake (LP IO)",
+      "count": "7 pins (LP_GPIO0-6 = GPIO0-6)",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "LP IO MUX only offers LP_GPIO functions here (no LP UART / LP I2C).",
+      "source": "datasheet v1.1 §2.3.2"
+    }
+  ],
+  "gpio_options": {}
+}

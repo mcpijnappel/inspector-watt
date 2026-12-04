@@ -3,8 +3,12 @@
   // right (its chip, power inputs, USB, flash, a read-only pinout and its onboard parts). A dev board with a layout
   // shows its pins as a drawing or the table (Drawing | Table, remembered per browser). Built-ins come from the
   // makers' pinout pages and count as checked; "Add dev board" copies one (ControllerForm, Form | JSON).
-  import { api, type Ctl, type CtlBody, type CtlGpio, type CtlSummary } from '../../lib/api';
-  import { CAN_NAMES, CAUTION, KIND_NAMES, copyOf, flashText, pinCan, powerText, provenance, range, toJson, usbText } from '../../lib/controllers';
+  // Above the pins, the chip's Features panel: pick a feature and the pins that can do it light up in the drawing
+  // and the table (the others dim). Pin rows show what's fixed to the pin, plus its options on a pick-a-few chip;
+  // what any GPIO can do is said once, above the table.
+  import { api, type Ctl, type CtlBody, type CtlGpio, type CtlPin, type CtlSummary } from '../../lib/api';
+  import { FEATURE_KIND_NAMES, KIND_NAMES, anyGpio, chipInfo, copyOf, flashText, litPins, optionIs, pinCan, powerText, provenance, range, toJson, usbText, type FeaturePick } from '../../lib/controllers';
+  import FeaturePanel from '../FeaturePanel.svelte';
   import { bus } from '../../lib/bus.svelte';
   import { pinView } from '../../lib/pinview.svelte';
   import ControllerForm from './ControllerForm.svelte';
@@ -24,6 +28,7 @@
   let copied = $state(false);
   let form = $state<{ id: number | null; start: CtlBody; json?: boolean; copyFrom?: boolean } | null>(null);
   let pinSel = $state<string | null>(null);
+  let featPick = $state<FeaturePick | null>(null);
 
   function remembered(): string {
     try {
@@ -89,6 +94,7 @@
     selected = c.name;
     confirm = null;
     pinSel = null;
+    featPick = null;
   }
   function goto(name: string | null | undefined) {
     const c = list.find((x) => x.name === name);
@@ -96,8 +102,19 @@
   }
 
   const shown = $derived(entry && current && entry.id === current.id ? entry : null);
-  const gpioMap = $derived(new Map<string, CtlGpio>(((shown?.kind === 'mcu' ? shown.body.gpios : shown?.gpios) ?? []).map((g) => [g.name, g])));
-  const allPwm = $derived(gpioMap.size > 0 && [...gpioMap.values()].every((g) => g.can?.includes('pwm') || g.can?.includes('input_only')));
+  const chip = $derived(shown?.kind === 'mcu' ? chipInfo(shown.body.gpios, shown.body.features) : chipInfo(shown?.gpios, shown?.features));
+  const lit = $derived(litPins(chip, featPick));
+  const anyLine = $derived(anyGpio(chip));
+  const picked = $derived(featPick ? chip.features[featPick.i] : undefined);
+  /** A lit row's marker: the signal(s) it would be, unless one of its options already says so. */
+  function litText(g: CtlGpio | undefined): string {
+    const sig = g ? lit?.get(g.name) : undefined;
+    if (!g || !sig || !picked) return '';
+    if (sig.length && g.options?.some((o) => optionIs(o, sig))) return '';
+    if (sig.length) return sig.join(', ');
+    return picked.pins === 'any' ? `${FEATURE_KIND_NAMES[picked.kind]} · any GPIO` : picked.name;
+  }
+  const rowGpio = (p: CtlPin) => (p.gpio ? chip.gpios.get(p.gpio) : undefined);
   const changed = (c: CtlSummary) => c.built_in && c.source !== 'built-in';
   const who = (c: CtlSummary) => (c.source === 'agent' ? `an agent${c.agent ? ` (${c.agent})` : ''}` : 'you');
   const host = (u: string | undefined) => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : ''; } catch { return ''; } };
@@ -142,6 +159,28 @@
     entry = c;
   }
 </script>
+
+{#snippet features(pins: CtlPin[] | null, what: string)}
+  {#if chip.features.length}
+    <div>
+      <div class="eyebrow">Features{current?.mcu && current.kind !== 'mcu' ? ` of the ${current.mcu}` : ''}</div>
+      <FeaturePanel {chip} {pins} {what} chipName={current?.mcu ?? current?.name ?? ''} bind:picked={featPick} />
+      <p class="faint small hint">Pick a feature to light up the pins that can do it.</p>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet anyText()}
+  {#if anyLine.length}<p class="small muted anyline">Any GPIO also does: {anyLine.join(', ')}.</p>{/if}
+{/snippet}
+
+{#snippet canDo(p: CtlPin, g: CtlGpio | undefined, noAdc = false)}
+  {@const sig = g ? lit?.get(g.name) : undefined}
+  {@const mark = litText(g)}
+  {#if mark}<span class="can on">{mark}</span>{/if}
+  {#each pinCan(p, chip) as c (c.text)}{#if !(noAdc && c.text === g?.adc)}<span class="can" class:caution={c.caution}>{c.text}</span>{/if}{/each}
+  {#each g?.options ?? [] as o (o)}<span class="can opt" class:on={!!sig?.length && optionIs(o, sig)}>{o}</span>{/each}
+{/snippet}
 
 <div class="s-section">
   <SectionHead title="Controllers" intro="The chips your boards are built on, the modules that carry them and the dev boards on either: pinouts with what each pin can do, power inputs, USB and onboard parts. Built-ins are checked against the makers' pinout pages; a project's controller points at one of them.">
@@ -233,24 +272,26 @@
           </dl>
           {#if b.notes}<p class="small muted notes">{b.notes}</p>{/if}
           {@const lay = shown?.layout}
+          {@render features(b.pins ?? [], 'board')}
           <div class="pins-head">
             <div class="eyebrow">Pins</div>
             <span class="spacer"></span>
             {#if lay}<PinViewSwitch />{/if}
           </div>
           {#if lay && pinView.mode === 'drawing'}
-            <PinDrawing layout={lay} pins={b.pins ?? []} gpios={gpioMap} {allPwm} title={b.footprint || current.name} sub={current.mcu ?? ''} bind:selected={pinSel} />
+            {@render anyText()}
+            <PinDrawing layout={lay} pins={b.pins ?? []} {chip} {lit} title={b.footprint || current.name} sub={current.mcu ?? ''} bind:selected={pinSel} />
             <p class="faint small">{lay.from === 'entry' ? 'Where the pins sit: this entry’s own layout.' : `Where the pins sit: ${lay.source}.`}{lay.usb ? ` Seen from the top, USB ${lay.usb === 'top' || lay.usb === 'bottom' ? `at the ${lay.usb}` : `on the ${lay.usb}`}.` : ''}</p>
           {:else}
+            {@render anyText()}
             <div class="s-tablewrap"><table class="tbl">
               <thead><tr><th>Pin</th><th>GPIO</th><th>Label</th><th>Can do</th></tr></thead>
-              <tbody>{#each b.pins ?? [] as p (p.pin)}<tr class:power={!p.gpio}>
+              <tbody>{#each b.pins ?? [] as p (p.pin)}<tr class:power={!p.gpio} class:lit={!!lit && !!p.gpio && lit.has(p.gpio)} class:dim={!!lit && !(p.gpio && lit.has(p.gpio))}>
                 <td class="mono">{p.pin}</td><td class="mono">{p.gpio ?? '–'}</td><td class="mono small">{p.label ?? ''}</td>
-                <td>{#each pinCan(p, gpioMap, allPwm) as c (c.text)}<span class="can" class:caution={c.caution}>{c.text}</span>{/each}{#if p.notes}<span class="pnote">{p.notes}</span>{/if}</td>
+                <td>{@render canDo(p, rowGpio(p))}{#if p.notes}<span class="pnote">{p.notes}</span>{/if}</td>
               </tr>{/each}</tbody>
             </table></div>
           {/if}
-          {#if allPwm}<p class="faint small">Every GPIO of the {current.mcu} can drive PWM.</p>{/if}
           {#if b.onboard?.length}
             <div><div class="eyebrow">Onboard parts</div>
               <div class="parts">
@@ -273,11 +314,13 @@
           </dl>
           {#if b.notes}<p class="small muted notes">{b.notes}</p>{/if}
           {#if b.pins?.length}
+            {@render features(b.pins, 'module')}
+            {@render anyText()}
             <div class="s-tablewrap"><table class="tbl">
               <thead><tr><th>Pad</th><th>GPIO</th><th>Can do</th></tr></thead>
-              <tbody>{#each b.pins as p (p.pin)}<tr>
+              <tbody>{#each b.pins as p (p.pin)}<tr class:lit={!!lit && !!p.gpio && lit.has(p.gpio)} class:dim={!!lit && !(p.gpio && lit.has(p.gpio))}>
                 <td class="mono">{p.pin}</td><td class="mono">{p.gpio ?? '–'}</td>
-                <td>{#each pinCan(p, gpioMap, allPwm) as c (c.text)}<span class="can" class:caution={c.caution}>{c.text}</span>{/each}</td>
+                <td>{@render canDo(p, rowGpio(p))}</td>
               </tr>{/each}</tbody>
             </table></div>
           {:else}<p class="faint small">The pads aren't in the library yet.</p>{/if}
@@ -289,15 +332,16 @@
             <dt>Built on it</dt><dd>{#each current.used_by as n (n)}<button class="linkbtn chipbtn" type="button" onclick={() => goto(n)}>{n}</button>{:else}<span class="faint">–</span>{/each}</dd>
           </dl>
           {#if b.notes}<p class="small muted notes">{b.notes}</p>{/if}
+          {@render features(null, 'chip')}
+          {@render anyText()}
           <div class="s-tablewrap"><table class="tbl">
             <thead><tr><th>GPIO</th><th>ADC</th><th>Can do</th><th>Notes</th></tr></thead>
-            <tbody>{#each b.gpios ?? [] as g (g.name)}<tr>
+            <tbody>{#each b.gpios ?? [] as g (g.name)}<tr class:lit={!!lit && lit.has(g.name)} class:dim={!!lit && !lit.has(g.name)}>
               <td class="mono">{g.name}</td><td class="mono small">{g.adc ?? ''}</td>
-              <td>{#each g.can ?? [] as c (c)}{#if !(c === 'pwm' && allPwm) && !(c === 'adc' && g.adc)}<span class="can" class:caution={CAUTION.has(c)}>{CAN_NAMES[c]}</span>{/if}{/each}</td>
+              <td>{@render canDo({ pin: g.name, gpio: g.name }, g, true)}</td>
               <td class="small muted">{g.notes ?? ''}</td>
             </tr>{/each}</tbody>
           </table></div>
-          {#if allPwm}<p class="faint small">Every GPIO can drive PWM.</p>{/if}
         {/if}
       {/if}
     </div>
@@ -345,6 +389,13 @@
   .tbl tr.power td { color: var(--faint); }
   .can { display: inline-block; font-size: var(--fs-small); padding: 0 6px; margin: 1px 4px 1px 0; border-radius: var(--r-tag); background: var(--raised); color: var(--muted); white-space: nowrap; }
   .can.caution { background: var(--warn-bg); color: var(--warn); }
+  .can.opt { background: none; border: 1px solid var(--line); font-family: var(--mono); }
+  .can.on { border: 1px solid var(--accent); color: var(--accent); background: var(--sel); font-weight: 600; }
+  /* a picked feature: rows that can do it are tinted and say so (.can.on), the rest fade */
+  .tbl tr.lit td { background: var(--sel); }
+  .tbl tr.dim td { opacity: 0.45; }
+  .anyline, .hint { margin: 0; }
+  .hint { margin-top: 4px; }
   .pnote { display: block; color: var(--faint); font-size: var(--fs-small); }
   .pins-head { display: flex; align-items: center; gap: 8px; }
   .pins-head .eyebrow { margin-bottom: 0; }
@@ -356,6 +407,11 @@
   .part .pnote { flex-basis: 100%; }
   .mono { font-family: var(--mono); }
   .small { font-size: var(--fs-small); }
+  @media (max-width: 560px) {
+    /* a phone: the pin table's chips wrap instead of running off the edge */
+    .tbl .can { white-space: normal; overflow-wrap: anywhere; }
+    .tbl td, .tbl th { padding: 5px 6px; }
+  }
   @media (max-width: 760px) {
     .lib { grid-template-columns: minmax(0, 1fr); }
     .tree { border-right: 0; border-bottom: 1px solid var(--line); }

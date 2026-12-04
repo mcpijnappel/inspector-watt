@@ -1,0 +1,402 @@
+{
+  "mcu": "STM32C5A3",
+  "sources": [
+    {
+      "doc": "STM32C5Axxx Datasheet",
+      "version": "DS15137 Rev 3 (August 2026)",
+      "url": "https://www.st.com/resource/en/datasheet/stm32c5a3cg.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "TIM1 / TIM8 (advanced-control)",
+      "count": "2 × 16-bit, 4 capture/compare channels on pins + complementary outputs with dead time (7 channels internally, 5-7 compare only)",
+      "pins": {
+        "TIM1_BKIN": ["PA6", "PB12"],
+        "TIM1_CH1": ["PA8"],
+        "TIM1_CH1N": ["PA7", "PB13"],
+        "TIM1_CH2": ["PA9"],
+        "TIM1_CH2N": ["PB0", "PB14", "PA15"],
+        "TIM1_CH3": ["PA5", "PA10"],
+        "TIM1_CH3N": ["PB1", "PB15"],
+        "TIM1_CH4": ["PA11"],
+        "TIM1_ETR": ["PA12"],
+        "TIM8_BKIN": ["PA1", "PA6"],
+        "TIM8_BKIN2": ["PA8"],
+        "TIM8_CH1": ["PB10", "PB3"],
+        "TIM8_CH1N": ["PA5", "PA7"],
+        "TIM8_CH2": ["PB13", "PB4"],
+        "TIM8_CH2N": ["PB0", "PB14", "PA9"],
+        "TIM8_CH3": ["PB12", "PB5"],
+        "TIM8_CH3N": ["PB1", "PB15"],
+        "TIM8_CH4": ["PB6"],
+        "TIM8_CH4N": ["PB2", "PA15"],
+        "TIM8_ETR": ["PA0"]
+      },
+      "sleep": false,
+      "notes": "Break inputs BKIN/BKIN2, external trigger ETR.",
+      "source": "DS15137 Rev 3 (August 2026) Table 7, §3.26.1, Table 14"
+    },
+    {
+      "kind": "pwm",
+      "name": "TIM2 / TIM3 / TIM4 / TIM5 (general-purpose, 32-bit)",
+      "count": "4 × 32-bit, 4 capture/compare channels each",
+      "pins": {
+        "TIM2_CH1": ["PA0", "PA5", "PA15"],
+        "TIM2_CH2": ["PA1", "PB3"],
+        "TIM2_CH3": ["PA2", "PB10"],
+        "TIM2_CH4": ["PA3", "PA8"],
+        "TIM2_ETR": ["PA0", "PA5", "PA15"],
+        "TIM3_CH1": ["PA6", "PB4"],
+        "TIM3_CH2": ["PA7", "PB5"],
+        "TIM3_CH3": ["PA3", "PB0"],
+        "TIM3_CH4": ["PA4", "PB1"],
+        "TIM4_CH1": ["PB6"],
+        "TIM4_CH2": ["PB7"],
+        "TIM4_CH3": ["PB8"],
+        "TIM4_CH4": ["PB9"],
+        "TIM5_CH1": ["PA0"],
+        "TIM5_CH2": ["PA1"],
+        "TIM5_CH3": ["PA2", "PB3"],
+        "TIM5_CH4": ["PA3", "PA8"],
+        "TIM5_ETR": ["PA4", "PA9"]
+      },
+      "sleep": false,
+      "notes": "Input capture, output compare, PWM, encoder.",
+      "source": "DS15137 Rev 3 (August 2026) Table 7, Table 14"
+    },
+    {
+      "kind": "pwm",
+      "name": "TIM12 / TIM15 / TIM16 / TIM17 (general-purpose, 16-bit)",
+      "count": "TIM12: 2 ch (up only); TIM15: 2 ch + 1 complementary; TIM16, TIM17: 1 ch each",
+      "pins": {
+        "TIM12_CH1": ["PC14", "PB14"],
+        "TIM12_CH2": ["PB15", "PC15"],
+        "TIM15_BKIN": ["PA0"],
+        "TIM15_CH1": ["PA2", "PA7"],
+        "TIM15_CH1N": ["PA1", "PA9"],
+        "TIM15_CH2": ["PA3", "PA8"],
+        "TIM16_BKIN": ["PB4"],
+        "TIM16_CH1": ["PB7"],
+        "TIM16_CH1N": ["PB6"],
+        "TIM17_BKIN": ["PB5"],
+        "TIM17_CH1": ["PB8"],
+        "TIM17_CH1N": ["PB7", "PH2"]
+      },
+      "sleep": false,
+      "notes": "TIM16/TIM17 also show CH1N outputs in Table 14.",
+      "source": "DS15137 Rev 3 (August 2026) Table 7, Table 14"
+    },
+    {
+      "kind": "capture",
+      "name": "Timer input capture",
+      "count": "on every TIM1-5, 8, 12, 15-17 capture/compare channel (not TIM1/8 channels 5-7)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Same pins as the TIMx_CHy signals above.",
+      "source": "DS15137 Rev 3 (August 2026) Table 7, §3.26.1"
+    },
+    {
+      "kind": "timer",
+      "name": "TIM6 / TIM7 (basic)",
+      "count": "2 × 16-bit, no channels",
+      "pins": "none",
+      "sleep": false,
+      "notes": "",
+      "source": "DS15137 Rev 3 (August 2026) Table 1, Table 7"
+    },
+    {
+      "kind": "timer",
+      "name": "LPTIM1 (low-power timer)",
+      "count": "1 × 16-bit",
+      "pins": {
+        "LPTIM1_CH1": ["PB2", "PB13"],
+        "LPTIM1_CH2": ["PB4"],
+        "LPTIM1_ETR": ["PA15"],
+        "LPTIM1_IN1": ["PA1", "PB10"],
+        "LPTIM1_IN2": ["PE2", "PA2", "PH2"]
+      },
+      "sleep": true,
+      "notes": "Available in Stop mode.",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 1, Table 14"
+    },
+    {
+      "kind": "rtc",
+      "name": "RTC",
+      "count": "1, hardware calendar, alarms, calibration",
+      "pins": {
+        "RTC_OUT1 / RTC_TS": ["PC13"],
+        "OSC32_IN": ["PC14"],
+        "OSC32_OUT": ["PC15"]
+      },
+      "sleep": true,
+      "notes": "32.768 kHz LSE on PC14 / PC15.",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 13; Table 1 checked 2026-12-04"
+    },
+    {
+      "kind": "uart",
+      "name": "USART1-3 / UART4, 5, 7 / LPUART1",
+      "count": "3 USART, 3 UART and 1 LPUART on the 48-pin package (Table 1)",
+      "pins": {
+        "LPUART1_CTS": ["PA7", "PA11", "PB4"],
+        "LPUART1_RTS": ["PA6", "PA12", "PB5"],
+        "LPUART1_RX": ["PA2", "PB13", "PA10", "PB7"],
+        "LPUART1_TX": ["PA3", "PA9", "PB3", "PB6"],
+        "UART4_CTS": ["PB0", "PB15"],
+        "UART4_RTS": ["PB14", "PA15"],
+        "UART4_RX": ["PA1", "PA11", "PB8"],
+        "UART4_TX": ["PA0", "PA12", "PB9"],
+        "UART5_CTS": ["PB4"],
+        "UART5_RTS": ["PB3"],
+        "UART5_RX": ["PB12", "PB15", "PB5"],
+        "UART5_TX": ["PB13", "PB6"],
+        "UART7_RX": ["PA8"],
+        "UART7_TX": ["PA10"],
+        "USART1_CK": ["PA8"],
+        "USART1_CTS": ["PA5", "PA11"],
+        "USART1_NSS": ["PA5", "PA11"],
+        "USART1_RTS": ["PA12"],
+        "USART1_RX": ["PA7", "PB15", "PA10", "PB7"],
+        "USART1_TX": ["PA6", "PB14", "PA9", "PA15", "PB6"],
+        "USART2_CK": ["PA4", "PA15"],
+        "USART2_CTS": ["PA0"],
+        "USART2_NSS": ["PA0"],
+        "USART2_RTS": ["PA1"],
+        "USART2_RX": ["PA3", "PA12"],
+        "USART2_TX": ["PA2", "PB0", "PA11"],
+        "USART3_CK": ["PB12", "PB5"],
+        "USART3_CTS": ["PB13", "PB6"],
+        "USART3_NSS": ["PB13", "PB6"],
+        "USART3_RTS": ["PB14", "PB7"],
+        "USART3_RX": ["PB1", "PB4"],
+        "USART3_TX": ["PB10", "PB3"]
+      },
+      "sleep": false,
+      "notes": "USARTs do ISO7816, LIN, IrDA, modem control and synchronous SPI.",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 1, Table 14; Table 1 checked 2026-12-04"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI1-3 (with I2S)",
+      "count": "3",
+      "pins": {
+        "I2S1_CK": ["PA5", "PB3"],
+        "I2S1_SDI": ["PA6", "PB4"],
+        "I2S1_SDO": ["PA7", "PB15", "PB5"],
+        "I2S1_WS": ["PA4", "PA15"],
+        "I2S2_CK": ["PA5", "PB2", "PB10", "PB13", "PA9", "PA12"],
+        "I2S2_SDI": ["PA7", "PB14"],
+        "I2S2_SDO": ["PB15", "PA8"],
+        "I2S2_WS": ["PA0", "PA3", "PB1", "PB12", "PA11", "PB4", "PB9"],
+        "I2S3_CK": ["PE2", "PB1", "PB3", "PB7", "PB9"],
+        "I2S3_SDI": ["PB0", "PB4", "PB6"],
+        "I2S3_SDO": ["PA3", "PA4", "PB2", "PB15", "PB5"],
+        "I2S3_WS": ["PA4", "PA15", "PB8"],
+        "SPI1_MISO": ["PA6", "PB4"],
+        "SPI1_MOSI": ["PA7", "PB15", "PB5"],
+        "SPI1_NSS": ["PA4", "PA15"],
+        "SPI1_RDY": ["PB2", "PA8"],
+        "SPI1_SCK": ["PA5", "PB3"],
+        "SPI2_MISO": ["PA7", "PB14"],
+        "SPI2_MOSI": ["PB15", "PA8"],
+        "SPI2_NSS": ["PA0", "PA3", "PB1", "PB12", "PA11", "PB4", "PB9"],
+        "SPI2_RDY": ["PA0"],
+        "SPI2_SCK": ["PA5", "PB2", "PB10", "PB13", "PA9", "PA12"],
+        "SPI3_MISO": ["PB0", "PB4", "PB6"],
+        "SPI3_MOSI": ["PA3", "PA4", "PB2", "PB15", "PB5"],
+        "SPI3_NSS": ["PA4", "PA15", "PB8"],
+        "SPI3_RDY": ["PA0"],
+        "SPI3_SCK": ["PE2", "PB1", "PB3", "PB7", "PB9"]
+      },
+      "sleep": false,
+      "notes": "Full-duplex I2S muxed on the SPIs.",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 1, Table 14"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S (on SPI1-3)",
+      "count": "3, shared with SPI",
+      "pins": {
+        "I2S1_CK": ["PA5", "PB3"],
+        "I2S1_SDI": ["PA6", "PB4"],
+        "I2S1_SDO": ["PA7", "PB15", "PB5"],
+        "I2S1_WS": ["PA4", "PA15"],
+        "I2S2_CK": ["PA5", "PB2", "PB10", "PB13", "PA9", "PA12"],
+        "I2S2_SDI": ["PA7", "PB14"],
+        "I2S2_SDO": ["PB15", "PA8"],
+        "I2S2_WS": ["PA0", "PA3", "PB1", "PB12", "PA11", "PB4", "PB9"],
+        "I2S3_CK": ["PE2", "PB1", "PB3", "PB7", "PB9"],
+        "I2S3_SDI": ["PB0", "PB4", "PB6"],
+        "I2S3_SDO": ["PA3", "PA4", "PB2", "PB15", "PB5"],
+        "I2S3_WS": ["PA4", "PA15", "PB8"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 14"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C1, I2C2 (FM+)",
+      "count": "2",
+      "pins": {
+        "I2C1_SCL": ["PH1", "PA8", "PB6", "PB8"],
+        "I2C1_SDA": ["PH0", "PB7", "PB9"],
+        "I2C1_SMBA": ["PA9", "PB5"],
+        "I2C2_SCL": ["PB10", "PA11", "PB3"],
+        "I2C2_SDA": ["PB12", "PA12", "PB3", "PB4"],
+        "I2C2_SMBA": ["PB13", "PA15"]
+      },
+      "sleep": false,
+      "notes": "SMBus/PMBus.",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 14"
+    },
+    {
+      "kind": "i2c",
+      "name": "I3C1",
+      "count": "1",
+      "pins": {
+        "I3C1_SCL": ["PA9", "PB4", "PB6", "PB8"],
+        "I3C1_SDA": ["PA8", "PB5", "PB7", "PB9"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 14"
+    },
+    {
+      "kind": "can",
+      "name": "FDCAN1, FDCAN2",
+      "count": "2",
+      "pins": {
+        "FDCAN1_RX": ["PC14", "PA11", "PH2", "PB8"],
+        "FDCAN1_TX": ["PC13", "PA12", "PB7", "PB9"],
+        "FDCAN2_RX": ["PB12", "PB5"],
+        "FDCAN2_TX": ["PB13", "PA10", "PB6"]
+      },
+      "sleep": false,
+      "notes": "Needs an external transceiver.",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 14"
+    },
+    {
+      "kind": "usb",
+      "name": "USB 2.0 full speed (host and device)",
+      "count": "1",
+      "pins": {
+        "USB_DM": ["PA11"],
+        "USB_DP": ["PA12"]
+      },
+      "sleep": false,
+      "notes": "USB_SOF on PA8 (AF13).",
+      "source": "DS15137 Rev 3 (August 2026) Table 13, Table 14"
+    },
+    {
+      "kind": "adc",
+      "name": "ADC1-3 (12-bit, up to 2.25 MSPS)",
+      "count": "3 ADCs; 11 external inputs on the 48-pin package",
+      "pins": {
+        "ADC1_IN0": ["PA0"],
+        "ADC1_IN1": ["PA1"],
+        "ADC1_IN2": ["PA2"],
+        "ADC1_IN3": ["PA3"],
+        "ADC1_IN4": ["PA4"],
+        "ADC1_IN5": ["PA5"],
+        "ADC1_IN6": ["PA6"],
+        "ADC1_IN7": ["PA7"],
+        "ADC2_IN0": ["PA0"],
+        "ADC2_IN1": ["PA1"],
+        "ADC2_IN2": ["PA2"],
+        "ADC2_IN3": ["PA3"],
+        "ADC2_IN6": ["PB0"],
+        "ADC2_IN7": ["PB1"],
+        "ADC2_IN8": ["PB2"],
+        "ADC3_IN0": ["PB0"],
+        "ADC3_IN1": ["PB1"],
+        "ADC3_IN2": ["PB2"]
+      },
+      "sleep": false,
+      "notes": "PA0-PA7, PB0-PB2 (Table 13 additional functions).",
+      "source": "DS15137 Rev 3 (August 2026) Features, Table 13"
+    },
+    {
+      "kind": "dac",
+      "name": "DAC1 (12-bit)",
+      "count": "1 channel",
+      "pins": {
+        "DAC1_OUT1": ["PA4"]
+      },
+      "sleep": false,
+      "notes": "DAC1_OUT1 on PA4.",
+      "source": "DS15137 Rev 3 (August 2026) Table 13"
+    },
+    {
+      "kind": "comparator",
+      "name": "COMP1",
+      "count": "1",
+      "pins": {
+        "COMP1_INM2": ["PB1"],
+        "COMP1_INM3": ["PA5"],
+        "COMP1_INP1": ["PA0"],
+        "COMP1_INP2": ["PB0"],
+        "COMP1_INP3": ["PB2"],
+        "COMP1_OUT": ["PA3", "PB1", "PA13"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "DS15137 Rev 3 (August 2026) Table 13, Table 14"
+    },
+    {
+      "kind": "wake",
+      "name": "Wake-up pins (WKUP)",
+      "count": "4 on the 48-pin package",
+      "pins": {
+        "WKUP1": ["PA0"],
+        "WKUP2": ["PA2"],
+        "WKUP4": ["PC13"],
+        "WKUP5": ["PB7"]
+      },
+      "sleep": true,
+      "notes": "Standby wake-up.",
+      "source": "DS15137 Rev 3 (August 2026) Table 1, Table 13"
+    }
+  ],
+  "gpio_options": {
+    "PE2": ["LPTIM1_IN2 (AF1)", "SPI3_SCK/I2S3_CK (AF5)", "XSPI1_IO2 (AF9)"],
+    "PC13": ["FDCAN1_TX (AF9)", "TAMP_IN1", "RTC_OUT1/ RTC_TS", "WKUP4"],
+    "PC14": ["TIM12_CH1 (AF2)", "FDCAN1_RX (AF9)", "OSC32_IN"],
+    "PC15": ["TIM12_CH2 (AF2)", "OSC32_OUT"],
+    "PH0": ["I2C1_SDA (AF4)", "OSC_IN"],
+    "PH1": ["I2C1_SCL (AF4)", "OSC_OUT"],
+    "PA0": ["TIM2_CH1 (AF1)", "TIM5_CH1 (AF2)", "TIM8_ETR (AF3)", "TIM15_BKIN (AF4)", "SPI2_RDY (AF5)", "SPI3_RDY (AF6)", "USART2_CTS/USART2_NSS (AF7)", "UART4_TX (AF8)", "SPI2_NSS/I2S2_WS (AF9)", "XSPI1_IO3 (AF11)", "TIM2_ETR (AF14)", "ADC1_IN0", "ADC2_IN0", "COMP1_INP1", "TAMP_IN2", "WKUP1"],
+    "PA1": ["TIM2_CH2 (AF1)", "TIM5_CH2 (AF2)", "TIM8_BKIN (AF3)", "TIM15_CH1N (AF4)", "LPTIM1_IN1 (AF5)", "USART2_RTS (AF7)", "UART4_RX (AF8)", "XSPI1_IO3 (AF9)", "XSPI1_DQS (AF11)", "ADC1_IN1", "ADC2_IN1", "TAMP_IN3"],
+    "PA2": ["TIM2_CH3 (AF1)", "TIM5_CH3 (AF2)", "LPUART1_RX (AF3)", "TIM15_CH1 (AF4)", "LPTIM1_IN2 (AF5)", "USART2_TX (AF7)", "XSPI1_NCLK (AF11)", "ADC1_IN2", "ADC2_IN2", "TAMP_IN3", "WKUP2"],
+    "PA3": ["TIM2_CH4 (AF1)", "TIM3_CH3 (AF2)", "LPUART1_TX (AF3)", "TIM15_CH2 (AF4)", "SPI2_NSS/I2S2_WS (AF5)", "SPI3_MOSI/I2S3_SDO (AF6)", "USART2_RX (AF7)", "TIM5_CH4 (AF8)", "XSPI1_CLK (AF11)", "COMP1_OUT (AF14)", "ADC1_IN3", "ADC2_IN3"],
+    "PA4": ["TIM3_CH4 (AF2)", "SPI3_MOSI/I2S3_SDO (AF4)", "SPI1_NSS/I2S1_WS (AF5)", "SPI3_NSS/I2S3_WS (AF6)", "USART2_CK (AF7)", "TIM5_ETR (AF8)", "ADC1_IN4", "DAC1_OUT1"],
+    "PA5": ["TIM2_CH1 (AF1)", "TIM1_CH3 (AF2)", "TIM8_CH1N (AF3)", "SPI1_SCK/I2S1_CK (AF5)", "SPI2_SCK/I2S2_CK (AF6)", "USART1_CTS/USART1_NSS (AF7)", "XSPI1_IO1 (AF9)", "XSPI1_NCS1 (AF11)", "TIM2_ETR (AF14)", "ADC1_IN5", "COMP1_INM3"],
+    "PA6": ["TIM1_BKIN (AF1)", "TIM3_CH1 (AF2)", "TIM8_BKIN (AF3)", "SPI1_MISO/I2S1_SDI (AF5)", "USART1_TX (AF7)", "LPUART1_RTS (AF8)", "XSPI1_IO3 (AF9)", "ADC1_IN6"],
+    "PA7": ["TIM1_CH1N (AF1)", "TIM3_CH2 (AF2)", "TIM8_CH1N (AF3)", "TIM15_CH1 (AF4)", "SPI1_MOSI/I2S1_SDO (AF5)", "SPI2_MISO/I2S2_SDI (AF6)", "USART1_RX (AF7)", "LPUART1_CTS (AF8)", "XSPI1_IO2 (AF11)", "ADC1_IN7"],
+    "PB0": ["TIM1_CH2N (AF1)", "TIM3_CH3 (AF2)", "TIM8_CH2N (AF3)", "SPI3_MISO/I2S3_SDI (AF5)", "USART2_TX (AF7)", "UART4_CTS (AF8)", "XSPI1_IO1 (AF11)", "ADC2_IN6", "ADC3_IN0", "COMP1_INP2"],
+    "PB1": ["TIM1_CH3N (AF1)", "TIM3_CH4 (AF2)", "TIM8_CH3N (AF3)", "SPI3_SCK/I2S3_CK (AF4)", "SPI2_NSS/I2S2_WS (AF5)", "USART3_RX (AF7)", "XSPI1_IO0 (AF11)", "COMP1_OUT (AF14)", "ADC2_IN7", "ADC3_IN1", "COMP1_INM2"],
+    "PB2": ["RTC_OUT2 (AF0)", "TIM8_CH4N (AF3)", "SPI1_RDY (AF4)", "LPTIM1_CH1 (AF5)", "SPI2_SCK/I2S2_CK (AF6)", "SPI3_MOSI/I2S3_SDO (AF7)", "XSPI1_CLK (AF9)", "XSPI1_DQS (AF11)", "ADC2_IN8", "ADC3_IN2", "COMP1_INP3", "LSCO"],
+    "PB10": ["TIM2_CH3 (AF1)", "TIM8_CH1 (AF2)", "LPTIM1_IN1 (AF3)", "I2C2_SCL (AF4)", "SPI2_SCK/I2S2_CK (AF5)", "USART3_TX (AF7)", "XSPI1_NCS1 (AF9)"],
+    "PB12": ["TIM1_BKIN (AF1)", "TIM8_CH3 (AF2)", "I2C2_SDA (AF4)", "SPI2_NSS/I2S2_WS (AF5)", "USART3_CK (AF7)", "FDCAN2_RX (AF9)", "XSPI1_NCLK (AF11)", "UART5_RX (AF14)"],
+    "PB13": ["TIM1_CH1N (AF1)", "TIM8_CH2 (AF2)", "LPTIM1_CH1 (AF3)", "I2C2_SMBA (AF4)", "SPI2_SCK/I2S2_CK (AF5)", "USART3_CTS/USART3_NSS (AF7)", "LPUART1_RX (AF8)", "FDCAN2_TX (AF9)", "XSPI1_DQS (AF11)", "UART5_TX (AF14)"],
+    "PB14": ["TIM1_CH2N (AF1)", "TIM12_CH1 (AF2)", "TIM8_CH2N (AF3)", "USART1_TX (AF4)", "SPI2_MISO/I2S2_SDI (AF5)", "USART3_RTS (AF7)", "UART4_RTS (AF8)"],
+    "PB15": ["RTC_REFIN (AF0)", "TIM1_CH3N (AF1)", "TIM12_CH2 (AF2)", "TIM8_CH3N (AF3)", "USART1_RX (AF4)", "SPI2_MOSI/I2S2_SDO (AF5)", "SPI1_MOSI/I2S1_SDO (AF6)", "SPI3_MOSI/I2S3_SDO (AF7)", "UART4_CTS (AF8)", "XSPI1_IO0 (AF9)", "XSPI1_CLK (AF11)", "UART5_RX (AF14)"],
+    "PA8": ["MCO1 (AF0)", "TIM1_CH1 (AF1)", "I3C1_SDA (AF2)", "TIM8_BKIN2 (AF3)", "TIM15_CH2 (AF4)", "SPI1_RDY (AF5)", "SPI2_MOSI/I2S2_SDO (AF6)", "USART1_CK (AF7)", "TIM5_CH4 (AF8)", "I2C1_SCL (AF9)", "UART7_RX (AF10)", "XSPI1_IO6 (AF11)", "USB_SOF (AF13)", "TIM2_CH4 (AF14)"],
+    "PA9": ["MCO2 (AF0)", "TIM1_CH2 (AF1)", "I3C1_SCL (AF2)", "LPUART1_TX (AF3)", "TIM15_CH1N (AF4)", "SPI2_SCK/I2S2_CK (AF5)", "USART1_TX (AF7)", "TIM5_ETR (AF8)", "I2C1_SMBA (AF9)", "XSPI1_IO7 (AF11)", "TIM8_CH2N (AF13)"],
+    "PA10": ["TIM1_CH3 (AF1)", "LPUART1_RX (AF3)", "USART1_RX (AF7)", "FDCAN2_TX (AF9)", "UART7_TX (AF10)", "XSPI1_CLK (AF11)"],
+    "PA11": ["TIM1_CH4 (AF1)", "LPUART1_CTS (AF3)", "USART2_TX (AF4)", "SPI2_NSS/I2S2_WS (AF5)", "UART4_RX (AF6)", "USART1_CTS/USART1_NSS (AF7)", "I2C2_SCL (AF8)", "FDCAN1_RX (AF9)", "XSPI1_NCS2 (AF11)", "USB_DM"],
+    "PA12": ["TIM1_ETR (AF1)", "LPUART1_RTS (AF3)", "USART2_RX (AF4)", "SPI2_SCK/I2S2_CK (AF5)", "UART4_TX (AF6)", "USART1_RTS (AF7)", "I2C2_SDA (AF8)", "FDCAN1_TX (AF9)", "USB_DP"],
+    "PA13": ["JTMS/SWDIO (AF0)", "COMP1_OUT (AF14)"],
+    "PA14": ["JTCK/SWCLK (AF0)"],
+    "PA15": ["JTDI (AF0)", "TIM2_CH1 (AF1)", "TIM1_CH2N (AF2)", "LPTIM1_ETR (AF3)", "I2C2_SMBA (AF4)", "SPI1_NSS/I2S1_WS (AF5)", "SPI3_NSS/I2S3_WS (AF6)", "USART2_CK (AF7)", "UART4_RTS (AF8)", "USART1_TX (AF11)", "TIM8_CH4N (AF13)", "TIM2_ETR (AF14)"],
+    "PB3": ["JTDO/TRACESWO (AF0)", "TIM2_CH2 (AF1)", "TIM5_CH3 (AF3)", "I2C2_SDA (AF4)", "SPI1_SCK/I2S1_CK (AF5)", "SPI3_SCK/I2S3_CK (AF6)", "LPUART1_TX (AF8)", "I2C2_SCL (AF9)", "CRS_SYNC (AF10)", "USART3_TX (AF11)", "TIM8_CH1 (AF13)", "UART5_RTS (AF14)"],
+    "PB4": ["NJTRST (AF0)", "TIM3_CH1 (AF2)", "I3C1_SCL (AF3)", "LPTIM1_CH2 (AF4)", "SPI1_MISO/I2S1_SDI (AF5)", "SPI3_MISO/I2S3_SDI (AF6)", "SPI2_NSS/I2S2_WS (AF7)", "LPUART1_CTS (AF8)", "I2C2_SDA (AF9)", "TIM16_BKIN (AF10)", "USART3_RX (AF11)", "TIM8_CH2 (AF13)", "UART5_CTS (AF14)"],
+    "PB5": ["TIM17_BKIN (AF1)", "TIM3_CH2 (AF2)", "I3C1_SDA (AF3)", "I2C1_SMBA (AF4)", "SPI1_MOSI/I2S1_SDO (AF5)", "SPI3_MOSI/I2S3_SDO (AF7)", "LPUART1_RTS (AF8)", "FDCAN2_RX (AF9)", "USART3_CK (AF11)", "TIM8_CH3 (AF13)", "UART5_RX (AF14)"],
+    "PB6": ["TIM4_CH1 (AF2)", "I3C1_SCL (AF3)", "I2C1_SCL (AF4)", "SPI3_MISO/I2S3_SDI (AF6)", "USART1_TX (AF7)", "LPUART1_TX (AF8)", "FDCAN2_TX (AF9)", "TIM16_CH1N (AF10)", "USART3_CTS/USART3_NSS (AF11)", "TIM8_CH4 (AF13)", "UART5_TX (AF14)"],
+    "PB7": ["TIM17_CH1N (AF1)", "TIM4_CH2 (AF2)", "I3C1_SDA (AF3)", "I2C1_SDA (AF4)", "SPI3_SCK/I2S3_CK (AF6)", "USART1_RX (AF7)", "LPUART1_RX (AF8)", "FDCAN1_TX (AF9)", "TIM16_CH1 (AF10)", "USART3_RTS (AF11)", "WKUP5"],
+    "PH2": ["MCO1 (AF0)", "TIM17_CH1N (AF1)", "LPTIM1_IN2 (AF3)", "FDCAN1_RX (AF9)"],
+    "PB8": ["TIM17_CH1 (AF1)", "TIM4_CH3 (AF2)", "I3C1_SCL (AF3)", "I2C1_SCL (AF4)", "SPI3_NSS/I2S3_WS (AF6)", "UART4_RX (AF8)", "FDCAN1_RX (AF9)", "XSPI1_NCS1 (AF11)"],
+    "PB9": ["TIM4_CH4 (AF2)", "I3C1_SDA (AF3)", "I2C1_SDA (AF4)", "SPI2_NSS/I2S2_WS (AF5)", "SPI3_SCK/I2S3_CK (AF6)", "UART4_TX (AF8)", "FDCAN1_TX (AF9)"]
+  }
+}

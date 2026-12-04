@@ -299,3 +299,87 @@ def test_a_board_can_override_its_mcus_flash_family(db):
     assert (b["flash_family"], b["flash_from"], b["mcu_flash_family"]) == (None, "board", "esp32")
     assert ids(c)["XIAO ESP32C6"]["flash_from"] == "mcu"
     assert controllers.flash_family(controllers.SHIPPED["esp32-c6"], controllers.SHIPPED) == ("esp32", "mcu")
+
+
+FEATURES = [{"kind": "pwm", "name": "LEDC", "count": "6 channels", "pins": "any"},
+            {"kind": "i2c", "name": "LP I2C", "count": "1", "pins": {"SDA": ["GPIO0"], "SCL": ["GPIO1"]}, "sleep": True},
+            {"kind": "timer", "name": "Timer group", "pins": "none"},
+            {"kind": "adc", "name": "SAR ADC", "pins": "per-gpio"}]
+
+
+def test_features_and_options_are_checked():
+    m = controllers.parse({**MCU, "features": FEATURES, "gpios": [{"name": "GPIO0", "options": ["I2C0 SDA", "PWM0 A"]},
+                                                                  {"name": "GPIO1"}]})
+    e = controllers.entry(m)
+    assert e["features"][0] == {"kind": "pwm", "name": "LEDC", "count": "6 channels", "pins": "any"}  # defaults left out
+    assert e["features"][1]["sleep"] is True and e["gpios"][0]["options"] == ["I2C0 SDA", "PWM0 A"]
+    assert "options" not in e["gpios"][1]
+    for bad in ({**MCU, "features": [{**FEATURES[0], "kind": "laser"}]},  # kinds from the fixed list
+                {**MCU, "features": [{**FEATURES[0], "pins": "some"}]},  # any, none, per-gpio or per signal
+                {**MCU, "features": [{**FEATURES[0], "pins": {}}]},
+                {**MCU, "features": [{**FEATURES[0], "pins": {"SDA": []}}]},
+                {**MCU, "features": [{**FEATURES[0], "pins": {"SDA": ["GPIO 0"]}}]},
+                {**MCU, "features": [{**FEATURES[0], "name": ""}]},
+                {**MCU, "gpios": [{"name": "GPIO0", "options": [""]}]},
+                {**MCU, "gpios": [{"name": "GPIO0", "options": ["x" * 49]}]}):
+        with pytest.raises(ValidationError):
+            controllers.parse(bad)
+    # every GPIO a feature names is one of the MCU's
+    with pytest.raises(ValidationError, match=r"not a GPIO of TESTCHIP: LP I2C SCL \(GPIO7\)"):
+        controllers.parse({**MCU, "features": [{**FEATURES[1], "pins": {"SDA": ["GPIO0"], "SCL": ["GPIO7"]}}]})
+
+
+def test_built_in_features():
+    mcus = {c["name"]: c for c in controllers.SHIPPED.values() if c["kind"] == "mcu"}
+    for name, m in mcus.items():
+        have = {g["name"] for g in m["gpios"]}
+        assert name == "EFR32MG24" or m.get("features"), name  # its datasheet couldn't be read yet
+        for f in m.get("features", []):
+            if isinstance(f["pins"], dict):
+                assert {g for gs in f["pins"].values() for g in gs} <= have, (name, f["name"])
+        assert all(g.get("options") for g in m["gpios"]) or not any(g.get("options") for g in m["gpios"]) \
+            or name.startswith("nRF54"), name  # a pick-a-few chip lists every GPIO's options
+    feat = lambda chip, name: next(f for f in mcus[chip]["features"] if f["name"] == name)  # noqa: E731
+    assert feat("ESP32-C6", "Remote control peripheral (RMT)")["count"].startswith("4 channels")
+    assert feat("ESP32-C6", "LP I2C")["pins"] == {"SDA": ["GPIO6"], "SCL": ["GPIO7"]} and feat("ESP32-C6", "LP I2C")["sleep"]
+    assert feat("ESP32-C6", "LED PWM (LEDC)")["pins"] == "any"
+    gpio = lambda chip: {g["name"]: g for g in mcus[chip]["gpios"]}  # noqa: E731
+    assert gpio("RP2040")["GPIO6"]["options"] == ["SPI0 SCK", "UART1 CTS", "I2C1 SDA", "PWM3 A"]
+    # the chip page shows the whole chip: GPIOs the XIAO doesn't wire out are added, with their ADC channel
+    assert len(mcus["SAMD21G18"]["gpios"]) == 38 and gpio("SAMD21G18")["PA03"]["adc"] == "AIN1"
+    assert len(mcus["RA4M1"]["gpios"]) == 36 and gpio("RA4M1")["P013"]["adc"] == "AN008"
+    assert "dac" in gpio("RA4M1")["P014"]["can"]
+    # the spot check's fixes: STM32C5 PC15 parsed, SWD on PA13/PA14, no Ethernet or trace port on 48 pins
+    stm = gpio("STM32C5A3")
+    assert len(stm) == 38 and stm["PC15"]["options"] == ["TIM12_CH2 (AF2)", "OSC32_OUT"]
+    assert stm["PA13"]["options"][0] == "JTMS/SWDIO (AF0)" and stm["PA14"]["options"][0] == "JTCK/SWCLK (AF0)"
+    assert not [o for g in stm.values() for o in g["options"] if o.startswith(("ETH1_", "TRACECLK"))]
+    assert feat("SAMD21G18", "I2C on SERCOM")["pins"]["SDA (PAD0)"] == ["PA08", "PA12", "PA16", "PA22"]
+    # partial chips say what's missing on their page
+    assert "Feature list incomplete" in mcus["nRF54LM20A"]["notes"] and "Feature list incomplete" in mcus["EFR32MG24"]["notes"]
+    # boards didn't change: the XIAO SAMD21 still has its own pins only
+    assert "PA22" not in {p.get("gpio") for p in controllers.SHIPPED["xiao samd21"]["pins"]}
+
+
+def test_features_come_with_a_board_and_restore(db):
+    asyncio.run(controllers.seed(db.q_one, Jsonb))
+    c = TestClient(main.app)
+    xiao = c.get(f"/api/controllers/{ids(c)['XIAO RP2040']['id']}").json()
+    assert [f["name"] for f in xiao["features"]][:2] == ["PWM slices", "PWM input on B pins"]
+    assert next(g for g in xiao["gpios"] if g["name"] == "GPIO26")["options"][0] == "SPI1 SCK"
+    assert c.get(f"/api/controllers/{ids(c)['RP2040']['id']}").json()["features"] is None  # an MCU has them in its body
+    # a person changes a built-in MCU's features: it's theirs until it's put back
+    rp = ids(c)["RP2040"]
+    body = c.get(f"/api/controllers/{rp['id']}").json()["body"]
+    mine = c.put(f"/api/controllers/{rp['id']}", json={**body, "features": body["features"][:1]}).json()
+    assert len(mine["body"]["features"]) == 1 and mine["source"] == "you"
+    assert asyncio.run(controllers.seed(db.q_one, Jsonb)) == 0  # seeding leaves it alone
+    back = c.post(f"/api/controllers/{rp['id']}/restore").json()
+    assert back["body"] == controllers.SHIPPED["rp2040"] and len(back["body"]["features"]) == 14
+    # an agent's edit of features is "by agent, not checked"
+    db.mcp["library"] = True
+    gpios = [{**g, "options": ["I2C0 SDA"]} if g["name"] == "GPIO0" else g for g in body["gpios"]]
+    a = c.put(f"/api/controllers/{rp['id']}", json={**body, "gpios": gpios}, headers=AGENT).json()
+    assert (a["source"], a["checked"]) == ("agent", False) and a["body"]["gpios"][0]["options"] == ["I2C0 SDA"]
+    bad = {**body, "features": [{"kind": "i2c", "name": "I2C", "pins": {"SDA": ["GPIO99"]}}]}
+    assert c.put(f"/api/controllers/{rp['id']}", json=bad, headers=AGENT).status_code == 422

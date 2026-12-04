@@ -1,0 +1,119 @@
+{
+  "mcu": "nRF54LM20A",
+  "sources": [
+    {
+      "doc": "nRF54LM20A | nRF54LM20B Datasheet (HTML rendition, latest)",
+      "version": "v1.0 (May 2026, first release)",
+      "url": "https://docs.nordicsemi.com/bundle/ps_nrf54lm20a/page/keyfeatures_html5.html"
+    }
+  ],
+  "features": [
+    {
+      "kind": "spi",
+      "name": "SPIM00 / SPIS00 (high-speed, MCU domain)",
+      "count": "1",
+      "pins": {
+        "SCK": ["P2.01", "P2.06"],
+        "SDO": ["P2.02", "P2.08"],
+        "SDI": ["P2.04", "P2.09"],
+        "CSN": ["P2.05", "P2.10"],
+        "DCX": ["P2.00", "P2.07"]
+      },
+      "sleep": false,
+      "notes": "Dedicated P2 pins (CSP98 table). Other SPIM/SPIS instances exist but their names/counts weren't read.",
+      "source": "datasheet v1.0 chapters/pin.html-csp98, clock pins"
+    },
+    {
+      "kind": "uart",
+      "name": "UARTE00 (MCU domain)",
+      "count": "1",
+      "pins": {
+        "RXD": ["P2.00", "P2.07"],
+        "TXD": ["P2.02", "P2.08"],
+        "CTS": ["P2.04", "P2.09"],
+        "RTS": ["P2.05", "P2.10"]
+      },
+      "sleep": false,
+      "notes": "Dedicated P2 pins (CSP98 table). Other UARTE instances not read.",
+      "source": "datasheet v1.0 chapters/pin.html-csp98"
+    },
+    {
+      "kind": "other",
+      "name": "Clock pins rule",
+      "count": "",
+      "pins": "none",
+      "sleep": false,
+      "notes": "SPIM/SPIS SCK, TWIM/TWIS SCL, PDM CLK, TDM MCK and SCK must sit on a clock pin. CSP98 clock pins: P0.03, P0.04, P0.06, P0.07, P1.03, P1.04, P1.07, P1.13, P1.14, P1.17, P1.18, P1.23, P1.24, P2.01, P2.06, P3.03, P3.04. Peripherals use GPIOs in their own power domain; a serial peripheral's pins must be on one port.",
+      "source": "datasheet v1.0 chapters/pin.html-clock_pins, pin.html-dedicated_pins, pin.html-csp98"
+    },
+    {
+      "kind": "rtc",
+      "name": "GRTC (global RTC)",
+      "count": "1",
+      "pins": {
+        "PWMOUT": ["P0.03"],
+        "CLKOUT32K": ["P0.04"],
+        "CLKOUTFAST": ["P1.07"]
+      },
+      "sleep": true,
+      "notes": "Dedicated clock and PWM output pins. Width / compare channels not read (nRF54L15: 52-bit, runs in System OFF).",
+      "source": "datasheet v1.0 dedicated pins, pin.html-csp98"
+    },
+    {
+      "kind": "adc",
+      "name": "SAADC",
+      "count": "8 inputs AIN0-7",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "AIN0 P1.00, AIN1 P1.31, AIN2 P1.30, AIN3 P1.29, AIN4 P1.06, AIN5 P1.05, AIN6 P1.04, AIN7 P1.03 (same on all packages); external reference on P1.07.",
+      "source": "datasheet v1.0 pin tables"
+    },
+    {
+      "kind": "other",
+      "name": "NFCT",
+      "count": "1",
+      "pins": {
+        "NFC1": ["P1.01"],
+        "NFC2": ["P1.02"]
+      },
+      "sleep": false,
+      "notes": "NFC antenna pins from reset; disable NFC in NFCT to use them as GPIO.",
+      "source": "datasheet v1.0 dedicated pins, pin tables"
+    },
+    {
+      "kind": "usb",
+      "name": "USBHS (USB 2.0 high speed)",
+      "count": "1",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Dedicated D+ / D- pins plus VBUS, DECUSB, TXRTUNE pins; not GPIOs. Whether VBUS must be powered wasn't read.",
+      "source": "datasheet v1.0 pin.html-csp61 / csp98"
+    },
+    {
+      "kind": "other",
+      "name": "FLPR (RISC-V coprocessor)",
+      "count": "1",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Emulates peripherals such as QSPI on dedicated P2 pins (QSPI SCK P2.01, D0 P2.02, D1 P2.04, D2 P2.03, D3 P2.00, CSN P2.05).",
+      "source": "datasheet v1.0 dedicated pins, pin.html-csp98"
+    }
+  ],
+  "gpio_options": {
+    "P2.00": ["SPIM00 DCX", "UARTE00 RXD", "FLPR QSPI D3"],
+    "P2.01": ["SPIM00 SCK", "SPIS00 SCK", "FLPR QSPI SCK", "clock pin"],
+    "P2.02": ["SPIM00 SDO", "SPIS00 SDO", "UARTE00 TXD", "FLPR QSPI D0"],
+    "P2.03": ["FLPR QSPI D2"],
+    "P2.04": ["SPIM00 SDI", "SPIS00 SDI", "UARTE00 CTS", "FLPR QSPI D1"],
+    "P2.05": ["SPIM00 CSN", "SPIS00 CSN", "UARTE00 RTS", "FLPR QSPI CSN"],
+    "P2.06": ["SPIM00 SCK", "SPIS00 SCK", "TRACECLK", "clock pin"],
+    "P2.07": ["SPIM00 DCX", "UARTE00 RXD", "TRACEDATA0 / SWO"],
+    "P2.08": ["SPIM00 SDO", "SPIS00 SDO", "UARTE00 TXD", "TRACEDATA1"],
+    "P2.09": ["SPIM00 SDI", "SPIS00 SDI", "UARTE00 CTS", "TRACEDATA2"],
+    "P2.10": ["SPIM00 CSN", "SPIS00 CSN", "UARTE00 RTS", "TRACEDATA3"],
+    "P0.03": ["GRTC PWMOUT", "clock pin"],
+    "P0.04": ["GRTC CLKOUT32K", "clock pin"],
+    "P1.07": ["SAADC EXTREF", "GRTC CLKOUTFAST", "clock pin"]
+  },
+  "gaps": ["Read from Nordic's HTML datasheet v1.0 through a web reader; only the pins were read (CSP98 package).", "Not found: the peripheral list and counts (TIMER, PWM, TWIM, SPIM and UARTE other than *00, PDM, TDM, QDEC, COMP), timer widths, which ports wake from System OFF, and whether the USB needs VBUS.", "Only the GPIOs the XIAO nRF54LM20A uses and the dedicated P2 pins are listed."]
+}

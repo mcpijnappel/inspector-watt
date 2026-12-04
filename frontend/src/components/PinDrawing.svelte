@@ -3,16 +3,18 @@
   // left and right edges with the board in between, then top / bottom edges, pads on the back and the pins whose
   // place isn't known ("other pads"). Tap a pin for its GPIO and what it can do. Fits 360 px wide: labels wrap.
   // The Hardware tab's Pins panel passes `label` / `detail` to show a pin's use instead.
+  // With a feature picked in a Features panel (`lit`: the GPIOs that can do it), those pins get a heavy accent edge
+  // and the others are dimmed; the tapped pin's details say which signal it would be.
   import type { Snippet } from 'svelte';
-  import type { CtlGpio, CtlPin, PinLayout } from '../lib/api';
-  import { pinCan } from '../lib/controllers';
+  import type { CtlPin, PinLayout } from '../lib/api';
+  import { chipInfo, optionIs, pinCan, type ChipInfo } from '../lib/controllers';
   import { pickable, pinRows, pinWords, type PinCell } from '../lib/pinlayout';
 
-  let { layout, pins, gpios, allPwm = false, title, sub = '', selected = $bindable(null), label, detail }: {
+  let { layout, pins, chip = chipInfo([], []), lit = null, title, sub = '', selected = $bindable(null), label, detail }: {
     layout: PinLayout;
     pins: CtlPin[];
-    gpios: Map<string, CtlGpio>; // the MCU's GPIOs, for what a pin can do
-    allPwm?: boolean; // every GPIO does PWM: not worth naming per pin
+    chip?: ChipInfo; // the MCU's GPIOs and features, for what a pin can do
+    lit?: Map<string, string[]> | null; // GPIO -> signals that light up (null: nothing picked)
     title: string; // written on the board
     sub?: string;
     selected?: string | null; // the tapped pin's name
@@ -28,13 +30,16 @@
   function pick(c: PinCell) {
     selected = selected === c.name ? null : c.name;
   }
+  const on = (c: PinCell) => !!lit && !!c.pin?.gpio && lit.has(c.pin.gpio);
+  const sigText = (c: PinCell) => (c.pin?.gpio ? (lit?.get(c.pin.gpio) ?? []).join(', ') : '');
 </script>
 
 {#snippet pad(c: PinCell | null)}
   {#if pickable(c)}
-    <button type="button" class="pad" aria-pressed={selected === c.name} onclick={() => pick(c)}>{c.name}</button>
+    <button type="button" class="pad" class:lit={on(c)} class:dim={!!lit && !on(c)} aria-pressed={selected === c.name}
+            aria-label={lit ? `${c.name}, ${on(c) ? `can${sigText(c) ? `: ${sigText(c)}` : ''}` : "can't"}` : undefined} onclick={() => pick(c)}>{c.name}</button>
   {:else if c}
-    <span class="pad free">{c.name}</span>
+    <span class="pad free" class:dim={!!lit}>{c.name}</span>
   {:else}
     <span></span>
   {/if}
@@ -83,7 +88,11 @@
       {#if detail}{@render detail(picked)}{:else}
         {@const p = picked.pin}
         <div class="sel-head"><b class="mono">{p.pin}</b>{#if p.gpio}<span class="mono">{p.gpio}</span>{/if}{#if p.label}<span class="muted">{p.label}</span>{/if}</div>
-        <div>{#each pinCan(p, gpios, allPwm) as c (c.text)}<span class="can" class:caution={c.caution}>{c.text}</span>{:else}<span class="faint small">{p.gpio ? 'a plain GPIO' : 'no GPIO: power, ground or reset'}</span>{/each}</div>
+        {@const g = p.gpio ? chip.gpios.get(p.gpio) : undefined}
+        {@const sig = p.gpio ? lit?.get(p.gpio) : undefined}
+        <div>{#each pinCan(p, chip) as c (c.text)}<span class="can" class:caution={c.caution}>{c.text}</span>{:else}{#if !g?.options?.length}<span class="faint small">{p.gpio ? 'a plain GPIO' : 'no GPIO: power, ground or reset'}</span>{/if}{/each}</div>
+        {#if g?.options?.length}<div>{#each g.options as o (o)}<span class="can opt" class:on={!!sig?.length && optionIs(o, sig)}>{o}</span>{/each}</div>{/if}
+        {#if lit}<p class="small">{sig ? `Can do the picked feature${sig.length ? `: ${sig.join(', ')}` : ''}.` : "Can't do the picked feature."}</p>{/if}
         {#if p.notes}<p class="faint small">{p.notes}</p>{/if}
       {/if}
     {:else}
@@ -130,6 +139,11 @@
   .sel p { margin: 0; }
   .can { display: inline-block; font-size: var(--fs-small); padding: 0 6px; margin: 1px 4px 1px 0; border-radius: var(--r-tag); background: var(--panel); color: var(--muted); white-space: nowrap; }
   .can.caution { background: var(--warn-bg); color: var(--warn); }
+  .can.opt { background: none; border: 1px solid var(--line); font-family: var(--mono); }
+  .can.opt.on { border-color: var(--accent); color: var(--accent); background: var(--sel); }
+  /* a picked feature: the pins that can do it get a heavy accent edge, the rest fade */
+  .pad.lit { border: 2px solid var(--accent); background: var(--sel); color: var(--accent); }
+  .pad.dim { opacity: 0.4; }
   .mono { font-family: var(--mono); }
   .muted { color: var(--muted); }
   .faint { color: var(--faint); }

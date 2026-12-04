@@ -285,6 +285,7 @@ def board_pins(kind: str, body: dict, gpios: list[dict]) -> list[dict]:
                     **({"default": p["default"]} if p.get("default") else {}),
                     **({"notes": p["notes"]} if p.get("notes") else {}),
                     "can": g.get("can") or [], **({"adc": g["adc"]} if g.get("adc") else {}),
+                    **({"options": g["options"]} if g.get("options") else {}),
                     **({"gpio_notes": g["notes"]} if g.get("notes") else {}),
                     **({"onboard": parts[p["gpio"]]} if p.get("gpio") in parts else {})})
     return out
@@ -386,14 +387,17 @@ def view(revision: dict, before: dict | None, controllers: list[tuple[dict, dict
             continue
         if t["kind"] == "generic":
             boards.append({"type_id": None, "name": t["name"], "kind": "generic", "mcu": None, "footprint": "",
-                           "controllers": [c["name"]], "layout": None, "pins": [], "checks": []})
+                           "controllers": [c["name"]], "layout": None, "pins": [], "features": [],
+                           "gpios": [], "checks": []})
             continue
         body = t["body"]
         chip = mcu_of(body)
         bp = board_pins(t["kind"], body, (chip or {}).get("gpios") or [])
         b = {"type_id": t["id"], "name": t["name"], "kind": t["kind"], "mcu": chip["name"] if chip else None,
              "footprint": body.get("footprint", ""), "controllers": [c["name"]],
-             "layout": resolve(body) if t["kind"] == "board" else None, "pins": bp}
+             "layout": resolve(body) if t["kind"] == "board" else None, "pins": bp,
+             # the chip's features and all its GPIOs, so the panel can light up the pins that can do one
+             "features": (chip or {}).get("features") or [], "gpios": (chip or {}).get("gpios") or []}
         b["checks"] = with_fine(board_checks(uses, b), uses) if uses else []
         boards.append(b)
     checks = (map_checks(uses, sensors) if uses else []) + point_checks(uses, points, known_pins(boards))

@@ -7,7 +7,9 @@ document and its version, `datasheet_url` / `url` the copy that was read):
   datasheets (strapping pins, supply range, LP IO in deep sleep); Nordic's nRF52840 product specification (pin
   assignments, aQFN73); Raspberry Pi's RP2040 / RP2350 pages and pico-sdk board headers. Chips the tracker can't flash
   yet (SAMD21, RA4M1, EFR32MG24, nRF54, STM32C5) list the GPIOs their built-in boards use, with what those boards'
-  pages say about them; their full pin tables can be added later.
+  pages say about them; SAMD21, RA4M1 and STM32C5 get the rest of their GPIOs from their datasheets' pin tables.
+- MCU features (peripherals, how many, which pins, deep sleep) and per-GPIO options: chip_features/<mcu>.json, read
+  from the makers' datasheets on 2026-12-03, the pick-a-few pin tables spot-checked on 2026-12-04 (with_features()).
 - Module pads: the module datasheets' "Pin Definitions" tables.
 - Dev boards: the Seeed Studio wiki pin maps (text tables), Espressif's esp-dev-kits user guides (header tables) and
   Raspberry Pi's Pico datasheets.
@@ -17,6 +19,10 @@ VBUS), the field is left out rather than guessed.
 """
 
 from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
 
 # a pin label on the board -> the default bus function it marks
 _LABEL_DEFAULT = {"SDA": "i2c_sda", "SCL": "i2c_scl", "TX": "uart_tx", "RX": "uart_rx", "SCK": "spi_sck",
@@ -455,20 +461,24 @@ GPIO27 pwm wake adc | ADC1
 GPIO28 pwm wake adc | ADC2
 GPIO29 pwm wake adc | ADC3"""
 _NRF52840 = "https://docs.nordicsemi.com/bundle/ps_nrf52840/page/pin.html"
+_FULL_TABLE = ("Every GPIO of the chip, from the datasheet's pin table ({}); what the XIAO's pins say about them is in "
+               "the notes. The tracker can't flash this chip yet.")
 _NO_TABLE = ("Only the GPIOs the built-in boards use are listed, with what those boards' pages say about them; the full "
              "pin table isn't in the library yet. The tracker can't flash this chip yet.")
 
 MCUS += [
     mcu("RP2040", "Raspberry Pi", "rp2", "rp2", "Arm Cortex-M0+, dual core, 133 MHz, USB 1.1",
         _range("GPIO", 0, 25, "pwm wake") + _RP_ADC, mv=None,
-        datasheet="Raspberry Pi microcontroller documentation (silicon.html); pico-sdk board headers",
-        datasheet_url="https://www.raspberrypi.com/documentation/microcontrollers/silicon.html",
+        datasheet="RP2040 Datasheet (release 13); Raspberry Pi microcontroller documentation; pico-sdk board headers",
+        datasheet_url="https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf",
+        url="https://www.raspberrypi.com/documentation/microcontrollers/silicon.html",
         notes="30 GPIOs, 4 of them analogue inputs (GPIO26-29 = ADC0-3). Every GPIO can be a PWM output and can wake "
               "the chip from DORMANT. USB and SWD have their own pins."),
     mcu("RP2350", "Raspberry Pi", "rp2", "rp2", "Arm Cortex-M33 or Hazard3 RISC-V, dual core, 150 MHz, USB 1.1",
         _range("GPIO", 0, 25, "pwm wake") + _RP_ADC, mv=None,
-        datasheet="Raspberry Pi microcontroller documentation (silicon.html); pico-sdk board headers",
-        datasheet_url="https://www.raspberrypi.com/documentation/microcontrollers/silicon.html",
+        datasheet="RP2350 Datasheet (release 9); Raspberry Pi microcontroller documentation; pico-sdk board headers",
+        datasheet_url="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf",
+        url="https://www.raspberrypi.com/documentation/microcontrollers/silicon.html",
         notes="The RP2350A (QFN-60, 30 GPIOs, ADC on GPIO26-29), as on the XIAO RP2350 and Pico 2. The RP2350B "
               "(QFN-80, 48 GPIOs) isn't in the library yet."),
     mcu("nRF52840", "Nordic Semiconductor", "nrf52", None, "Arm Cortex-M4F, 64 MHz, Bluetooth LE + 802.15.4, USB", """
@@ -534,8 +544,9 @@ P2.07
 P2.08
 P2.09
 P2.10
-""", mv=None, datasheet="Seeed Studio XIAO nRF54L15(Sense) pin map",
-        datasheet_url="https://wiki.seeedstudio.com/xiao_nrf54l15_sense_getting_started/", notes=_NO_TABLE),
+""", mv=None, datasheet="nRF54L15 Datasheet v1.0 (features, in part); Seeed Studio XIAO nRF54L15(Sense) pin map",
+        datasheet_url="https://docs.nordicsemi.com/bundle/ps_nrf54l15/page/keyfeatures_html5.html",
+        url="https://wiki.seeedstudio.com/xiao_nrf54l15_sense_getting_started/", notes=_NO_TABLE),
     mcu("nRF54LM20A", "Nordic Semiconductor", "nrf54", None, "Arm Cortex-M33, 128 MHz, Bluetooth LE + 802.15.4, USB", """
 P0.04 | - | GRTC
 P0.05 | - | GRTC
@@ -564,8 +575,9 @@ P1.29 adc | AIN3
 P1.30 adc | AIN2
 P1.31 adc | AIN1
 P3.12
-""", mv=None, datasheet="Seeed Studio XIAO nRF54LM20A pin map",
-        datasheet_url="https://wiki.seeedstudio.com/xiao_nrf54lm20a_getting_started/", notes=_NO_TABLE),
+""", mv=None, datasheet="nRF54LM20A Datasheet v1.0 (pins, in part); Seeed Studio XIAO nRF54LM20A pin map",
+        datasheet_url="https://docs.nordicsemi.com/bundle/ps_nrf54lm20a/page/keyfeatures_html5.html",
+        url="https://wiki.seeedstudio.com/xiao_nrf54lm20a_getting_started/", notes=_NO_TABLE),
     mcu("SAMD21G18", "Microchip", "samd21", None, "Arm Cortex-M0+, 48 MHz, USB", """
 PA02 adc dac | AIN0 | A0, DAC
 PA04 adc | - | A1
@@ -599,8 +611,10 @@ PB10
 PB11
 PB22
 PB23
-""", mv=None, datasheet="Seeed Studio XIAO SAMD21 pin map",
-        datasheet_url="https://wiki.seeedstudio.com/Seeeduino-XIAO/", notes=_NO_TABLE),
+""", mv=None, datasheet="SAM D21/DA1 Family Data Sheet DS40001882L; Seeed Studio XIAO SAMD21 pin map",
+        datasheet_url="https://ww1.microchip.com/downloads/aemDocuments/documents/MCU32/ProductDocuments/DataSheets/"
+                      "SAM-D21-DA1-Family-Data-Sheet-DS40001882.pdf",
+        url="https://wiki.seeedstudio.com/Seeeduino-XIAO/", notes=_FULL_TABLE.format("Table 7-1, the 48-pin SAMD21G")),
     mcu("RA4M1", "Renesas", "ra4m1", None, "Arm Cortex-M4F, 48 MHz, USB (R7FA4M1AB3CNE)", """
 P000 adc | AN000
 P001 adc | AN001
@@ -627,8 +641,9 @@ P400
 P408
 P409
 P500
-""", mv=None, datasheet="Seeed Studio XIAO RA4M1 pin map",
-        datasheet_url="https://wiki.seeedstudio.com/getting_started_xiao_ra4m1/", notes=_NO_TABLE),
+""", mv=None, datasheet="RA4M1 Group Datasheet R01DS0355EJ0110 Rev.1.10; Seeed Studio XIAO RA4M1 pin map",
+        datasheet_url="https://www.renesas.com/en/document/dst/ra4m1-group-datasheet",
+        url="https://wiki.seeedstudio.com/getting_started_xiao_ra4m1/", notes=_FULL_TABLE.format("§1.7, the QFN48")),
     mcu("EFR32MG24", "Silicon Labs", "efr32", None, "Arm Cortex-M33, 78 MHz, Bluetooth LE + 802.15.4 (Matter, Thread, Zigbee)", """
 PA00 adc
 PA03 adc
@@ -685,9 +700,56 @@ PB14
 PB15
 PC13
 PE2
-""", mv=None, datasheet="Seeed Studio XIAO STM32C5 pin map",
-        datasheet_url="https://wiki.seeedstudio.com/xiao_stm32c5_getting_started/", notes=_NO_TABLE),
+""", mv=None, datasheet="STM32C5Axxx Datasheet DS15137 Rev 3; Seeed Studio XIAO STM32C5 pin map",
+        datasheet_url="https://www.st.com/resource/en/datasheet/stm32c5a3cg.pdf",
+        url="https://wiki.seeedstudio.com/xiao_stm32c5_getting_started/",
+        notes=_FULL_TABLE.format("Tables 13 and 14, the 48-pin package") + " No Ethernet or trace port on 48 pins."),
 ]
+
+
+# MCU features -------------------------------------------------------------------------------------------------------
+_FEATURES = Path(__file__).with_name("chip_features")
+_ADC_OPTION = re.compile(r"^(?:ADC )?(AIN\d+|AN\d{3}|ADC\d_IN\d+)$")  # SAMD21 "ADC AIN0", RA4M1 AN000, STM32 ADC1_IN0
+_DAC_OPTION = re.compile(r"^(DAC VOUT|DA\d|DAC\d_OUT\d)$")
+
+
+def _natural(name: str) -> list:
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", name)]
+
+
+def with_features(m: dict) -> dict:
+    """An MCU with its feature list and per-GPIO options from chip_features/<name>.json. GPIOs the options name that
+    the MCU doesn't list yet are added (the chip page shows the whole chip, not only what the built-in boards use),
+    a GPIO whose options name an ADC channel or a DAC output gets that flag, and what the data couldn't confirm
+    ("gaps") goes in the notes."""
+    f = _FEATURES / f"{m['name'].lower()}.json"
+    if not f.exists():
+        return m
+    d = json.loads(f.read_text())
+    options: dict[str, list[str]] = d.get("gpio_options") or {}
+    gpios = {g["name"]: dict(g) for g in m["gpios"]}
+    added = [n for n in options if n not in gpios]
+    for n in added:
+        gpios[n] = {"name": n}
+    for n, opts in options.items():
+        g = gpios[n]
+        g["options"] = opts
+        parts = [x.strip() for o in opts for x in o.split("/")]
+        adc = next((a.group(1) for a in map(_ADC_OPTION.match, parts) if a), None)
+        if adc and not g.get("adc"):
+            g["adc"] = adc
+            g["can"] = [*g.get("can", []), *([] if "adc" in g.get("can", []) else ["adc"])]
+        if any(map(_DAC_OPTION.match, parts)) and "dac" not in g.get("can", []):
+            g["can"] = [*g.get("can", []), "dac"]
+    out = {**m, "gpios": sorted(gpios.values(), key=lambda g: _natural(g["name"])) if added else list(gpios.values())}
+    if d.get("features"):
+        out["features"] = d["features"]
+    if d.get("gaps"):
+        out["notes"] = f"{m.get('notes', '')}\n\nFeature list incomplete: {' '.join(d['gaps'])}".strip()
+    return out
+
+
+MCUS = [with_features(m) for m in MCUS]
 
 
 # modules ------------------------------------------------------------------------------------------------------------

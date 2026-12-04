@@ -1,0 +1,410 @@
+{
+  "mcu": "RA4M1",
+  "sources": [
+    {
+      "doc": "RA4M1 Group Datasheet",
+      "version": "R01DS0355EJ0110 Rev.1.10 (Sep 2023)",
+      "url": "https://www.renesas.com/en/document/dst/ra4m1-group-datasheet"
+    },
+    {
+      "doc": "RA4M1 Group User's Manual: Hardware",
+      "version": "R01UH0887EJ0110 Rev.1.10 (Sep 2023)",
+      "url": "https://www.renesas.com/en/document/mah/renesas-ra4m1-group-users-manual-hardware"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "GPT (General PWM Timer)",
+      "count": "8 channels: GPT320-321 (ch 0-1) 32-bit, GPT162-167 (ch 2-7) 16-bit; 2 I/O pins (GTIOCnA/B) and 2 compare/capture registers per channel",
+      "pins": {
+        "GTIOC0A": ["P213", "P300"],
+        "GTIOC0B": ["P212", "P108"],
+        "GTIOC1A": ["P109"],
+        "GTIOC1B": ["P110", "P104"],
+        "GTIOC2A": ["P103", "P500"],
+        "GTIOC2B": ["P102"],
+        "GTIOC3A": ["P111"],
+        "GTIOC3B": ["P112"],
+        "GTIOC4A": ["P302"],
+        "GTIOC4B": ["P301"],
+        "GTIOC5A": ["P409", "P101"],
+        "GTIOC5B": ["P408", "P100"],
+        "GTIOC6A": ["P400"]
+      },
+      "sleep": false,
+      "notes": "Each channel's A/B pin can be PWM output or input capture; up/down counting, dead time, brushless-DC (UVW) waveforms. On the 48-pin QFN, channels 0-6 reach pins (no GTIOC7). External triggers GTETRGA/B, motor outputs GTOUUP/ULO/VUP/VLO/WUP/WLO, GTIU input.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.6, §1.7; R01UH0887EJ0110 Rev.1.10 Table 22.1"
+    },
+    {
+      "kind": "capture",
+      "name": "GPT input capture",
+      "count": "2 per channel (GTCCRA/B)",
+      "pins": {
+        "GTIOC0A": ["P213", "P300"],
+        "GTIOC0B": ["P212", "P108"],
+        "GTIOC1A": ["P109"],
+        "GTIOC1B": ["P110", "P104"],
+        "GTIOC2A": ["P103", "P500"],
+        "GTIOC2B": ["P102"],
+        "GTIOC3A": ["P111"],
+        "GTIOC3B": ["P112"],
+        "GTIOC4A": ["P302"],
+        "GTIOC4B": ["P301"],
+        "GTIOC5A": ["P409", "P101"],
+        "GTIOC5B": ["P408", "P100"],
+        "GTIOC6A": ["P400"]
+      },
+      "sleep": false,
+      "notes": "Same pins as the PWM outputs.",
+      "source": "R01UH0887EJ0110 Rev.1.10 Table 22.1"
+    },
+    {
+      "kind": "timer",
+      "name": "AGT0-1 (low-power asynchronous timer)",
+      "count": "2 × 16-bit",
+      "pins": {
+        "AGTEE0": ["P101"],
+        "AGTEE1": ["P212"],
+        "AGTIO0": ["P407", "P301", "P100"],
+        "AGTIO1": ["P400"],
+        "AGTO0": ["P102"],
+        "AGTOA0": ["P500"]
+      },
+      "sleep": true,
+      "notes": "Pulse output, pulse-width / period measurement and event counting on AGTIOn; AGT1 underflow is among the Snooze / Software Standby triggers (UM §10).",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.6, §1.7; R01UH0887EJ0110 Rev.1.10 §10"
+    },
+    {
+      "kind": "pulse_counter",
+      "name": "AGT event counter",
+      "count": "2 (one per AGT)",
+      "pins": {
+        "AGTEE0": ["P101"],
+        "AGTEE1": ["P212"],
+        "AGTIO0": ["P407", "P301", "P100"],
+        "AGTIO1": ["P400"]
+      },
+      "sleep": true,
+      "notes": "'counting of external events' on AGTIOn (AGTEEn = event enable).",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.6"
+    },
+    {
+      "kind": "rtc",
+      "name": "RTC",
+      "count": "1, calendar (2000-2099) or binary mode",
+      "pins": {
+        "RTCOUT": ["P407"]
+      },
+      "sleep": true,
+      "notes": "Alarm interrupt can cancel Software Standby; RTCOUT clock output, RTCIC event inputs (none of RTCIC0-2 on the 48-pin QFN). VBATT backup.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.6; R01UH0887EJ0110 Rev.1.10 §10"
+    },
+    {
+      "kind": "uart",
+      "name": "SCI0, SCI1, SCI2, SCI9 (UART / simple SPI / simple I2C)",
+      "count": "4",
+      "pins": {
+        "CTS0_RTS0": ["P407", "P103"],
+        "CTS1_RTS1": ["P408", "P101"],
+        "CTS2_RTS2": ["P110"],
+        "CTS9_RTS9": ["P301", "P108"],
+        "MISO0": ["P206", "P104", "P100"],
+        "MISO1": ["P212"],
+        "MISO2": ["P301"],
+        "MISO9": ["P408", "P110"],
+        "MOSI0": ["P101"],
+        "MOSI1": ["P213"],
+        "MOSI2": ["P302", "P112", "P102"],
+        "MOSI9": ["P409", "P109"],
+        "RXD0": ["P206", "P104", "P100"],
+        "RXD1": ["P212"],
+        "RXD2": ["P301"],
+        "RXD9": ["P408", "P110"],
+        "SCK0": ["P400", "P102"],
+        "SCK1": ["P400", "P109", "P112", "P100"],
+        "SCK2": ["P111"],
+        "SCK9": ["P111"],
+        "SCL0": ["P206", "P104", "P100"],
+        "SCL1": ["P212"],
+        "SCL2": ["P301"],
+        "SCL9": ["P408", "P110"],
+        "SDA0": ["P101"],
+        "SDA1": ["P213"],
+        "SDA2": ["P302", "P112", "P102"],
+        "SDA9": ["P409", "P109"],
+        "SS0": ["P407", "P103"],
+        "SS1": ["P408", "P101"],
+        "SS2": ["P110"],
+        "SS9": ["P301", "P108"],
+        "TXD0": ["P101"],
+        "TXD1": ["P213"],
+        "TXD2": ["P302", "P112", "P102"],
+        "TXD9": ["P409", "P109"]
+      },
+      "sleep": false,
+      "notes": "Each SCI signal sits on a few fixed pins; one pin's TXDn also serves as MOSIn / SDAn and RXDn as MISOn / SCLn.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI0 (A), SPI1 (B)",
+      "count": "2",
+      "pins": {
+        "MISOA": ["P100"],
+        "MISOB": ["P110"],
+        "MOSIA": ["P101"],
+        "MOSIB": ["P109"],
+        "RSPCKA": ["P102"],
+        "RSPCKB": ["P111"],
+        "SSLA0": ["P103"],
+        "SSLA1": ["P104"],
+        "SSLB0": ["P108", "P112"],
+        "SSLB1": ["P206", "P300"],
+        "SSLB2": ["P301"],
+        "SSLB3": ["P407", "P302"]
+      },
+      "sleep": false,
+      "notes": "Suffix A = SPI0, B = SPI1 (pin list naming).",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "i2c",
+      "name": "IIC0, IIC1",
+      "count": "2",
+      "pins": {
+        "SCL0": ["P400", "P408"],
+        "SCL1": ["P100"],
+        "SDA0": ["P407"],
+        "SDA1": ["P206", "P101"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "can",
+      "name": "CAN",
+      "count": "1",
+      "pins": {
+        "CRX0": ["P110", "P102"],
+        "CTX0": ["P109", "P103"]
+      },
+      "sleep": false,
+      "notes": "Needs an external transceiver.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "i2s",
+      "name": "SSIE (serial sound)",
+      "count": "1",
+      "pins": {
+        "AUDIO_CLK": ["P400"],
+        "SSIBCK0": ["P112"]
+      },
+      "sleep": false,
+      "notes": "On the 48-pin QFN only SSIBCK0 (P112) and AUDIO_CLK (P400) reach pins.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "usb",
+      "name": "USBFS (USB 2.0 full speed)",
+      "count": "1",
+      "pins": {
+        "USB_DM": ["P915"],
+        "USB_DP": ["P914"],
+        "USB_EXICEN": ["P409"],
+        "USB_ID": ["P408"],
+        "USB_VBUS": ["P407"],
+        "USB_VBUSEN": ["P206", "P500"]
+      },
+      "sleep": false,
+      "notes": "USB_DP / USB_DM on P914 / P915; VBUS detect on P407.",
+      "source": "R01DS0355EJ0110 Rev.1.10 §1.7"
+    },
+    {
+      "kind": "adc",
+      "name": "ADC14 (14-bit)",
+      "count": "14 channels on the 48-pin parts",
+      "pins": {
+        "AN000": ["P000"],
+        "AN001": ["P001"],
+        "AN002": ["P002"],
+        "AN005": ["P010"],
+        "AN006": ["P011"],
+        "AN007": ["P012"],
+        "AN008": ["P013"],
+        "AN009": ["P014"],
+        "AN010": ["P015"],
+        "AN016": ["P500"],
+        "AN019": ["P103"],
+        "AN020": ["P102"],
+        "AN021": ["P101"],
+        "AN022": ["P100"]
+      },
+      "sleep": false,
+      "notes": "AN000-002, AN005-010, AN016, AN019-022; ADTRG0 trigger in on P102 / P407.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "dac",
+      "name": "DAC12 (12-bit)",
+      "count": "1",
+      "pins": {
+        "DA0": ["P014"]
+      },
+      "sleep": false,
+      "notes": "DA0 on P014.",
+      "source": "R01DS0355EJ0110 Rev.1.10 §1.7"
+    },
+    {
+      "kind": "comparator",
+      "name": "ACMPLP (low-power comparator)",
+      "count": "2 (with 2 internal 8-bit DACs as reference)",
+      "pins": {
+        "CMPIN0": ["P100"],
+        "CMPIN1": ["P102"],
+        "CMPREF0": ["P101"],
+        "CMPREF1": ["P103", "P500"]
+      },
+      "sleep": false,
+      "notes": "VCOUT output on P110.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "other",
+      "name": "OPAMP",
+      "count": "3 on the 48-pin parts",
+      "pins": {
+        "AMP0+": ["P000"],
+        "AMP0-": ["P001"],
+        "AMP0O": ["P002"],
+        "AMP1+": ["P013"],
+        "AMP1-": ["P012"],
+        "AMP2+": ["P011"],
+        "AMP2-": ["P010"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "touch",
+      "name": "CTSU (capacitive touch)",
+      "count": "15 channels on the 48-pin parts",
+      "pins": {
+        "TS01": ["P206"],
+        "TS03": ["P407"],
+        "TS04": ["P408"],
+        "TS05": ["P409"],
+        "TS08": ["P302"],
+        "TS09": ["P301"],
+        "TS10": ["P109"],
+        "TS12": ["P111"],
+        "TS13": ["P104"],
+        "TS20": ["P400"],
+        "TS21": ["P000"],
+        "TS22": ["P001"],
+        "TS28": ["P015"],
+        "TS30": ["P010"],
+        "TS31": ["P011"],
+        "TSCAP": ["P112"]
+      },
+      "sleep": false,
+      "notes": "TSnn pins + TSCAP on P112.",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14, §1.7"
+    },
+    {
+      "kind": "other",
+      "name": "Segment LCD (SLCDC)",
+      "count": "4 com × 21 seg or 8 com × 17 seg on 64/48-pin",
+      "pins": {
+        "CAPH": ["P111"],
+        "CAPL": ["P112"],
+        "COM0": ["P104"],
+        "COM5": ["P301"],
+        "COM6": ["P302"],
+        "SEG01": ["P301"],
+        "SEG02": ["P302"],
+        "SEG04": ["P400"],
+        "SEG09": ["P409"],
+        "SEG10": ["P408"],
+        "SEG11": ["P407"],
+        "SEG12": ["P206"],
+        "SEG23": ["P109"],
+        "SEG24": ["P110"],
+        "SEG34": ["P500"],
+        "VL1": ["P100"],
+        "VL2": ["P101"],
+        "VL3": ["P102"],
+        "VL4": ["P103"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "R01DS0355EJ0110 Rev.1.10 Table 1.14"
+    },
+    {
+      "kind": "wake",
+      "name": "IRQ / key interrupts",
+      "count": "IRQ0-15 (some), KR00-04, NMI",
+      "pins": {
+        "IRQ0": ["P400", "P206"],
+        "IRQ1": ["P104", "P101"],
+        "IRQ15": ["P011"],
+        "IRQ2": ["P213", "P100", "P002"],
+        "IRQ3": ["P212", "P110"],
+        "IRQ4": ["P111"],
+        "IRQ5": ["P302"],
+        "IRQ6": ["P409", "P301", "P000"],
+        "IRQ7": ["P408", "P015", "P001"],
+        "KR00": ["P100"],
+        "KR01": ["P101"],
+        "KR02": ["P102"],
+        "KR03": ["P103"],
+        "KR04": ["P104"],
+        "NMI": ["P200"]
+      },
+      "sleep": true,
+      "notes": "External IRQs can cancel Software Standby.",
+      "source": "R01DS0355EJ0110 Rev.1.10 §1.7; R01UH0887EJ0110 Rev.1.10 §10"
+    }
+  ],
+  "gpio_options": {
+    "P400": ["CACREF", "IRQ0", "AGTIO1", "GTIOC6A", "SCK0", "SCK1", "SCL0", "AUDIO_CLK", "SEG04", "TS20"],
+    "P215": ["XCIN"],
+    "P214": ["XCOUT"],
+    "P213": ["XTAL", "IRQ2", "GTETRGA", "GTIOC0A", "TXD1/MOSI1/SDA1"],
+    "P212": ["EXTAL", "IRQ3", "AGTEE1", "GTETRGB", "GTIOC0B", "RXD1/MISO1/SCL1"],
+    "P409": ["IRQ6", "GTOWUP", "GTIOC5A", "USB_EXICEN", "TXD9/MOSI9/SDA9", "SEG09", "TS05"],
+    "P408": ["IRQ7", "GTOWLO", "GTIOC5B", "USB_ID", "CTS1_RTS1/SS1", "RXD9/MISO9/SCL9", "SCL0", "SEG10", "TS04"],
+    "P407": ["AGTIO0", "RTCOUT", "USB_VBUS", "CTS0_RTS0/SS0", "SDA0", "SSLB3", "ADTRG0", "SEG11", "TS03"],
+    "P915": ["USB_DM"],
+    "P914": ["USB_DP"],
+    "P206": ["IRQ0", "GTIU", "USB_VBUSEN", "RXD0/MISO0/SCL0", "SDA1", "SSLB1", "SEG12", "TS01"],
+    "P201": ["MD"],
+    "P200": ["NMI"],
+    "P302": ["IRQ5", "GTOUUP", "GTIOC4A", "TXD2/MOSI2/SDA2", "SSLB3", "SEG02/COM6", "TS08"],
+    "P301": ["IRQ6", "AGTIO0", "GTOULO", "GTIOC4B", "RXD2/MISO2/SCL2", "CTS9_RTS9/SS9", "SSLB2", "SEG01/COM5", "TS09"],
+    "P300": ["TCK/SWCLK", "GTOUUP", "GTIOC0A", "SSLB1"],
+    "P108": ["TMS/SWDIO", "GTOULO", "GTIOC0B", "CTS9_RTS9/SS9", "SSLB0"],
+    "P109": ["TDO/SWO/CLKOUT", "GTOVUP", "GTIOC1A", "CTX0", "SCK1", "TXD9/MOSI9/SDA9", "MOSIB", "SEG23", "TS10"],
+    "P110": ["TDI", "IRQ3", "GTOVLO", "GTIOC1B", "CRX0", "CTS2_RTS2/SS2", "RXD9/MISO9/SCL9", "MISOB", "VCOUT", "SEG24"],
+    "P111": ["IRQ4", "GTIOC3A", "SCK2", "SCK9", "RSPCKB", "CAPH", "TS12"],
+    "P112": ["GTIOC3B", "TXD2/MOSI2/SDA2", "SCK1", "SSLB0", "SSIBCK0", "CAPL", "TSCAP"],
+    "P104": ["KR04/IRQ1", "GTETRGB", "GTIOC1B", "RXD0/MISO0/SCL0", "SSLA1", "COM0", "TS13"],
+    "P103": ["KR03", "GTOWUP", "GTIOC2A", "CTX0", "CTS0_RTS0/SS0", "SSLA0", "AN019", "CMPREF1", "VL4"],
+    "P102": ["KR02", "AGTO0", "GTOWLO", "GTIOC2B", "CRX0", "SCK0", "TXD2/MOSI2/SDA2", "RSPCKA", "AN020/ADTRG0", "CMPIN1", "VL3"],
+    "P101": ["KR01/IRQ1", "AGTEE0", "GTETRGB", "GTIOC5A", "TXD0/MOSI0/SDA0", "CTS1_RTS1/SS1", "SDA1", "MOSIA", "AN021", "CMPREF0", "VL2"],
+    "P100": ["KR00/IRQ2", "AGTIO0", "GTETRGA", "GTIOC5B", "RXD0/MISO0/SCL0", "SCK1", "SCL1", "MISOA", "AN022", "CMPIN0", "VL1"],
+    "P500": ["AGTOA0", "GTIU", "GTIOC2A", "USB_VBUSEN", "AN016", "CMPREF1", "SEG34"],
+    "P015": ["IRQ7", "AN010", "TS28"],
+    "P014": ["AN009", "DA0"],
+    "P013": ["VREFL", "AN008", "AMP1+"],
+    "P012": ["VREFH", "AN007", "AMP1-"],
+    "P011": ["VREFL0", "IRQ15", "AN006", "AMP2+", "TS31"],
+    "P010": ["VREFH0", "AN005", "AMP2-", "TS30"],
+    "P002": ["IRQ2", "AN002", "AMP0O"],
+    "P001": ["IRQ7", "AN001", "AMP0-", "TS22"],
+    "P000": ["IRQ6", "AN000", "AMP0+", "TS21"]
+  }
+}

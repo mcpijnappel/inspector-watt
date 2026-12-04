@@ -3,6 +3,8 @@ bare chip, shared by every project.
 
 - An MCU lists its GPIOs and what each can do (ADC, PWM, wakes from deep sleep, strapping, USB, JTAG, ...), its
   supply range, and its flash family: which of the tracker's flash backends can program it (esp32, rp2, or none yet).
+  Its features are its peripherals with how many and where they go (any GPIO, no pins, per GPIO, or per signal the
+  GPIOs it can be on); on a chip where a peripheral goes on one of a few pins each GPIO also lists its options.
 - A module (ESP32-C6-WROOM-1, ...) names its MCU, its pads and which GPIO each is, and its supply range.
 - A dev board (XIAO ESP32-C6, ESP32-C6-DevKitC-1, ...) names its module or MCU, and has its pins (pin → GPIO, with the
   label and default bus printed next to it), power inputs with their range (battery pads, 5V pin, 3V3 pin), USB
@@ -63,12 +65,36 @@ class Gpio(BaseModel):
     name: str = Field(pattern=GPIO)
     can: list[Literal[CAN]] = Field(default_factory=list, max_length=len(CAN))  # type: ignore[valid-type]
     adc: str = Field("", max_length=16)  # its ADC channel, e.g. ADC1_CH0 or AIN7
+    # on a chip where a peripheral goes on one of a few pins (RP2040 function select, STM32 alternate functions,
+    # SAMD21 SERCOM pads): what this GPIO can be, as the datasheet's function table writes it ("I2C1 SDA", "PWM3 A")
+    options: list[Annotated[str, Field(min_length=1, max_length=48)]] = Field(default_factory=list, max_length=32)
     notes: str = Field("", max_length=200)
 
     @field_validator("can")
     @classmethod
     def _can(cls, v: list[str]) -> list[str]:
         return [c for c in CAN if c in v]
+
+
+# what a feature of a chip is, for its name in the Features panel and later the pin-map checks
+FEATURE_KINDS = ("pwm", "motor_pwm", "pulse_counter", "capture", "timer", "rtc", "i2c", "spi", "uart", "i2s", "pdm",
+                 "can", "usb", "rmt", "pio", "adc", "dac", "touch", "comparator", "wake", "sdio", "ethernet", "other")
+Signal = Annotated[str, Field(min_length=1, max_length=40)]
+GpioName = Annotated[str, Field(pattern=GPIO)]
+
+
+class Feature(BaseModel):
+    """A peripheral of an MCU and where it can go: "any" GPIO (a GPIO matrix, nRF PSEL), "none" (a timer without
+    pins), "per-gpio" (the GPIOs' own flags say which: ADC, touch, wake, DAC), or per signal the GPIOs it can be on
+    (fixed to one pin, or a few to pick from)."""
+    kind: Literal[FEATURE_KINDS]  # type: ignore[valid-type]
+    name: str = Field(min_length=1, max_length=60)
+    count: str = Field("", max_length=160)  # how many, as the datasheet says it ("6 channels", "2 × 54-bit")
+    pins: Literal["any", "none", "per-gpio"] | Annotated[
+        dict[Signal, Annotated[list[GpioName], Field(min_length=1, max_length=64)]], Field(min_length=1, max_length=80)]
+    sleep: bool = False  # the datasheet says it works in deep sleep / System OFF / Standby
+    notes: str = Field("", max_length=400)
+    source: str = Field("", max_length=120)  # where in the datasheet: version, section, table
 
 
 class Pin(BaseModel):
@@ -151,6 +177,7 @@ class McuIn(Base):
     core: str = Field("", max_length=120)
     voltage: Voltage | None = None
     gpios: list[Gpio] = Field(min_length=1, max_length=200)
+    features: list[Feature] = Field(default_factory=list, max_length=60)
 
     @field_validator("gpios")
     @classmethod
@@ -159,6 +186,17 @@ class McuIn(Base):
         if len(names) != len(set(names)):
             raise ValueError("a GPIO is listed twice")
         return v
+
+    @model_validator(mode="after")
+    def _feature_pins(self):
+        """Every GPIO a feature names must be one of this MCU's."""
+        have = {g.name for g in self.gpios}
+        missing = [f"{f.name} {s} ({g})" for f in self.features if isinstance(f.pins, dict)
+                   for s, gs in f.pins.items() for g in gs if g not in have]
+        if missing:
+            more = f" and {len(missing) - 6} more" if len(missing) > 6 else ""
+            raise ValueError(f"not a GPIO of {self.name}: {', '.join(missing[:6])}{more}")
+        return self
 
 
 class ModuleIn(Base):
@@ -315,13 +353,14 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
                 "built_in": r["name"].lower() in SHIPPED, "used_by": built, "updated_at": r["updated_at"]}
 
     def full(r: dict, rows: list[dict]) -> dict:
-        """One entry with its body, for a module or board its MCU's GPIOs (what each pin can do), and for a board
+        """One entry with its body, for a module or board its MCU's GPIOs and features (what each pin can do), and for a board
         where its pins sit (footprints.resolve; None without a layout)."""
         by_name = names(rows)
         chip = mcu_of(r["body"], by_name)
         module = by_name.get((r["body"].get("based_on") or "").lower()) if r["kind"] == "board" else None
         return {**summary(r, rows), "body": r["body"], "created_at": r["created_at"],
                 "gpios": chip["gpios"] if chip and r["kind"] != "mcu" else None,
+                "features": chip.get("features", []) if chip and r["kind"] != "mcu" else None,
                 "module": module if module and module["kind"] == "module" else None,
                 "layout": resolve(r["body"]), "problems": problems(r["body"], by_name)}
 
