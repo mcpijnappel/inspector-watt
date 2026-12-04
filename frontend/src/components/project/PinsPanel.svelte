@@ -15,7 +15,7 @@
   import { api, type PinCheck, type PinMapView, type PinPoint, type PinUse, type Revision } from '../../lib/api';
   import { anyGpio, chipInfo, litPins, optionIs, pinCan, type FeaturePick } from '../../lib/controllers';
   import { pinWords, type PinCell } from '../../lib/pinlayout';
-  import { byKind, byPlace, checksFor, fromLabels, kindColor, kindText, markFine, pointsOf, pointToSave, sinceText, unchecked, usesOn, warned } from '../../lib/pinmap';
+  import { byKind, byPlace, checksFor, fromLabels, kindColor, kindText, manyBuses, markFine, pointsOf, pointToSave, sinceText, unchecked, usesOn, warned } from '../../lib/pinmap';
   import { pinView } from '../../lib/pinview.svelte';
 
   let { rev }: { rev: Revision } = $props();
@@ -56,6 +56,8 @@
   const checks = $derived(m ? checksFor(m, board) : []);
   const open = $derived(checks.filter((c) => c.fine == null));
   const sorted = $derived(m ? byKind(m.uses) : []);
+  /** The buses with more than bus 1: their uses say which bus ("I2C data · bus 2"). */
+  const many = $derived(manyBuses(m?.uses ?? []));
   const unticked = $derived((m?.uses.filter(unchecked).length ?? 0) + (m?.points.filter(unchecked).length ?? 0));
   const labelled = $derived(board ? fromLabels(board) : []);
   const parts = $derived(new Map(m?.sensors.map((s) => [s.id, s.label]) ?? []));
@@ -131,7 +133,7 @@
     {#if p?.onboard?.length}<dt>On the board</dt><dd>{p.onboard.join(', ')} use{p.onboard.length === 1 ? 's' : ''} it</dd>{/if}
     {#each us as u (u.id)}
       <dt>Use</dt>
-      <dd>{kindText(u)}{#if u.for.length} · for {forText(u.for)}{/if}{#if u.notes} · {u.notes}{/if}{#if unchecked(u)}{' '}<span class="tag warn">by agent, not checked</span>{/if}</dd>
+      <dd>{kindText(u, many)}{#if u.for.length} · for {forText(u.for)}{/if}{#if u.notes} · {u.notes}{/if}{#if unchecked(u)}{' '}<span class="tag warn">by agent, not checked</span>{/if}</dd>
       {#if outside(u.id)}<dt>Outside</dt><dd class="mono">{outside(u.id)}</dd>{/if}
       {#if m?.before}<dt>Compared with {m.before}</dt><dd>{sinceText(u, m.before, rev.name)}</dd>{/if}
     {:else}
@@ -197,7 +199,7 @@
                     <tr class:lit={!!lit && litOn(u.pin)} class:dim={!!lit && !litOn(u.pin)}>
                       <td class="mono">{u.pin}{#if warned(checks, u.pin)}{' '}<span class="wk" title="This pin has a check">⚠</span>{/if}</td>
                       <td><span class="use"><i class="k" style:background={kindColor(u.kind)}></i><b>{u.name}</b></span>{#if unchecked(u)}{' '}<span class="tag warn">by agent, not checked</span>{/if}{#if u.notes}<span class="sub">{u.notes}</span>{/if}</td>
-                      <td>{kindText(u)}</td>
+                      <td>{kindText(u, many)}</td>
                       {#if board}<td class="mono">{p ? (p.gpio ?? '–') : 'not on this board'}{#if lit && litOn(u.pin)}{' '}<span class="tag on">can{lit.get(p?.gpio ?? '')?.length ? `: ${lit.get(p?.gpio ?? '')?.join(', ')}` : ''}</span>{/if}</td>{/if}
                       <td>{forText(u.for) || '–'}</td>
                       {#if points.length}<td class="mono">{outside(u.id) || '–'}</td>{/if}

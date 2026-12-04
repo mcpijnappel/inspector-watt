@@ -6,12 +6,34 @@ import type { PinBoard, PinCheck, PinKind, PinMapView, PinPoint, PinPointView, P
 export const KIND_NAMES: Record<PinKind, string> = {
   i2c_sda: 'I2C data', i2c_scl: 'I2C clock', spi_clk: 'SPI clock', spi_mosi: 'SPI MOSI', spi_miso: 'SPI MISO', spi_cs: 'SPI chip select',
   uart_tx: 'UART out (TX)', uart_rx: 'UART in (RX)', output: 'output', input: 'input', interrupt: 'interrupt', analog: 'analog in', other: 'other',
+  pwm_out: 'PWM out', pulse_in: 'pulse in / counter', i2s_clk: 'I2S clock', i2s_ws: 'I2S word select', i2s_din: 'I2S data in',
+  i2s_dout: 'I2S data out', can_tx: 'CAN TX', can_rx: 'CAN RX',
 };
 
-/** The kinds in the order the table sorts by, grouped: each group one category colour (never alone: the name is next to it). */
+/** The kinds as the editor's picker groups them (the design's table: buses, plain pins, timing, audio, CAN). */
+export const KIND_GROUPS: [string, PinKind[]][] = [
+  ['I2C', ['i2c_sda', 'i2c_scl']], ['SPI', ['spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs']], ['UART', ['uart_tx', 'uart_rx']],
+  ['Plain pins', ['output', 'input', 'interrupt', 'analog', 'other']], ['Timing', ['pwm_out', 'pulse_in']],
+  ['Audio', ['i2s_clk', 'i2s_ws', 'i2s_din', 'i2s_dout']], ['CAN', ['can_tx', 'can_rx']],
+];
+
+/** The kinds with a bus number (1 when there's only one bus), and the bus each belongs to. */
+export const BUS_OF: Partial<Record<PinKind, 'i2c' | 'spi' | 'uart'>> = {
+  i2c_sda: 'i2c', i2c_scl: 'i2c', spi_clk: 'spi', spi_mosi: 'spi', spi_miso: 'spi', spi_cs: 'spi', uart_tx: 'uart', uart_rx: 'uart',
+};
+/** A use's bus number (1 when not stored), or null for a kind without one. */
+export const busNo = (u: Pick<PinUse, 'kind' | 'bus_no'>) => (BUS_OF[u.kind] ? (u.bus_no ?? 1) : null);
+/** The buses that have more than bus 1 (then "bus 2" is worth saying). */
+export function manyBuses(uses: Pick<PinUse, 'kind' | 'bus_no'>[]): Set<string> {
+  return new Set(uses.filter((u) => (busNo(u) ?? 1) !== 1).map((u) => BUS_OF[u.kind]!));
+}
+
+/** The kinds in the order the table sorts by, grouped: each group one category colour (never alone: the name is next
+ *  to it). Six colours for more groups: a newer kind takes the colour of its closest group (CAN with UART, I2S with
+ *  SPI, PWM out with output, pulse in with input). */
 const GROUPS: [PinKind[], number][] = [
-  [['i2c_sda', 'i2c_scl'], 1], [['uart_tx', 'uart_rx'], 2], [['spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs'], 3], [['output'], 4],
-  [['interrupt', 'input'], 5], [['analog', 'other'], 6],
+  [['i2c_sda', 'i2c_scl'], 1], [['uart_tx', 'uart_rx'], 2], [['can_tx', 'can_rx'], 2], [['spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs'], 3],
+  [['i2s_clk', 'i2s_ws', 'i2s_din', 'i2s_dout'], 3], [['output', 'pwm_out'], 4], [['interrupt', 'input', 'pulse_in'], 5], [['analog', 'other'], 6],
 ];
 const ORDER = GROUPS.flatMap(([ks]) => ks);
 
@@ -21,16 +43,20 @@ export function kindColor(k: PinKind): string {
   return `var(--cat-${g ? g[1] : 6})`;
 }
 
-/** The table's rows: by kind of use, then by pin name (D2 before D10). */
-export function byKind<T extends { kind: PinKind; pin: string }>(uses: T[]): T[] {
+/** The table's rows: by kind of use, bus 1 before bus 2, then by pin name (D2 before D10). */
+export function byKind<T extends { kind: PinKind; pin: string; bus_no?: number }>(uses: T[]): T[] {
   const num = (p: string) => Number(p.match(/(\d+)$/)?.[1] ?? NaN);
-  return [...uses].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.pin.replace(/\d+$/, '').localeCompare(b.pin.replace(/\d+$/, ''))
+  const grp = (k: PinKind) => GROUPS.findIndex(([ks]) => ks.includes(k));
+  return [...uses].sort((a, b) => grp(a.kind) - grp(b.kind) || (busNo(a) ?? 0) - (busNo(b) ?? 0) || ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.pin.replace(/\d+$/, '').localeCompare(b.pin.replace(/\d+$/, ''))
     || (num(a.pin) - num(b.pin) || a.pin.localeCompare(b.pin)));
 }
 
-/** What a use's kind says, with whether an interrupt wakes the board. */
-export function kindText(u: Pick<PinUse, 'kind' | 'wake'>): string {
-  return u.kind === 'interrupt' && u.wake ? 'interrupt, wakes' : KIND_NAMES[u.kind];
+/** What a use's kind says, with whether an interrupt wakes the board, and its bus when its kind has more than one
+ *  (`many`: manyBuses() of the map; "I2C data · bus 2"). */
+export function kindText(u: Pick<PinUse, 'kind' | 'wake' | 'bus_no'>, many?: Set<string>): string {
+  const bus = BUS_OF[u.kind];
+  const k = u.kind === 'interrupt' && u.wake ? 'interrupt, wakes' : KIND_NAMES[u.kind];
+  return bus && many?.has(bus) ? `${k} · bus ${u.bus_no ?? 1}` : k;
 }
 
 /** The uses on one pin (more than one is a check). */

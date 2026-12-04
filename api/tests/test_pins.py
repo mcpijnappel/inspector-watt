@@ -178,9 +178,13 @@ def test_checks_for_the_whole_map():
     m = store([{"pin": "D4", "name": "SDA", "kind": "i2c_sda"}, {"pin": "D4", "name": "Sensor power", "kind": "output"}])
     v = view(m, sensors=[*SENSORS, {"id": "s3", "chip": "W25Q", "bus": "spi"}])
     assert [(c["code"], c["level"], c["use"]) for c in v["checks"]] == [
-        ("twice", "warn", m["uses"][1]["id"]), ("no_i2c", "note", None), ("no_spi", "note", None)]
+        ("twice", "warn", m["uses"][1]["id"]), ("bus_line", "warn", m["uses"][0]["id"]), ("no_spi", "note", None)]
     assert v["checks"][0]["message"] == "D4 is used twice: SDA and Sensor power."
-    assert v["checks"][1]["message"] == "The parts list has I2C parts (AS7343, VEML7700), but the map has no SCL."
+    assert v["checks"][1]["message"] == "I2C has SDA (SDA on D4) but no SCL."  # one bus: no "bus 1"
+    # no SDA and no SCL at all: the parts list's note
+    v = view(store([{"pin": "D4", "name": "Sensor power", "kind": "output"}]), sensors=SENSORS)
+    assert [c["message"] for c in v["checks"]] == [
+        "The parts list has I2C parts (AS7343, VEML7700), but the map has no SDA and SCL."]
     # an empty map says nothing, so nothing is checked
     empty = view({})
     assert empty["checks"] == [] and empty["boards"][0]["checks"] == [] and empty["uses"] == []
@@ -195,7 +199,7 @@ def test_controllers_of_one_entry_share_a_board_and_a_generic_board_has_no_pins(
     assert [(b["name"], b["controllers"]) for b in v["boards"]] == [("XIAO ESP32C6", ["C6 #1", "C6 #2"]), ("Generic board", ["G"])]
     assert v["boards"][1]["pins"] == [] and v["boards"][1]["layout"] is None
     assert v["before"] == "Rev A" and {u["status"] for u in v["uses"]} == {"added"}
-    assert v["sensors"][0] == {"id": "s1", "label": "AS7343", "bus": "i2c"}
+    assert v["sensors"][0] == {"id": "s1", "label": "AS7343", "bus": "i2c", "bus_no": 1}
     # a module's pads and a bare chip's GPIOs are pins too
     mod = pins.board_pins("module", LIB["esp32-c6-mini-1"], LIB["esp32-c6"]["gpios"])
     assert {"pin": "12", "gpio": "GPIO0"}.items() <= next(p for p in mod if p["pin"] == "12").items()

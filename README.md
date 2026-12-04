@@ -257,7 +257,13 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
   D8), by the pin's name, so every controller of the revision shares it; the GPIO behind a pin comes per board from
   the controller library. It's checked per board: a pin used twice, a strapping, flash or USB pin, a pin the board's
   own parts use, an analog input without ADC, a wake interrupt on a pin that can't wake, a pin the board lacks, I2C
-  parts but no SDA or SCL. A warning can be marked fine with a reason; it comes back when the pin changes. Against
+  parts but no SDA or SCL. Uses can be bus lines (I2C, SPI, UART, I2S, CAN), plain pins, PWM out or pulse in. An
+  I2C, SPI or UART use has a bus number (1 unless the board has two buses), and an I2C part picks its bus once there
+  are two; the checks go per bus (bus 2 has SDA but no SCL). From the chip's feature list: more PWM outputs or buses
+  than the chip has (only where the datasheet's count is clear), and on a chip where a peripheral goes on one of a few
+  pins (RP2040, STM32, SAMD21, RA4M1) a pin that can't do its use, one bus split over two blocks (I2C0 and I2C1) and
+  two PWM outputs on one slice; on the nRF54, clock lines off a clock pin. The editor's pin picker greys the pins that
+  can't. A warning can be marked fine with a reason; it comes back when the pin changes. Against
   the revision before, a use shows as moved, new or gone. A carrier PCB also lists its **outside points**:
   connector pins and test points (J1-3, TP1) and what each carries (a use, 3V3, GND or a name); one whose signal no
   pin carries is flagged. A dev board on its own has none: its pins are the points. A module or chip on a custom

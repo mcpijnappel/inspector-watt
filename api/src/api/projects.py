@@ -10,7 +10,8 @@
 - A revision has sensors: the parts list. Each has a role ("temperature, humidity"), the part filling it (a chip
   type from the sensor library, or none for a plain part such as a soil probe) and where it sits (I2C main bus or a
   switch port and address, SPI, or no bus). A revision compared with the one before it shows a part replaced,
-  moved or removed. Two chips at one I2C address on the same bus are a clash.
+  moved or removed. Two chips at one I2C address on the same bus are a clash. With two I2C buses in the pin map, an
+  I2C part says which one it's on (bus_no, 1 when not said).
 - A revision has a pin map (migration 025, pins.py): what each pin of its controllers does (SDA on D4), shared by
   all its controllers, with design checks per library entry and the diff against the revision before.
 - Settings resolve project → revision → controller: the project sets the wake threshold, log speed and stream uses; a
@@ -146,6 +147,7 @@ class Sensor(BaseModel):
     chip: str | None = Field(None, max_length=48)  # its chip type in the sensor library; None: a plain part
     bus: Literal[SENSOR_BUSES] = "none"  # type: ignore[valid-type]
     port: int | None = Field(None, ge=0, le=7)  # I2C: behind this switch port; None: the main bus
+    bus_no: int | None = Field(None, ge=1, le=8)  # I2C: which of the pin map's I2C buses (None: 1, the only one)
     address: int | None = Field(None, ge=0x03, le=0x77)  # I2C: 7-bit address
     switch: bool | None = None  # an I2C switch (its writes open ports); None: from its type, or guessed
     notes: str = Field("", max_length=300)
@@ -154,8 +156,8 @@ class Sensor(BaseModel):
     def _where(self):
         if self.bus == "i2c" and self.address is None:
             raise ValueError(f"{self.label()}: an I2C part needs its address")
-        if self.bus != "i2c" and (self.port is not None or self.address is not None or self.switch):
-            raise ValueError(f"{self.label()}: port, address and switch are for I2C parts")
+        if self.bus != "i2c" and (self.port is not None or self.address is not None or self.switch or self.bus_no):
+            raise ValueError(f"{self.label()}: port, address, switch and bus number are for I2C parts")
         return self
 
     def label(self) -> str:
@@ -334,9 +336,10 @@ def check_controller(c: ControllerIn, kind: str, inputs: list[dict], others: lis
 
 # sensors ------------------------------------------------------------------------------------------------------------
 def place(s: dict) -> str:
-    """Where a part sits, for people: "0x44", "port 2 · 0x10", "SPI", "no bus"."""
+    """Where a part sits, for people: "0x44", "port 2 · 0x10", "bus 2 · 0x44", "SPI", "no bus"."""
     if s.get("bus") == "i2c":
-        return f"{'' if s.get('port') is None else f'port {s['port']} · '}0x{s['address']:02X}"
+        on = f"bus {s['bus_no']} · " if (s.get("bus_no") or 1) != 1 else ""
+        return f"{on}{'' if s.get('port') is None else f'port {s['port']} · '}0x{s['address']:02X}"
     return "SPI" if s.get("bus") == "spi" else "no bus"
 
 
@@ -358,6 +361,8 @@ def check_sensors(items: list[Sensor | dict], library_chips: dict[str, dict]) ->
     for p in parts:
         d = p.model_dump(exclude_none=True)
         d["name"], d["role"] = d["name"].strip(), d["role"].strip()
+        if d.get("bus_no") == 1:
+            del d["bus_no"]  # bus 1 is what a part without one is on
         if d.get("chip"):
             t = library_chips.get(d["chip"].lower())
             if t is None:
@@ -383,16 +388,17 @@ def default_role(body: dict) -> str:
 
 def clashes(sensors: list[dict], onboard: list[dict] | None = None) -> list[dict]:
     """Two I2C chips that answer at one address on the same bus: the same port, or one on the main bus and one
-    behind a switch port (both answer while that port is open). onboard: the dev board's own I2C parts (main bus)."""
-    at: dict[int, list[dict]] = {}
+    behind a switch port (both answer while that port is open). Parts on two buses (bus numbers) never clash.
+    onboard: the dev board's own I2C parts (main bus, bus 1)."""
+    at: dict[tuple[int, int], list[dict]] = {}
     for s in sensors:
         if s.get("bus") == "i2c":
-            at.setdefault(s["address"], []).append({"id": s["id"], "label": label(s), "port": s.get("port")})
+            at.setdefault((s.get("bus_no") or 1, s["address"]), []).append({"id": s["id"], "label": label(s), "port": s.get("port")})
     for o in onboard or []:
         if o.get("bus") == "i2c" and o.get("address") is not None:
-            at.setdefault(o["address"], []).append({"id": None, "label": f"{o['name']} (on the board)", "port": None})
+            at.setdefault((1, o["address"]), []).append({"id": None, "label": f"{o['name']} (on the board)", "port": None})
     out = []
-    for addr, xs in sorted(at.items()):
+    for (_, addr), xs in sorted(at.items()):
         for i, a in enumerate(xs):
             for b in xs[i + 1:]:
                 if a["port"] == b["port"]:
@@ -444,9 +450,9 @@ def diff(before: list[dict] | None, now: list[dict]) -> tuple[dict[str, dict], l
 
 def bus_chips(sensors: list[dict]) -> dict:
     """The parts as the Bus panel names chips (busnames.py, busfold.ts): {"m:68": {name, type?, switch?}, "2:16":
-    ..., "spi": ...}. The first part at a place wins."""
+    ..., "spi": ...}. The first part at a place wins, bus 1 first (the analyzer's clips go on bus 1 when there are two)."""
     out: dict[str, dict] = {}
-    for s in sensors:
+    for s in sorted(sensors, key=lambda s: s.get("bus_no") or 1):
         if s.get("bus") == "i2c":
             key = f"{'m' if s.get('port') is None else s['port']}:{s['address']}"
         elif s.get("bus") == "spi":

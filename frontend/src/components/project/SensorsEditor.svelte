@@ -2,7 +2,8 @@
   // The revision's parts list, its editor (SensorsPanel's Edit and Add sensor open it): each part's role, what fills it (a chip
   // from the sensor library, or a plain part such as a soil probe), its name on the board and where it sits. Against
   // the revision before: replaced, moved, added, and what's gone. Two chips at one I2C address are a clash. The Bus
-  // panel names what it decodes from this list.
+  // panel names what it decodes from this list. Once the pin map has a second I2C bus, an I2C part says which bus
+  // it's on (a Bus column; until then every part is on bus 1 and nothing asks).
   import { api, type Revision, type Sensor } from '../../lib/api';
   import { bus } from '../../lib/bus.svelte';
   import { library, onBus } from '../../lib/chips.svelte';
@@ -16,7 +17,7 @@
   const ROLES = ['temperature', 'humidity', 'pressure', 'gas', 'co2', 'light', 'spectral', 'uv', 'infrared', 'acceleration', 'rotation',
     'magnetic', 'distance', 'current', 'voltage', 'power', 'battery', 'analog', 'switch', 'memory', 'clock', 'display', 'soil moisture', 'button'];
   type Where = 'm' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | 'spi' | 'none';
-  type Row = { id?: string; role: string; name: string; chip: string; where: Where; addr: string; switch?: boolean; notes: string };
+  type Row = { id?: string; role: string; name: string; chip: string; where: Where; addr: string; bus: number; switch?: boolean; notes: string };
   const WHERE: { id: Where; label: string }[] = [
     { id: 'm', label: 'I2C main bus' }, ...[0, 1, 2, 3, 4, 5, 6, 7].map((p) => ({ id: String(p) as Where, label: `I2C switch port ${p}` })),
     { id: 'spi', label: 'SPI (chip select)' }, { id: 'none', label: 'no bus' },
@@ -26,17 +27,22 @@
   let rows = $state<Row[]>(add ? [...toRows(rev.sensors), empty()] : toRows(rev.sensors));
   let busy = $state(false);
   let error = $state('');
+  /** The pin map's I2C bus numbers (bus 1 when a use has none). */
+  const i2cBuses = $derived([...new Set((rev.pins?.uses ?? []).filter((u) => u.kind === 'i2c_sda' || u.kind === 'i2c_scl').map((u) => u.bus_no ?? 1))].sort((a, b) => a - b));
+  /** Ask for the bus once the map has two, or a part is on another bus already. */
+  const askBus = $derived(i2cBuses.length > 1 || rows.some((r) => r.bus !== 1));
+  const busChoices = (r: Row) => [...new Set([1, ...i2cBuses, r.bus])].sort((a, b) => a - b);
   $effect(() => library.ensure());
   $effect(() => bus.watch());
 
   function empty(): Row {
-    return { role: '', name: '', chip: '', where: 'm', addr: '', notes: '' };
+    return { role: '', name: '', chip: '', where: 'm', addr: '', bus: 1, notes: '' };
   }
   function toRows(list: Sensor[]): Row[] {
     return list.map((s) => ({
       id: s.id, role: s.role, name: s.name, chip: s.chip ?? '', notes: s.notes ?? '', switch: s.switch,
       where: s.bus === 'i2c' ? (s.port == null ? 'm' : (String(s.port) as Where)) : s.bus === 'spi' ? 'spi' : 'none',
-      addr: s.address != null ? hex(s.address) : '',
+      addr: s.address != null ? hex(s.address) : '', bus: s.bus_no ?? 1,
     }));
   }
   function parseAddr(t: string): number | null {
@@ -74,7 +80,7 @@
       out.push({
         ...(r.id ? { id: r.id } : {}), role: r.role.trim(), name: r.name.trim(), ...(r.chip ? { chip: r.chip } : {}), notes: r.notes,
         bus: i2c ? 'i2c' : r.where === 'spi' ? 'spi' : 'none',
-        ...(i2c ? { address: a!, ...(r.where !== 'm' ? { port: Number(r.where) } : {}), ...(r.switch != null ? { switch: r.switch } : {}) } : {}),
+        ...(i2c ? { address: a!, ...(r.where !== 'm' ? { port: Number(r.where) } : {}), ...(r.switch != null ? { switch: r.switch } : {}), ...(r.bus !== 1 ? { bus_no: r.bus } : {}) } : {}),
       });
     }
     busy = true;
@@ -95,7 +101,7 @@
 <div>
   <div class="s-tablewrap">
     <table class="s-table parts">
-      <thead><tr><th>Role</th><th>Part (sensor library)</th><th>Name on the board</th><th>Where</th><th>Address</th>{#if rev.before}<th>Since {rev.before}</th>{/if}<th>Notes</th><th></th></tr></thead>
+      <thead><tr><th>Role</th><th>Part (sensor library)</th><th>Name on the board</th><th>Where</th>{#if askBus}<th>Bus</th>{/if}<th>Address</th>{#if rev.before}<th>Since {rev.before}</th>{/if}<th>Notes</th><th></th></tr></thead>
       <tbody>
         {#each rows as r, i (i)}
           {@const ch = chipChoices(r)}
@@ -116,6 +122,11 @@
             <td><select class="input sm" bind:value={r.where} onchange={() => (dirty = true)} aria-label="Where">
               {#each WHERE as w (w.id)}<option value={w.id}>{w.label}</option>{/each}
             </select></td>
+            {#if askBus}
+              <td>{#if r.where === 'spi' || r.where === 'none'}<span class="faint">–</span>{:else}<select class="input sm mono bus" value={r.bus} onchange={(e) => { r.bus = Number((e.target as HTMLSelectElement).value); dirty = true; }} aria-label="I2C bus">
+                {#each busChoices(r) as n (n)}<option value={n}>bus {n}</option>{/each}
+              </select>{/if}</td>
+            {/if}
             <td>{#if r.where === 'spi' || r.where === 'none'}<span class="faint">–</span>{:else}<input class="input sm mono addr" bind:value={r.addr} oninput={() => (dirty = true)} aria-label="Address" />{/if}</td>
             {#if rev.before}
               <td class="st">{#if !r.id || dirty && !st}<span class="faint">–</span>{:else if st?.status === 'replaced'}<span class="chg">replaced {st.was}</span>{:else if st?.status === 'moved'}<span class="chg">moved from {st.was}</span>{:else if st?.status === 'added'}<span class="add">added</span>{:else if st}<span class="faint">same</span>{/if}</td>
@@ -124,10 +135,10 @@
             <td><button class="btn small ghost" type="button" aria-label="Remove" onclick={() => { rows.splice(i, 1); dirty = true; }}>×</button></td>
           </tr>
         {:else}
-          <tr><td colspan="8" class="s-empty">No parts yet. Add the sensors and chips on this revision, or let an agent do it from the schematic.</td></tr>
+          <tr><td colspan={askBus ? 9 : 8} class="s-empty">No parts yet. Add the sensors and chips on this revision, or let an agent do it from the schematic.</td></tr>
         {/each}
         {#each rev.removed as g (g.label + g.place)}
-          <tr class="gone"><td>{g.role || '–'}</td><td colspan={rev.before ? 4 : 4}><s>{g.label}</s> <span class="faint">{g.place}</span></td><td><span class="faint">removed in {rev.name}</span></td><td colspan="2"></td></tr>
+          <tr class="gone"><td>{g.role || '–'}</td><td colspan={askBus ? 5 : 4}><s>{g.label}</s> <span class="faint">{g.place}</span></td><td><span class="faint">removed in {rev.name}</span></td><td colspan="2"></td></tr>
         {/each}
       </tbody>
     </table>
@@ -152,6 +163,7 @@
   .sm { min-height: 30px; padding: 0 8px; font-size: var(--fs-body); width: auto; max-width: 100%; }
   .role { width: 190px; }
   .addr { width: 72px; }
+  .bus { width: 80px; }
   tr.clash td { background: var(--warn-bg); }
   tr.gone td { color: var(--faint); }
   .st { white-space: nowrap; font-size: var(--fs-small); }

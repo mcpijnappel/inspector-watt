@@ -658,6 +658,32 @@ def test_pin_map_tools(calls):
     assert "points" not in sent  # uses alone: the points stay as they are
 
 
+def test_pin_map_bus_numbers_and_new_kinds(calls):
+    m = run(server.pin_map())
+    assert m["uses"][0]["bus_no"] == 1  # stored before bus numbers: bus 1
+    assert "bus_no" not in m["uses"][1]  # an output has none
+    ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(
+        clientInfo=SimpleNamespace(name="claude-code", version="2.1")))))
+    r = run(server.set_pin_map(ctx, [server.PinUseEdit(pin="D2", name="SDA2", kind="i2c_sda", bus_no=2),
+                                     server.PinUseEdit(pin="D3", name="Fan tach", kind="pulse_in"),
+                                     server.PinUseEdit(pin="D8", name="Amp data", kind="i2s_dout"),
+                                     server.PinUseEdit(pin="D6", name="CAN TX", kind="can_tx"),
+                                     server.PinUseEdit(id="u1", kind="pwm_out")]))
+    sent, who = STATE["pins_put"]
+    assert [(u["name"], u["kind"], u.get("bus_no")) for u in sent["uses"]] == [
+        ("SDA", "pwm_out", None), ("LED data", "output", None), ("SDA2", "i2c_sda", 2), ("Fan tach", "pulse_in", None),
+        ("Amp data", "i2s_dout", None), ("CAN TX", "can_tx", None)]  # u1 is no bus use any more: no bus number
+    assert [(u["name"], u.get("bus_no")) for u in r["uses"]][2] == ("SDA2", 2)
+    assert {u["by"] for u in r["uses"]} == {f"agent {who}, not checked"}  # agent edits stay "by agent, not checked"
+    with pytest.raises(ValidationError):
+        server.PinUseEdit(pin="D2", name="x", kind="i2c_sda", bus_no=9)
+    # a part says which I2C bus it's on; a part off I2C has none
+    r = run(server.set_project_sensors([server.SensorEdit(id="s1", bus_no=2), server.SensorEdit(id="s2", bus="none"),
+                                        server.SensorEdit(name="Rain gauge", role="rain"), server.SensorEdit(name="Wind", role="wind")]))
+    assert r["sensors"][0]["bus_no"] == 2 and "bus_no" not in r["sensors"][1] and "port" not in r["sensors"][1]
+    assert [x["name"] for x in r["sensors"][2:]] == ["Rain gauge", "Wind"]  # two new parts in one call
+
+
 def test_pin_map_points(calls):
     m = run(server.pin_map())
     assert m["points"] == [{"id": "x1", "at": "J1-3", "group": "J1", "carries": "SDA", "pin": "D4", "by": "you"},
