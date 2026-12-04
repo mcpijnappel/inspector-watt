@@ -91,8 +91,11 @@ library" in Settings → Agents).
 
 Pin map: per revision, what each pin of its controllers does (SDA on D4, Log TX on D6, sensor power on D8), by pin name,
 so all controllers of a revision share it; the GPIO behind a pin and what it can do come per board from the controller
-library. pin_map reads it with the design checks (strapping pins, no ADC, can't wake, a pin the board's own parts use,
-a pin used twice, ...) per board and what moved against the revision before; set_pin_map fills it, e.g. from the
+library. I2C, SPI and UART uses have a bus number (1 unless the board has two buses); an I2C part says its bus
+(set_project_sensors bus_no) once there are two. pin_map reads it with the design checks (strapping pins, no ADC, can't
+wake, a pin the board's own parts use, a pin used twice, a bus missing a line, more buses or PWM outputs than the chip
+has, a pin that can't be that signal on an RP2040 / STM32 / SAMD21 / RA4M1, ...) per board and what moved against the
+revision before; set_pin_map fills it, e.g. from the
 firmware's pin definitions (config.h, platformio.ini), behind the same switch as the sensors. What you save is "by
 agent, not checked" until the user ticks it. The logic analyzer's channels are the bench's, not the map's: never
 change them from a pin map.
@@ -652,6 +655,8 @@ class SensorEdit(BaseModel):
     bus: Literal["i2c", "spi", "none"] | None = Field(None, description="i2c, spi (the logic analyzer's chip select), or "
                                                                         "none (no bus: analog, GPIO)")
     port: int | None = Field(None, ge=0, le=7, description="I2C: the switch port it's behind; leave out for the main bus")
+    bus_no: int | None = Field(None, ge=1, le=8, description="I2C: which of the pin map's I2C buses it's on (the uses' "
+                                                             "bus_no); leave out while the map has one bus (1)")
     address: int | None = Field(None, ge=3, le=0x77, description="I2C: 7-bit address in decimal, e.g. 68 for 0x44")
     switch: bool | None = Field(None, description="I2C: it's an I2C switch (its writes open ports)")
     notes: str | None = None
@@ -681,7 +686,8 @@ async def _revision(project: str | int | None, revision: str | None) -> tuple[di
 
 
 def _part(s: dict) -> dict:
-    return {k: s[k] for k in ("id", "role", "name", "chip", "bus", "port", "address", "switch", "notes", "place", "status", "was")
+    return {k: s[k] for k in ("id", "role", "name", "chip", "bus", "bus_no", "port", "address", "switch", "notes", "place",
+                              "status", "was")
             if s.get(k) not in (None, "")}
 
 
@@ -758,7 +764,7 @@ async def set_project_sensors(
 
     def find(key: str) -> dict | None:
         k = key.lower()
-        return next((s for s in now if s["id"] == key), None) or next(
+        return next((s for s in now if s.get("id") == key), None) or next(
             (s for s in now if (s.get("name") or s.get("chip") or "").lower() == k), None)
     for key in remove:
         hit = find(key)
@@ -774,7 +780,7 @@ async def set_project_sensors(
             if "chip" in d and (hit.get("chip") or "").lower() != d["chip"].lower() and "role" not in d:
                 hit["role"] = ""  # the new chip's tags
             hit.update(d)
-            for k in ("port", "address", "switch"):
+            for k in ("port", "address", "switch", "bus_no"):
                 if hit.get("bus") != "i2c":
                     hit.pop(k, None)
         else:
@@ -784,7 +790,9 @@ async def set_project_sensors(
 
 
 PIN_KINDS = Literal["i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_miso", "spi_cs", "uart_tx", "uart_rx", "output",
-                    "input", "interrupt", "analog", "other"]
+                    "input", "interrupt", "analog", "other", "pwm_out", "pulse_in", "i2s_clk", "i2s_ws", "i2s_din",
+                    "i2s_dout", "can_tx", "can_rx"]
+BUS_KINDS = ("i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_miso", "spi_cs", "uart_tx", "uart_rx")
 
 
 class PinUseEdit(BaseModel):
@@ -795,7 +803,13 @@ class PinUseEdit(BaseModel):
     name: str | None = Field(None, max_length=40, description="What it does here, short: SDA, Log TX, Sensor power, LED data")
     kind: PIN_KINDS | None = Field(None, description="i2c_sda / i2c_scl, spi_clk / spi_mosi / spi_miso / spi_cs, uart_tx "
                                                       "(the board sends) / uart_rx, output, input, interrupt, analog "
-                                                      "(analog in), other (e.g. a supply pin)")
+                                                      "(analog in), pwm_out (LED dimming, buzzer, heater, fan), pulse_in "
+                                                      "(pulse in / counter: flow meter, anemometer, a fan's tach), i2s_clk "
+                                                      "/ i2s_ws (word select) / i2s_din / i2s_dout (I2S mics and amps), "
+                                                      "can_tx / can_rx (to a CAN transceiver), other (e.g. a supply pin)")
+    bus_no: int | None = Field(None, ge=1, le=8, description="I2C, SPI and UART only: which bus, 1 (the default) or 2, "
+                                                             "... when the board has two, e.g. a second I2C bus; the "
+                                                             "checks go per bus")
     parts: list[str] | None = Field(None, description="The parts it serves (sensor ids s1.. or names from project_sensors), "
                                                       "e.g. the sensors a power pin switches")
     wake: bool | None = Field(None, description="interrupt only: it wakes the board from deep sleep")
@@ -837,6 +851,7 @@ def _pin_map(m: dict, project: str) -> dict:
         return [f["name"] for f in b.get("features") or [] if f.get("pins") == "any"]
     return {"project": project, "revision": m["revision"]["name"], "before": m["before"],
             "uses": [{k: v for k, v in {"id": u["id"], "pin": u["pin"], "name": u["name"], "kind": u["kind"],
+                                        "bus_no": (u.get("bus_no") or 1) if u["kind"] in BUS_KINDS else None,
                                         "parts": [labels.get(i, i) for i in u.get("for") or []] or None,
                                         "wake": u.get("wake"), "notes": u.get("notes") or None, "by": _by(u),
                                         "since_before": (f"moved from {u['was']}" if u.get("status") == "moved"
@@ -860,13 +875,17 @@ async def pin_map(
     project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
     revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
 ) -> dict:
-    """A revision's pin map: each use (level 1: id, pin, name, kind, the parts it serves, whether it wakes, who wrote it
-    and whether a person checked it, how it changed against the revision before) and the uses that are gone; the
+    """A revision's pin map: each use (level 1: id, pin, name, kind, the bus number of an I2C / SPI / UART use, the
+    parts it serves, whether it wakes, who wrote it and whether a person checked it, how it changed against the
+    revision before) and the uses that are gone; the
     outside points of the design (level 2: connectors and test points you can clip on, what each carries and the pin
     behind it; none on a dev board without a carrier: its own pins are the points); per library entry of its
     controllers every pin with its GPIO and what it can do (on a pick-a-few chip what it can be: "I2C1 SDA"), the
-    features any GPIO can do, and the design checks (a warning a person marked fine says why). Empty uses: nothing is
-    filled in yet. The chip's full feature list: controller_get on its MCU."""
+    features any GPIO can do, and the design checks (a warning a person marked fine says why): per bus (a bus missing
+    a line), more uses than the chip has of a peripheral, a pin that can't do its use on a pick-a-few chip (RP2040,
+    STM32, SAMD21, RA4M1; never on an any-pin chip such as the ESP32 or nRF52), one bus split over two blocks (I2C0 and
+    I2C1), PWM outputs sharing an RP2040 slice, nRF54 clock lines off a clock pin. Empty uses: nothing is filled in
+    yet. The chip's full feature list: controller_get on its MCU."""
     full, rev = await _revision(project, revision)
     return _pin_map(await api.get(f"/api/revisions/{rev['id']}/pins"), full["name"])
 
@@ -893,8 +912,8 @@ async def set_pin_map(
     now = [dict(u) for u in m["uses"]]
     parts = {s["id"]: s for s in m["sensors"]}
 
-    def find(key: str) -> dict | None:
-        return next((u for u in now if u["id"] == key), None) or next(
+    def find(key: str) -> dict | None:  # a use added in this call has no id yet
+        return next((u for u in now if u.get("id") == key), None) or next(
             (u for u in now if u["name"].lower() == key.lower()), None)
 
     def part(key: str) -> str:
@@ -923,6 +942,8 @@ async def set_pin_map(
             hit.update(d)
             if hit.get("kind") != "interrupt":
                 hit.pop("wake", None)
+            if hit.get("kind") not in BUS_KINDS:
+                hit.pop("bus_no", None)
         else:
             now.append(d)
     body: dict = {"uses": now}

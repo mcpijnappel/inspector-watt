@@ -303,18 +303,25 @@ export type ProjectController = ControllerForm & {
   firmware: Firmware | null;
 };
 /** One part of a revision: a sensor (or switch, memory, ...) from the sensor library, or a plain part. */
-export type Sensor = { id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string };
+export type Sensor = {
+  id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string;
+  /** I2C: which of the pin map's I2C buses it's on (none: 1) */
+  bus_no?: number;
+};
 /** As the project shows it: where it sits, and how it changed against the revision before. */
 export type SensorView = Sensor & { id: string; place: string; status?: 'same' | 'moved' | 'replaced' | 'added'; was?: string };
 export type PowerIn = { name: string; min_mv: number | null; max_mv: number };
 /** What a pin does in a revision's pin map (api pins.py KINDS). */
-export const PIN_KINDS = ['i2c_sda', 'i2c_scl', 'spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs', 'uart_tx', 'uart_rx', 'output', 'input', 'interrupt', 'analog', 'other'] as const;
+export const PIN_KINDS = ['i2c_sda', 'i2c_scl', 'spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs', 'uart_tx', 'uart_rx', 'output', 'input', 'interrupt', 'analog', 'other',
+  'pwm_out', 'pulse_in', 'i2s_clk', 'i2s_ws', 'i2s_din', 'i2s_dout', 'can_tx', 'can_rx'] as const;
 export type PinKind = (typeof PIN_KINDS)[number];
 /** A warning a person marked fine: holds while the use stays on `pin`. */
 export type PinFine = { check: string; reason: string; pin?: string | null };
 /** One use in a revision's pin map: what a pin does in this hardware design. `for`: the parts (sensor ids) it serves. */
 export type PinUse = {
   id?: string; pin: string; name: string; kind: PinKind; for: string[]; wake?: boolean; notes: string;
+  /** I2C, SPI, UART: which bus (none: 1) */
+  bus_no?: number;
   /** who wrote it; an agent's entry is not checked until a person ticks it */
   source?: 'you' | 'agent'; agent?: string; checked?: boolean; fine?: PinFine[];
 };
@@ -334,12 +341,14 @@ export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; options?: string[];
 export type PinBoard = {
   type_id: number | null; name: string; kind: CtlKind | 'generic'; mcu: string | null; footprint?: string; controllers: string[];
   layout: PinLayout | null; pins: PinPin[]; checks: PinCheck[];
+  /** per kind of use, the pins that can't do it (the pin picker greys them; the checks say why) */
+  cant?: Partial<Record<PinKind, string[]>>;
   /** its chip's features and all its GPIOs (to light up the pins that can do a feature) */
   features: CtlFeature[]; gpios: CtlGpio[];
 };
 export type PinMapView = {
   revision: { id: number; name: string }; before: string | null; uses: PinUseView[]; gone: { name: string; pin: string; kind: PinKind }[];
-  points: PinPointView[]; sensors: { id: string; label: string; bus: string }[]; boards: PinBoard[];
+  points: PinPointView[]; sensors: { id: string; label: string; bus: string; bus_no?: number }[]; boards: PinBoard[];
   /** checks that hold whatever the board (a pin used twice, I2C parts without SDA / SCL) */
   checks: PinCheck[];
 };
@@ -364,7 +373,10 @@ export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'
 export type Revision = RevisionForm & {
   id: number; project_id: number; created_at: string;
   /** Its own phase rules; null: it follows the project's. */
-  profile_id: number | null; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
+  profile_id: number | null; sensors: SensorView[];
+  /** its pin map as stored (the parts editor asks for an I2C part's bus once it has two) */
+  pins?: { uses?: PinUse[] };
+  removed: { label: string; role: string; chip: string | null; place: string }[];
   clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
   /** null: the project has no batteries yet. */
   battery: BatteryUsed | null;
