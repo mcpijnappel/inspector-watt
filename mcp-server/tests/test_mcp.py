@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from types import SimpleNamespace
 
@@ -141,7 +142,8 @@ def fake_api(calls):
         if p == "/api/controllers/6" and req.method == "GET":
             return httpx.Response(200, json={**CTL_BOARD, "body": {"kind": "board", "name": "XIAO ESP32C6", "based_on": "ESP32-C6",
                                                                    "pins": [{"pin": "D0", "gpio": "GPIO0"}, {"pin": "3V3"}]},
-                                             "gpios": [{"name": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}], "problems": [],
+                                             "gpios": [{"name": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0", "options": ["I2C0 SDA"]}], "problems": [],
+                                             "features": [{"kind": "pwm", "name": "LED PWM (LEDC)", "count": "6 channels", "pins": "any"}],
                                              "layout": {"left": ["D0", "D1"], "right": ["5V", "GND", "3V3"], "top": [], "bottom": [],
                                                         "back": [], "usb": "top", "other": [], "from": "footprint", "source": "Seeed"}})
         if p in ("/api/controllers", "/api/controllers/6") and req.method in ("POST", "PUT"):
@@ -172,7 +174,9 @@ PIN_MAP = {
     "sensors": [{"id": "s1", "label": "SHT4x", "bus": "i2c"}, {"id": "s2", "label": "old", "bus": "i2c"}],
     "boards": [{"type_id": 6, "name": "XIAO ESP32C3", "kind": "board", "mcu": "ESP32-C3", "controllers": ["C3 #1"], "layout": None,
                 "pins": [{"pin": "D9", "gpio": "GPIO9", "can": ["pwm", "strap"], "onboard": ["BOOT button"]},
-                         {"pin": "D0", "gpio": "GPIO2", "can": ["pwm", "adc", "wake", "strap"], "adc": "ADC1_CH2"}, {"pin": "5V", "gpio": None, "can": []}],
+                         {"pin": "D0", "gpio": "GPIO2", "can": ["pwm", "adc", "wake", "strap"], "adc": "ADC1_CH2"}, {"pin": "5V", "gpio": None, "can": []},
+                         {"pin": "D4", "gpio": "GPIO6", "can": [], "options": ["I2C1 SDA", "PWM3 A"]}],
+                "features": [{"kind": "pwm", "name": "LED PWM (LEDC)", "pins": "any"}, {"kind": "i2c", "name": "LP I2C", "pins": {"SDA": ["GPIO6"]}}],
                 "checks": [{"code": "onboard", "level": "warn", "use": "u2", "pin": "D9", "message": "LED data is on D9 (GPIO9), which the XIAO ESP32C3's own BOOT button uses.", "fine": None},
                            {"code": "strap", "level": "warn", "use": "u2", "pin": "D9", "message": "LED data is on D9 (GPIO9), a strapping pin.", "fine": "pulled up"}]}],
     "checks": [{"code": "no_i2c", "level": "note", "use": None, "pin": None, "message": "no SCL", "fine": None}],
@@ -632,7 +636,9 @@ def test_pin_map_tools(calls):
                             "by": "agent claude-code, not checked", "since_before": "moved from D3"}
     assert m["uses"][0]["by"] == "you" and m["gone"][0]["pin"] == "D0"
     b = m["boards"][0]
-    assert b["pins"] == {"D9": "GPIO9 · strap · board's BOOT button", "D0": "GPIO2 · ADC1_CH2 · wake · strap", "5V": "no GPIO"}
+    assert b["pins"] == {"D9": "GPIO9 · strap · board's BOOT button", "D0": "GPIO2 · ADC1_CH2 · wake · strap", "5V": "no GPIO",
+                         "D4": "GPIO6 · can be I2C1 SDA, PWM3 A"}
+    assert b["any_gpio_also_does"] == ["LED PWM (LEDC)"]
     assert b["checks"][1].endswith("[marked fine: pulled up]") and m["checks"] == ["no SCL"]
     # set: change by name, add, remove; the parts by name; the agent's name goes along
     ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(
@@ -717,7 +723,8 @@ def test_controller_library_tools(calls):
         "name": "ESP32-C6", "kind": "mcu", "vendor": "Espressif", "based_on": None, "mcu": "ESP32-C6", "flash": "esp32",
         "source": "built-in", "checked": True, "used_by": ["XIAO ESP32C6"]}
     got = run(server.controller_get("xiao esp32c6"))
-    assert got["pins_can"][0] == {"pin": "D0", "gpio": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0"}
+    assert got["pins_can"][0] == {"pin": "D0", "gpio": "GPIO0", "can": ["adc", "wake"], "adc": "ADC1_CH0", "options": ["I2C0 SDA"]}
+    assert got["mcu_features"] == [{"kind": "pwm", "name": "LED PWM (LEDC)", "count": "6 channels", "pins": "any"}]
     assert got["pins_can"][1] == {"pin": "3V3"} and got["flash"] == "esp32"
     # where the pins sit, without the empty sides
     assert got["layout"] == {"left": ["D0", "D1"], "right": ["5V", "GND", "3V3"], "usb": "top", "from": "footprint", "source": "Seeed"}
@@ -744,3 +751,14 @@ def test_controller_library_tools(calls):
     run(server.controller_save(server.ControllerEntry(kind="mcu", name="CHIP", family="x", gpios=[server.CtlGpio(name="G0")],
                                                       layout=server.CtlLayout(left=["G0"])), ctx))
     assert "layout" not in json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    # an MCU's features and options go along (a board's are dropped: they come from its MCU)
+    lp = server.CtlFeature(kind="i2c", name="LP I2C", count="1", pins={"SDA": ["G0"]}, sleep=True)
+    run(server.controller_save(server.ControllerEntry(kind="mcu", name="CHIP2", family="x", features=[lp],
+                                                      gpios=[server.CtlGpio(name="G0", options=["I2C0 SDA"])]), ctx))
+    sent = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    assert sent["features"] == [{"kind": "i2c", "name": "LP I2C", "count": "1", "pins": {"SDA": ["G0"]}, "sleep": True, "notes": "", "source": ""}]
+    assert sent["gpios"][0]["options"] == ["I2C0 SDA"]
+    run(server.controller_save(entry.model_copy(update={"name": "B2", "features": [lp]}), ctx))
+    assert "features" not in json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    with pytest.raises(ValidationError):
+        server.CtlFeature(kind="laser", name="x", pins="any")

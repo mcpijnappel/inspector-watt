@@ -6,12 +6,14 @@
   // (a grey line, back when the pin changes). Edit opens the editor (PinsEditor). Not in Scratch.
   // Outside points (level 2: a carrier's connectors and test points) show as a quieter line under the use they carry
   // ("→ J1-3"); a board without a layout (a module or chip on a custom PCB) with points draws both levels (PinLevels).
+  // A row of the chip's features above it: pick one and the pins that can do it light up (FeaturePanel, compact).
+  import FeaturePanel from '../FeaturePanel.svelte';
   import PinDrawing from '../PinDrawing.svelte';
   import PinViewSwitch from '../PinViewSwitch.svelte';
   import PinLevels from './PinLevels.svelte';
   import PinsEditor from './PinsEditor.svelte';
   import { api, type PinCheck, type PinMapView, type PinPoint, type PinUse, type Revision } from '../../lib/api';
-  import { CAN_NAMES } from '../../lib/controllers';
+  import { anyGpio, chipInfo, litPins, optionIs, pinCan, type FeaturePick } from '../../lib/controllers';
   import { pinWords, type PinCell } from '../../lib/pinlayout';
   import { byKind, byPlace, checksFor, fromLabels, kindColor, kindText, markFine, pointsOf, pointToSave, sinceText, unchecked, usesOn, warned } from '../../lib/pinmap';
   import { pinView } from '../../lib/pinview.svelte';
@@ -41,7 +43,16 @@
   const generic = $derived(m?.boards.filter((b) => b.kind === 'generic') ?? []);
   const board = $derived(boards[Math.min(pick, boards.length - 1)] ?? null);
   const pinsByName = $derived(new Map((board?.pins ?? []).map((p) => [p.pin, p])));
-  const allPwm = $derived(!!board && board.pins.filter((p) => p.gpio).every((p) => p.can.includes('pwm') || p.can.includes('input_only')));
+  const chip = $derived(chipInfo(board?.gpios, board?.features));
+  let featPick = $state<FeaturePick | null>(null);
+  const boardKey = $derived(board?.type_id ?? null);
+  $effect(() => {
+    void boardKey; // another board: its chip's features
+    featPick = null;
+  });
+  const lit = $derived(litPins(chip, featPick));
+  const anyLine = $derived(anyGpio(chip));
+  const litOn = (pin: string) => { const g = pinsByName.get(pin)?.gpio; return !!g && !!lit?.has(g); };
   const checks = $derived(m ? checksFor(m, board) : []);
   const open = $derived(checks.filter((c) => c.fine == null));
   const sorted = $derived(m ? byKind(m.uses) : []);
@@ -84,12 +95,11 @@
       busy = false;
     }
   }
+  /** What's fixed to the pin (the same words as the library's pin table; any-GPIO features are said once). */
   function can(gpio: string | null | undefined): string {
     const p = gpio ? board?.pins.find((x) => x.gpio === gpio) : undefined;
     if (!p) return '';
-    const out = p.adc ? [p.adc] : [];
-    for (const c of p.can) if (!(c === 'pwm' && allPwm) && !(c === 'adc' && p.adc)) out.push(CAN_NAMES[c]);
-    return out.join(', ') || 'a plain GPIO';
+    return pinCan({ pin: p.pin, gpio: p.gpio }, chip).map((c) => c.text).join(', ') || (p.options?.length ? '' : 'a plain GPIO');
   }
 </script>
 
@@ -116,7 +126,8 @@
   <div class="sel-head"><b class="mono">{c.name}</b>{#if us.length}<span>{us.map((u) => u.name).join(' · ')}</span>{/if}</div>
   <dl class="kv">
     <dt>GPIO</dt><dd class="mono">{p?.gpio ?? '–'}</dd>
-    <dt>Can</dt><dd>{p?.gpio ? can(p.gpio) : 'no GPIO: power, ground or reset'}</dd>
+    <dt>Can</dt><dd>{p?.gpio ? can(p.gpio) : 'no GPIO: power, ground or reset'}{#if p?.options?.length}{@const sig = p.gpio ? lit?.get(p.gpio) : undefined}<span class="opts">{#each p.options as o (o)}<span class="opt" class:on={!!sig?.length && optionIs(o, sig)}>{o}</span>{/each}</span>{/if}</dd>
+    {#if lit && p?.gpio}<dt>Picked</dt><dd>{lit.has(p.gpio) ? `can do it${lit.get(p.gpio)?.length ? `: ${lit.get(p.gpio)?.join(', ')}` : ''}` : "can't do it"}</dd>{/if}
     {#if p?.onboard?.length}<dt>On the board</dt><dd>{p.onboard.join(', ')} use{p.onboard.length === 1 ? 's' : ''} it</dd>{/if}
     {#each us as u (u.id)}
       <dt>Use</dt>
@@ -167,8 +178,12 @@
       {/if}
       <div class="two">
         <div class="view">
+          {#if board && chip.features.length && !(drawing && !board.layout)}
+            <FeaturePanel {chip} pins={board.pins} what={board.kind === 'module' ? 'module' : board.kind === 'mcu' ? 'chip' : 'board'} chipName={board.mcu ?? ''} bind:picked={featPick} compact />
+          {/if}
+          {#if board && anyLine.length}<p class="small faint">Any GPIO of the {board.mcu ?? 'chip'} also does: {anyLine.join(', ')}.</p>{/if}
           {#if board && drawing && board.layout}
-            <PinDrawing layout={board.layout} pins={board.pins} gpios={new Map()} title={board.footprint || board.name} sub={board.mcu ?? ''} bind:selected {label} {detail} />
+            <PinDrawing layout={board.layout} pins={board.pins} {chip} {lit} title={board.footprint || board.name} sub={board.mcu ?? ''} bind:selected {label} {detail} />
             {#if loose.length}<p class="small faint">Also on the PCB: {loose.map((p) => `${p.at} ${p.label}`).join(', ')}.</p>{/if}
           {:else if board && drawing}
             <PinLevels uses={m.uses} {points} pins={pinsByName} {checks} />
@@ -179,11 +194,11 @@
                 <tbody>
                   {#each sorted as u (u.id)}
                     {@const p = pinsByName.get(u.pin)}
-                    <tr>
+                    <tr class:lit={!!lit && litOn(u.pin)} class:dim={!!lit && !litOn(u.pin)}>
                       <td class="mono">{u.pin}{#if warned(checks, u.pin)}{' '}<span class="wk" title="This pin has a check">⚠</span>{/if}</td>
                       <td><span class="use"><i class="k" style:background={kindColor(u.kind)}></i><b>{u.name}</b></span>{#if unchecked(u)}{' '}<span class="tag warn">by agent, not checked</span>{/if}{#if u.notes}<span class="sub">{u.notes}</span>{/if}</td>
                       <td>{kindText(u)}</td>
-                      {#if board}<td class="mono">{p ? (p.gpio ?? '–') : 'not on this board'}</td>{/if}
+                      {#if board}<td class="mono">{p ? (p.gpio ?? '–') : 'not on this board'}{#if lit && litOn(u.pin)}{' '}<span class="tag on">can{lit.get(p?.gpio ?? '')?.length ? `: ${lit.get(p?.gpio ?? '')?.join(', ')}` : ''}</span>{/if}</td>{/if}
                       <td>{forText(u.for) || '–'}</td>
                       {#if points.length}<td class="mono">{outside(u.id) || '–'}</td>{/if}
                       {#if m.before}<td class="since">{sinceText(u, m.before, rev.name)}</td>{/if}
@@ -275,6 +290,13 @@
   .sub { display: block; font-size: var(--fs-small); color: var(--muted); }
   .tag { font-size: var(--fs-caption); padding: 0 6px; border-radius: var(--r-pill); white-space: nowrap; }
   .tag.warn { background: var(--warn-bg); color: var(--warn); }
+  .tag.on { border: 1px solid var(--accent); color: var(--accent); background: var(--sel); }
+  /* a picked feature: uses on pins that can do it are tinted and say so, the rest fade */
+  tr.lit td { background: var(--sel); }
+  tr.dim td { opacity: 0.45; }
+  .opts { display: flex; flex-wrap: wrap; gap: 2px 4px; margin-top: 2px; }
+  .opt { font: var(--fs-caption) var(--mono); padding: 0 5px; border: 1px solid var(--line); border-radius: var(--r-tag); color: var(--muted); }
+  .opt.on { border-color: var(--accent); color: var(--accent); background: var(--sel); }
   .gone td { color: var(--faint); }
   .sel-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
   .sel-head span { font-weight: 600; }

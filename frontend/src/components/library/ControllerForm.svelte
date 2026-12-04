@@ -1,11 +1,12 @@
 <script lang="ts">
   // Add or edit a controller library entry, as a popup. A new dev board starts as a copy of one in the library ("Copy
   // from"); the form has its basics, the pins (each pin picks a GPIO of its MCU), power inputs, USB ports, flash and
-  // onboard parts. MCUs and modules get their GPIO or pad table. Form | JSON switches to the raw entry, as agents
+  // onboard parts. MCUs and modules get their GPIO or pad table; an MCU also its features (peripherals: how many,
+  // where they go) and per GPIO its options on a pick-a-few chip. Form | JSON switches to the raw entry, as agents
   // write it (MCP controller_save). A board's own pin layout (`layout`) has no form fields: it is kept as it is and
   // edited in JSON.
-  import { api, CTL_BUSES, CTL_CAN, CTL_DEFAULTS, type Ctl, type CtlBody, type CtlBus, type CtlDefault, type CtlGpio, type CtlLayout, type CtlSummary } from '../../lib/api';
-  import { CAN_NAMES, DEFAULT_NAMES, KIND_NAMES, copyOf, fromJson, toJson } from '../../lib/controllers';
+  import { api, CTL_BUSES, CTL_CAN, CTL_DEFAULTS, CTL_FEATURE_KINDS, type Ctl, type CtlBody, type CtlBus, type CtlDefault, type CtlFeature, type CtlFeatureKind, type CtlGpio, type CtlLayout, type CtlSummary } from '../../lib/api';
+  import { CAN_NAMES, DEFAULT_NAMES, FEATURE_KIND_NAMES, KIND_NAMES, copyOf, fromJson, toJson } from '../../lib/controllers';
 
   let { id = null, start, json: asJson = false, copyFrom = false, list, chipLibrary = false, onclose, onsaved }: {
     id?: number | null; // null: a new entry
@@ -21,12 +22,14 @@
   // the form works on strings where people type numbers (volts, I2C addresses), turned back on save
   type DPower = { name: string; pin: string; min: string; max: string; charger: boolean; notes: string };
   type DPart = { name: string; gpio: string; chip: string; bus: string; address: string; notes: string };
-  type DGpio = { name: string; can: string; adc: string; notes: string };
+  type DGpio = { name: string; can: string; adc: string; options: string; notes: string };
+  // a feature's pins: any / none / per-gpio, or "signals" written one per line as "SDA: GPIO6 GPIO22"
+  type DFeature = { kind: string; name: string; count: string; where: string; signals: string; sleep: boolean; notes: string; source: string };
   type DPin = { pin: string; gpio: string; label: string; default: string[]; notes: string };
   type DUsb = { connector: string; kind: string; bridge: string; vbus: string; notes: string };
   type Draft = {
     kind: CtlBody['kind']; name: string; vendor: string; url: string; datasheet: string; datasheet_url: string; notes: string;
-    family: string; flash_family: string; core: string; vmin: string; vmax: string; gpios: DGpio[];
+    family: string; flash_family: string; core: string; vmin: string; vmax: string; gpios: DGpio[]; features: DFeature[];
     based_on: string; memory: string; footprint: string; pins: DPin[]; power: DPower[]; usb: DUsb[]; board_flash: string; default_power: string; onboard: DPart[];
     layout: CtlLayout | null; // kept as it is (no form fields)
   };
@@ -37,7 +40,10 @@
       kind: b.kind, name: b.name ?? '', vendor: b.vendor ?? '', url: b.url ?? '', datasheet: b.datasheet ?? '', datasheet_url: b.datasheet_url ?? '',
       notes: b.notes ?? '', family: b.family ?? '', flash_family: b.flash_family ?? '', core: b.core ?? '',
       vmin: v(b.voltage?.min_mv), vmax: v(b.voltage?.max_mv),
-      gpios: (b.gpios ?? []).map((g) => ({ name: g.name, can: (g.can ?? []).join(' '), adc: g.adc ?? '', notes: g.notes ?? '' })),
+      gpios: (b.gpios ?? []).map((g) => ({ name: g.name, can: (g.can ?? []).join(' '), adc: g.adc ?? '', options: (g.options ?? []).join(', '), notes: g.notes ?? '' })),
+      features: (b.features ?? []).map((f) => ({ kind: f.kind, name: f.name, count: f.count ?? '', where: typeof f.pins === 'string' ? f.pins : 'signals',
+        signals: typeof f.pins === 'object' ? Object.entries(f.pins).map(([k, gs]) => `${k}: ${gs.join(' ')}`).join('\n') : '',
+        sleep: !!f.sleep, notes: f.notes ?? '', source: f.source ?? '' })),
       based_on: b.based_on ?? '', memory: b.memory ?? '', footprint: b.footprint ?? '',
       pins: (b.pins ?? []).map((p) => ({ pin: p.pin, gpio: p.gpio ?? '', label: p.label ?? '', default: [...(p.default ?? [])], notes: p.notes ?? '' })),
       power: (b.power_inputs ?? []).map((p) => ({ name: p.name, pin: p.pin ?? '', min: v(p.min_mv), max: v(p.max_mv), charger: !!p.charger, notes: p.notes ?? '' })),
@@ -69,10 +75,30 @@
         const can = g.can.split(/[\s,]+/).filter(Boolean);
         const bad = can.filter((c) => !(CTL_CAN as readonly string[]).includes(c));
         if (bad.length) errors.push(`${g.name}: not a feature: ${bad.join(', ')} (use ${CTL_CAN.join(' ')})`);
-        return { name: s(g.name), can: can.filter((c) => !bad.includes(c)) as CtlGpio['can'], adc: s(g.adc), notes: s(g.notes) };
+        return { name: s(g.name), can: can.filter((c) => !bad.includes(c)) as CtlGpio['can'], adc: s(g.adc),
+          options: g.options.split(',').map(s).filter(Boolean), notes: s(g.notes) };
       });
       if (!gpios.length) errors.push('An MCU needs its GPIOs');
-      return { body: { ...common, family: s(d.family), flash_family: (d.flash_family || null) as CtlBody['flash_family'], core: s(d.core), voltage, gpios }, errors };
+      const names = new Set(gpios.map((g) => g.name));
+      const features: CtlFeature[] = d.features.filter((f) => s(f.name)).map((f) => {
+        let pins: CtlFeature['pins'] = f.where as 'any' | 'none' | 'per-gpio';
+        if (f.where === 'signals') {
+          const sig: Record<string, string[]> = {};
+          for (const ln of f.signals.split('\n').map(s).filter(Boolean)) {
+            const at = ln.lastIndexOf(':');
+            const k = at > 0 ? s(ln.slice(0, at)) : '';
+            const gs = at > 0 ? ln.slice(at + 1).split(/[\s,]+/).filter(Boolean) : [];
+            if (!k || !gs.length) { errors.push(`${f.name}: write each signal as "SDA: GPIO6 GPIO22"`); continue; }
+            const missing = gs.filter((g) => !names.has(g));
+            if (missing.length) errors.push(`${f.name} ${k}: not a GPIO of this MCU: ${missing.join(', ')}`);
+            sig[k] = gs;
+          }
+          if (!Object.keys(sig).length) errors.push(`${f.name}: give its signals and their GPIOs, or pick any GPIO, no pins or per pin`);
+          pins = sig;
+        }
+        return { kind: f.kind as CtlFeatureKind, name: s(f.name), count: s(f.count), pins, sleep: f.sleep, notes: s(f.notes), source: s(f.source) };
+      });
+      return { body: { ...common, family: s(d.family), flash_family: (d.flash_family || null) as CtlBody['flash_family'], core: s(d.core), voltage, gpios, features }, errors };
     }
     if (!d.based_on) errors.push(d.kind === 'module' ? 'Pick its MCU' : 'Pick the module or MCU it is built on');
     if (d.kind === 'module') return { body: { ...common, based_on: d.based_on, voltage, memory: s(d.memory), pins }, errors };
@@ -291,15 +317,34 @@
 
         {#if draft.kind === 'mcu'}
           <div class="sect"><h3>GPIOs</h3><span class="hint-line">Features, space separated: {CTL_CAN.map((c) => `${c} (${CAN_NAMES[c]})`).join(', ')}</span></div>
-          <table class="rtbl"><thead><tr><th>GPIO</th><th>Can do</th><th>ADC</th><th>Notes</th><th></th></tr></thead>
+          <div class="scroll"><table class="rtbl wide"><thead><tr><th>GPIO</th><th>Can do</th><th>ADC</th><th>Options</th><th>Notes</th><th></th></tr></thead>
             <tbody>{#each draft.gpios as g, i (i)}<tr>
               <td class="c-s"><input class="input mono" bind:value={g.name} aria-label="GPIO name" /></td>
-              <td><input class="input mono" bind:value={g.can} aria-label="{g.name} can do" /></td>
+              <td class="c-m"><input class="input mono" bind:value={g.can} aria-label="{g.name} can do" /></td>
               <td class="c-s"><input class="input mono" bind:value={g.adc} aria-label="{g.name} ADC channel" /></td>
-              <td><input class="input" bind:value={g.notes} aria-label="{g.name} notes" /></td>
+              <td class="c-o"><input class="input mono" bind:value={g.options} aria-label="{g.name} options" placeholder="I2C1 SDA, PWM3 A" /></td>
+              <td class="c-m"><input class="input" bind:value={g.notes} aria-label="{g.name} notes" /></td>
               <td class="c-act"><button class="iconbtn" type="button" aria-label="Remove {g.name}" onclick={() => (draft.gpios = without(draft.gpios, i))}>×</button></td>
-            </tr>{/each}</tbody></table>
-          <div><button class="btn small ghost" type="button" onclick={() => (draft.gpios = [...draft.gpios, { name: `GPIO${draft.gpios.length}`, can: 'pwm', adc: '', notes: '' }])}>Add GPIO</button></div>
+            </tr>{/each}</tbody></table></div>
+          <div><button class="btn small ghost" type="button" onclick={() => (draft.gpios = [...draft.gpios, { name: `GPIO${draft.gpios.length}`, can: 'pwm', adc: '', options: '', notes: '' }])}>Add GPIO</button></div>
+          <p class="hint-line">Options: only on a chip where a peripheral goes on one of a few pins (RP2040, STM32, SAMD21): what this GPIO can be, as the datasheet writes it, comma separated.</p>
+
+          <div class="sect"><h3>Features</h3><span class="hint-line">The chip's peripherals: how many, and where they go. Signals one per line, e.g. <code>SDA: GPIO6 GPIO22</code>.</span></div>
+          <div class="scroll"><table class="rtbl wide"><thead><tr><th>Kind</th><th>Name</th><th>How many</th><th>Pins</th><th>Signals</th><th>Deep sleep</th><th>Notes</th><th>Source</th><th></th></tr></thead>
+            <tbody>{#each draft.features as f, i (i)}<tr>
+              <td class="c-k"><select class="input" bind:value={f.kind} aria-label="{f.name} kind">{#each CTL_FEATURE_KINDS as k (k)}<option value={k}>{FEATURE_KIND_NAMES[k]}</option>{/each}</select></td>
+              <td class="c-m"><input class="input" bind:value={f.name} aria-label="Feature name" /></td>
+              <td class="c-m"><input class="input" bind:value={f.count} aria-label="{f.name} how many" placeholder="6 channels" /></td>
+              <td class="c-k"><select class="input" bind:value={f.where} aria-label="{f.name} pins">
+                <option value="any">Any GPIO</option><option value="signals">Per signal</option><option value="per-gpio">Per pin (GPIO flags)</option><option value="none">No pins</option>
+              </select></td>
+              <td class="c-o">{#if f.where === 'signals'}<textarea class="input mono sig" bind:value={f.signals} aria-label="{f.name} signals" rows={Math.min(4, Math.max(1, f.signals.split('\n').length))} placeholder="SDA: GPIO6"></textarea>{:else}<span class="faint small">–</span>{/if}</td>
+              <td class="c-c"><input type="checkbox" bind:checked={f.sleep} aria-label="{f.name} works in deep sleep" /></td>
+              <td class="c-m"><input class="input" bind:value={f.notes} aria-label="{f.name} notes" /></td>
+              <td class="c-m"><input class="input" bind:value={f.source} aria-label="{f.name} source" placeholder="datasheet v1.6 §4.2" /></td>
+              <td class="c-act"><button class="iconbtn" type="button" aria-label="Remove {f.name}" onclick={() => (draft.features = without(draft.features, i))}>×</button></td>
+            </tr>{/each}</tbody></table></div>
+          <div><button class="btn small ghost" type="button" onclick={() => (draft.features = [...draft.features, { kind: 'pwm', name: '', count: '', where: 'any', signals: '', sleep: false, notes: '', source: '' }])}>Add feature</button></div>
         {:else}
           <div class="sect"><h3>{draft.kind === 'module' ? 'Pads' : 'Pins'}</h3><span class="hint-line">Each {draft.kind === 'module' ? 'pad' : 'pin'} names its MCU GPIO; what it can do comes from the MCU. Leave the GPIO empty for power, ground and reset.</span></div>
           <table class="rtbl"><thead><tr><th>{draft.kind === 'module' ? 'Pad' : 'Pin'}</th><th>GPIO</th>{#if draft.kind === 'board'}<th>Label</th><th>Default bus</th>{/if}<th>Notes</th><th></th></tr></thead>
@@ -423,6 +468,15 @@
   .rtbl .c-c { width: 56px; text-align: center; }
   .rtbl .c-d { width: 150px; }
   .rtbl .c-act { width: 1%; white-space: nowrap; }
+  /* the MCU's GPIO and feature tables are wide: they scroll sideways */
+  .scroll { overflow-x: auto; }
+  .rtbl.wide { min-width: 900px; }
+  .rtbl .c-k { width: 130px; }
+  .rtbl .c-m { min-width: 140px; }
+  .rtbl .c-o { min-width: 220px; }
+  .sig { min-height: 30px; padding: 5px 7px; resize: vertical; white-space: pre; }
+  .faint { color: var(--faint); }
+  .small { font-size: var(--fs-small); }
   .defs summary { cursor: pointer; font-size: var(--fs-small); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .defpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; padding: 6px 0; font-size: var(--fs-small); }
   .defpick label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }

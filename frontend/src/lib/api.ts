@@ -329,11 +329,13 @@ export type PinPoint = {
 /** As the map shows it: what it carries (a use's name, 3V3, GND or the name) and the pin behind it. */
 export type PinPointView = PinPoint & { id: string; label: string; use: string | null; pin: string | null; kind: PinKind | null };
 /** A library entry's pin with what its GPIO can do (and the board's own parts on it). */
-export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; gpio_notes?: string; onboard?: string[] };
+export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; options?: string[]; gpio_notes?: string; onboard?: string[] };
 /** The controllers of a revision on one library entry: its pins, its drawing and the design checks on it. */
 export type PinBoard = {
   type_id: number | null; name: string; kind: CtlKind | 'generic'; mcu: string | null; footprint?: string; controllers: string[];
   layout: PinLayout | null; pins: PinPin[]; checks: PinCheck[];
+  /** its chip's features and all its GPIOs (to light up the pins that can do a feature) */
+  features: CtlFeature[]; gpios: CtlGpio[];
 };
 export type PinMapView = {
   revision: { id: number; name: string }; before: string | null; uses: PinUseView[]; gone: { name: string; pin: string; kind: PinKind }[];
@@ -748,7 +750,16 @@ export const CTL_DEFAULTS = ['i2c_sda', 'i2c_scl', 'uart_tx', 'uart_rx', 'spi_sc
 export type CtlDefault = (typeof CTL_DEFAULTS)[number];
 export const CTL_BUSES = ['i2c', 'spi', 'qspi', 'pdm', 'i2s', 'dvp', 'uart', 'analog', 'gpio'] as const;
 export type CtlBus = (typeof CTL_BUSES)[number];
-export type CtlGpio = { name: string; can?: CtlCan[]; adc?: string; notes?: string };
+/** On a chip where a peripheral goes on one of a few pins: what the GPIO can be ("I2C1 SDA", "TIM2_CH1 (AF1)"). */
+export type CtlGpio = { name: string; can?: CtlCan[]; adc?: string; options?: string[]; notes?: string };
+/** What a chip's feature (a peripheral) is (the same as api controllers.FEATURE_KINDS). */
+export const CTL_FEATURE_KINDS = ['pwm', 'motor_pwm', 'pulse_counter', 'capture', 'timer', 'rtc', 'i2c', 'spi', 'uart', 'i2s', 'pdm',
+  'can', 'usb', 'rmt', 'pio', 'adc', 'dac', 'touch', 'comparator', 'wake', 'sdio', 'ethernet', 'other'] as const;
+export type CtlFeatureKind = (typeof CTL_FEATURE_KINDS)[number];
+/** Where a feature goes: any GPIO, no pins of its own, the GPIOs' own flags (ADC, touch, wake, DAC), or per signal
+ *  the GPIOs it can be on (one: fixed; more: pick one). */
+export type CtlFeaturePins = 'any' | 'none' | 'per-gpio' | Record<string, string[]>;
+export type CtlFeature = { kind: CtlFeatureKind; name: string; count?: string; pins: CtlFeaturePins; sleep?: boolean; notes?: string; source?: string };
 export type CtlPin = { pin: string; gpio?: string | null; label?: string; default?: CtlDefault[]; notes?: string };
 export type CtlPower = { name: string; pin?: string; min_mv?: number | null; max_mv?: number | null; charger?: boolean; notes?: string };
 export type CtlUsb = { connector: string; kind?: 'native' | 'bridge' | ''; bridge?: string; needs_vbus?: boolean | null; notes?: string };
@@ -763,7 +774,7 @@ export type PinLayout = Record<CtlSide, string[]> & { usb: CtlUsbSide; other: st
 export type CtlBody = {
   kind: CtlKind; name: string; vendor?: string; url?: string; datasheet?: string; datasheet_url?: string; notes?: string;
   // mcu
-  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[];
+  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[]; features?: CtlFeature[];
   // mcu, module
   voltage?: { min_mv: number; max_mv: number } | null;
   // module, board
@@ -781,8 +792,8 @@ export type CtlSummary = {
   power_inputs: PowerOption[];
   checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
 };
-/** One entry in full: its body, and for a module or board its MCU's GPIOs and (a board) its module. */
-export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
+/** One entry in full: its body, and for a module or board its MCU's GPIOs and features and (a board) its module. */
+export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; features: CtlFeature[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
 
 /** now / min / avg / max over the chosen period */
 export type Mmm = { now: number; min: number; avg: number; max: number };

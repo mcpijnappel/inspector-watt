@@ -1,0 +1,13 @@
+{
+  "mcu": "EFR32MG24",
+  "sources": [
+    {
+      "doc": "EFR32MG24 Wireless SoC Family Data Sheet",
+      "version": "not read",
+      "url": "https://www.silabs.com/documents/public/data-sheets/efr32mg24-datasheet.pdf"
+    }
+  ],
+  "features": [],
+  "gpio_options": {},
+  "gaps": ["No feature list yet: Silicon Labs' datasheet couldn't be downloaded by a script. The datasheet link is kept here for later (peripheral connectivity tables, EM2/EM3 ports, EM4 wake pins)."]
+}

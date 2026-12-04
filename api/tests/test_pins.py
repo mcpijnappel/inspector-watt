@@ -203,6 +203,17 @@ def test_controllers_of_one_entry_share_a_board_and_a_generic_board_has_no_pins(
     assert mcu[9]["pin"] == mcu[9]["gpio"] == "GPIO9" and "strap" in mcu[9]["can"]
 
 
+def test_a_board_brings_its_chips_features_and_pin_options():
+    """The Pins panel lights up the pins that can do a feature: it gets the chip's features, all its GPIOs (to name
+    the ones this board doesn't wire out) and each pin's options."""
+    rp, c6 = (b for b in view({}, entries=(LIB["xiao rp2040"], C6))["boards"])
+    assert rp["features"][0]["name"] == "PWM slices" and len(rp["gpios"]) == 30
+    d4 = next(p for p in rp["pins"] if p["pin"] == "D4")
+    assert d4["gpio"] == "GPIO6" and "I2C1 SDA" in d4["options"]
+    assert "options" not in next(p for p in c6["pins"] if p["pin"] == "D4")  # any-pin chip: no options
+    assert any(f["pins"] == "any" for f in c6["features"])
+
+
 # on a real database ---------------------------------------------------------------------------------------------------
 needs_db = pytest.mark.skipif(not URL, reason="needs TEST_DATABASE_URL (a TimescaleDB server)")
 

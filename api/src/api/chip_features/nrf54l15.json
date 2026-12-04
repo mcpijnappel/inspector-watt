@@ -1,0 +1,175 @@
+{
+  "mcu": "nRF54L15",
+  "sources": [
+    {
+      "doc": "nRF54L15, nRF54L10 and nRF54L05 Datasheet (HTML rendition, latest)",
+      "version": "v1.0 (September 2025, the only revision-history entry)",
+      "url": "https://docs.nordicsemi.com/bundle/ps_nrf54l15/page/keyfeatures_html5.html"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "PWM20-22",
+      "count": "3 units × 4 channels",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Up-count and up-and-down-count modes; pins chosen with PSEL. Counter width not stated in the text read; port limits see unsure.",
+      "source": "datasheet v1.0 keyfeatures, memory.html, pwm.html"
+    },
+    {
+      "kind": "timer",
+      "name": "TIMER00, TIMER10, TIMER20-24",
+      "count": "7 × 32-bit, counter mode",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Capture/compare counts per instance not read.",
+      "source": "datasheet v1.0 keyfeatures, memory.html"
+    },
+    {
+      "kind": "rtc",
+      "name": "GRTC (global RTC / system timer)",
+      "count": "1 × 52-bit, 1 µs resolution, several compare/capture channels",
+      "pins": {
+        "PWMOUT": ["P0.03"],
+        "CLKOUT32K": ["P0.04"],
+        "CLKOUTFAST": ["P1.08"]
+      },
+      "sleep": true,
+      "notes": "Runs in System OFF and can wake the chip; has a single-channel PWM that also works in System OFF. Only RTC-type timer on this chip (no RTC0-2).",
+      "source": "datasheet v1.0 grtc.html, pin.html (QFN48), dedicated pins table"
+    },
+    {
+      "kind": "pulse_counter",
+      "name": "QDEC20-21",
+      "count": "2",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.0 keyfeatures"
+    },
+    {
+      "kind": "uart",
+      "name": "UARTE00, UARTE20-22, UARTE30",
+      "count": "5: UARTE00 up to 4 Mbps, the others up to 1 Mbps",
+      "pins": "any",
+      "sleep": false,
+      "notes": "UARTE20/21 'can use any pin on P1'. UARTE00 only on its dedicated P2 pins (P2.00-P2.02, P2.04-P2.05 or P2.07-P2.10). Shares serial-block IDs with SPIM/SPIS/TWIM of the same number.",
+      "source": "datasheet v1.0 keyfeatures, dedicated pins table, pin.html"
+    },
+    {
+      "kind": "spi",
+      "name": "SPIM00, SPIM20-22, SPIM30 (+ SPIS)",
+      "count": "5: SPIM00 up to 32 MHz, the others up to 8 MHz",
+      "pins": "any",
+      "sleep": false,
+      "notes": "SPIM00 'has dedicated pins on P2' (SCK P2.01 or P2.06); SPIM/SPIS20/21 'can use any pins on P1'. SCK must be on a clock pin. In Constant Latency mode SPIM/SPIS/UARTE20/21 can also use the listed P2 pins.",
+      "source": "datasheet v1.0 dedicated pins, clock pins, pin.html"
+    },
+    {
+      "kind": "i2c",
+      "name": "TWIM/TWIS20-22, TWIM/TWIS30",
+      "count": "4, up to 400 kHz",
+      "pins": "any",
+      "sleep": false,
+      "notes": "SCL must be on a clock pin (QFN48 clock pins: P1.03, P1.04, P1.08, P1.11, P1.12, P2.01, P2.06, P0.03, P0.04).",
+      "source": "datasheet v1.0 keyfeatures, clock pins"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S20",
+      "count": "1, two-channel",
+      "pins": "any",
+      "sleep": false,
+      "notes": "MCK and SCK must be on clock pins.",
+      "source": "datasheet v1.0 keyfeatures, clock pins"
+    },
+    {
+      "kind": "pdm",
+      "name": "PDM20-21",
+      "count": "2",
+      "pins": "any",
+      "sleep": false,
+      "notes": "CLK must be on a clock pin.",
+      "source": "datasheet v1.0 memory.html, clock pins"
+    },
+    {
+      "kind": "adc",
+      "name": "SAADC",
+      "count": "8 channels; 14-bit at 31.25 ksps, 12-bit at 250 ksps, 10-bit up to 2 Msps",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "QFN48: AIN0-3 = P1.04-P1.07, AIN4-7 = P1.11-P1.14; external reference on P1.08.",
+      "source": "datasheet v1.0 keyfeatures, pin.html (QFN48)"
+    },
+    {
+      "kind": "comparator",
+      "name": "COMP / LPCOMP",
+      "count": "1 each",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "COMP: VIN+ from AIN0-7, external reference AIN0-7. LPCOMP: eight inputs AIN0-7, 'wakeup source from System OFF or System ON IDLE'; can't run together with COMP.",
+      "source": "datasheet v1.0 comp.html, lpcomp.html, keyfeatures"
+    },
+    {
+      "kind": "other",
+      "name": "NFCT",
+      "count": "1",
+      "pins": {
+        "NFC1": ["P1.02"],
+        "NFC2": ["P1.03"]
+      },
+      "sleep": false,
+      "notes": "Dedicated NFC antenna pins from reset.",
+      "source": "datasheet v1.0 pin.html (QFN48)"
+    },
+    {
+      "kind": "other",
+      "name": "FLPR (RISC-V coprocessor, 128 MHz)",
+      "count": "1",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Emulates peripherals such as QSPI on dedicated P2 pins (P2.00-P2.03, P2.06).",
+      "source": "datasheet v1.0 keyfeatures, dedicated pins"
+    },
+    {
+      "kind": "other",
+      "name": "GPIOTE20 (P1) / GPIOTE30 (P0)",
+      "count": "8 + 4 channels",
+      "pins": "none",
+      "sleep": false,
+      "notes": "GPIOTE20 serves port P1, GPIOTE30 port P0; P2 has no GPIOTE in the instantiation table.",
+      "source": "datasheet v1.0 memory.html"
+    },
+    {
+      "kind": "wake",
+      "name": "Wake from System OFF",
+      "count": "GPIO DETECT (P0/P1 pins, not P2), LPCOMP, NFC field, GRTC compare, pin reset",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "GPIO: 'wake-up from high or low level triggers on all pins in PERI and LP power domains'; P2 'does not support pin sense mechanism'.",
+      "source": "datasheet v1.0 gpio.html, pmu.html (System OFF), memory.html"
+    }
+  ],
+  "gpio_options": {
+    "P1.03": ["NFC2", "clock pin"],
+    "P1.04": ["AIN0", "clock pin"],
+    "P1.08": ["SAADC EXTREF", "GRTC CLKOUTFAST", "clock pin"],
+    "P2.00": ["SPIM00/20 DCX", "UARTE00/20 RXD", "FLPR QSPI D3"],
+    "P2.01": ["SPIM00/20 SCK", "SPIS00/20 SCK", "FLPR QSPI SCK", "clock pin"],
+    "P2.02": ["SPIM00/20 SDO", "SPIS00/20 SDO", "UARTE00/20 TXD"],
+    "P2.03": ["FLPR QSPI D2"],
+    "P2.04": ["SPIM00/20 SDI", "SPIS00/20 SDI", "UARTE00/20 CTS"],
+    "P2.05": ["SPIM00/20 CSN", "SPIS00/20 CSN", "UARTE00/20 RTS"],
+    "P2.06": ["SPIM00/21 SCK", "SPIS00/21 SCK", "TRACECLK", "clock pin"],
+    "P2.07": ["SPIM00/21 DCX", "UARTE00/21 RXD", "TRACEDATA0 / SWO"],
+    "P2.08": ["SPIM00/21 SDO", "SPIS00/21 SDO", "UARTE00/21 TXD", "TRACEDATA1"],
+    "P2.09": ["SPIM00/21 SDI", "SPIS00/21 SDI", "UARTE00/21 CTS", "TRACEDATA2"],
+    "P2.10": ["SPIM00/21 CSN", "SPIS00/21 CSN", "UARTE00/21 RTS", "TRACEDATA3"],
+    "P1.11": ["AIN4", "clock pin"],
+    "P1.12": ["AIN5", "clock pin"],
+    "P0.03": ["GRTC PWMOUT", "clock pin"],
+    "P0.04": ["GRTC CLKOUT32K", "clock pin"]
+  },
+  "gaps": ["Read from Nordic's HTML datasheet v1.0 through a web reader (its PDF can't be downloaded by a script); the clock-pin flags come from a table that read garbled and weren't checked against the PDF.", "Not found: TIMER capture/compare counts, the PWM counter width, and which ports each peripheral instance may use (power domains). 'Any GPIO' here means any pin through PSEL, most likely limited to its own port.", "Only the GPIOs the XIAO nRF54L15 uses and a few dedicated pins are listed, not the whole QFN48 pin table."]
+}
