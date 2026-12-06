@@ -1,5 +1,6 @@
 <script lang="ts">
   import AgentBanner from './components/AgentBanner.svelte';
+  import ComputerBanner from './components/ComputerBanner.svelte';
   import BenchStrip from './components/BenchStrip.svelte';
   import FlashBanner from './components/FlashBanner.svelte';
   import ScratchBench from './components/ScratchBench.svelte';
@@ -28,6 +29,7 @@
 </script>
 
 <TopBar />
+<ComputerBanner />
 <BenchStrip />
 <AgentBanner />
 <FlashBanner />

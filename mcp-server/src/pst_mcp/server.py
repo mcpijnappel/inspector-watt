@@ -259,7 +259,7 @@ async def search_log(
 @mcp.tool()
 async def list_events(
     session_id: SessionId,
-    kind: Annotated[str | None, Field(description="e.g. wake, gap, reset, flash, power_on, power_off, dut_restore, dut_not_restored, log_gap, low_disk, battery, battery_end")] = None,
+    kind: Annotated[str | None, Field(description="e.g. wake, gap, reset, flash, power_on, power_off, dut_restore, dut_not_restored, log_gap, low_disk, battery, battery_end, computer")] = None,
     start_s: StartS = None, end_s: EndS = None,
     limit: Annotated[int, Field(ge=1, le=2000)] = 100,
 ) -> dict:
@@ -267,7 +267,9 @@ async def list_events(
     resets (from the serial log: brownout, watchdog, crash, software reset, power lost; with the log line before
     it), firmware flashes by the tracker (data: project, version, git, host, result; resets during them are
     expected), battery-emulation voltage steps, board power changes, stretches where lines of a log were lost because
-    its source was away (log_gap; data: source, label, reason), ..."""
+    its source was away (log_gap; data: source, label, reason), stretches where the tracker's own computer had
+    under-voltage, a slowed CPU or urgent heat (computer; data: what = undervoltage | slowed | hot, reason): current,
+    timing and logs from then may be off, ..."""
     ev = await api.get(f"/api/sessions/{session_id}/events", kind=kind, start_s=start_s, end_s=end_s, limit=limit + 1)
     return {"events": ev[:limit], "more": len(ev) > limit}
 

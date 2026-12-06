@@ -20,6 +20,7 @@
   import { sessionWarnings, type SessionWiring } from '../lib/buswords';
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
   import { gapSpans, withGaps } from '../lib/loggaps';
+  import { markBanner } from '../lib/computerwords';
   import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import { hasCurrent } from '../lib/signals';
@@ -67,6 +68,8 @@
   let events = $state<SessionEvent[]>([]);
   let logGaps = $state.raw<SessionEvent[]>([]);
   let gapEvents = $state.raw<SessionEvent[]>([]);
+  /** Under-voltage, a slowed CPU or urgent heat on the tracker's computer during the recording ("computer" events). */
+  let computerMarks = $state.raw<SessionEvent[]>([]);
   let eventTab = $state<'wake' | 'other'>('wake');
 
   // the logic analyzer's messages stored with the session, for what the chart shows
@@ -243,11 +246,12 @@
 
   async function loadEvents() {
     // the log's gaps on their own: a long recording has more wakes than one answer holds
-    const [e, g, cg] = await Promise.all([api.events(id).catch(() => null), s?.events.log_gap ? api.events(id, 'log_gap').catch(() => null) : [],
-      s?.events.gap ? api.events(id, 'gap').catch(() => null) : []]);
+    const [e, g, cg, pc] = await Promise.all([api.events(id).catch(() => null), s?.events.log_gap ? api.events(id, 'log_gap').catch(() => null) : [],
+      s?.events.gap ? api.events(id, 'gap').catch(() => null) : [], s?.events.computer ? api.events(id, 'computer').catch(() => null) : []]);
     if (e) events = e;
     if (g) logGaps = g;
     if (cg) gapEvents = cg;
+    if (pc) computerMarks = pc;
   }
 
   async function loadSession(first = false) {
@@ -558,6 +562,7 @@
     const g = gapEvents.filter((e) => e.data.reason === 'samples_missed' && e.end_t != null);
     return { n: g.length, s: g.reduce((a, e) => a + (e.end_t! - e.t), 0) };
   });
+  const computerBanner = $derived(markBanner(computerMarks, () => null));
 </script>
 
 <div class="page">
@@ -601,6 +606,9 @@
     {#if missed.n}
       <div class="banner warn" role="status"><strong>Current missing:</strong> {fmtSpan(missed.s)} in {missed.n} {missed.n === 1 ? 'gap' : 'gaps'}. The PPK2 dropped
         those samples because the PC didn't read them in time: it was too busy. The duration counts that time; the charge and the averages leave it out.</div>
+    {/if}
+    {#if computerBanner}
+      <div class="banner warn" role="status"><strong>{computerBanner.head}</strong> {computerBanner.text}</div>
     {/if}
 
     <section class="kpis" aria-label="Summary">

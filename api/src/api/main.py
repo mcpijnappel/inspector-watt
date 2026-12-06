@@ -31,6 +31,7 @@ from .clocktimes import wall_of
 from .migrate import migrate
 from .removal import Removal
 from .resources import Resources
+from .computer import Computer, Marker
 from . import ota
 from . import pins as pin_map
 from . import projects
@@ -74,10 +75,12 @@ async def lifespan(app: FastAPI):
         except OSError as e:
             log.warning("no Arduino OTA endpoint: UDP %d: %s", OTA_PORT, e)
     sampler = asyncio.create_task(resources.run())
+    watcher = asyncio.create_task(watch_computer())
     streams_push = asyncio.create_task(push_streams_when_up())
     remover = asyncio.create_task(removal.run())
     yield
     sampler.cancel()
+    watcher.cancel()
     remover.cancel()
     streams_push.cancel()
     if ota_transport:
@@ -153,6 +156,51 @@ removal = Removal(lambda: pool, DATA_DIR)
 async def health_resources(period: int = Query(3600, ge=60, le=86400)):
     """CPU and memory of each service and of the machine: now, and min / avg / max over the period (seconds)."""
     return resources.report(period)
+
+
+computer = Computer(data_dir=str(DATA_DIR))
+computer_marks = Marker(lambda sql, params=None: q_one(sql, params), Jsonb)
+
+
+async def computer_disk_inputs() -> None:
+    """Capture's disk margin, and how fast recent recordings wrote detail data (bytes per hour of recording)."""
+    cap = await capture_get("/settings")
+    gb = (cap or {}).get("min_free_gb")
+    if gb is None:
+        gb = (await get_setting_value("capture") or {}).get("min_free_gb", 10.0)
+    computer.min_free_bytes = int(float(gb) * 2**30)
+    r = await q_one("""SELECT sum(bytes)::float8 AS b, sum(n_samples)::float8 AS n FROM (
+                         SELECT bytes, n_samples FROM raw_segments WHERE kind = 'detail' ORDER BY id DESC LIMIT 500) r""")
+    if r and r["n"] and r["n"] * SAMPLE_PERIOD_S >= 300:
+        computer.rate_bph = r["b"] / (r["n"] * SAMPLE_PERIOD_S / 3600)
+
+
+async def watch_computer() -> None:
+    """Every second: the computer's readings, and a mark on the running recording while a problem lasts. Every minute:
+    the disk margin and rate."""
+    try:
+        await computer_marks.close_left_open()
+    except Exception:  # noqa: BLE001
+        log.exception("computer marks: closing the ones left open failed")
+    n = 0
+    while True:
+        try:
+            await asyncio.to_thread(computer.tick)
+            if n % 60 == 0:
+                await computer_disk_inputs()
+            await computer_marks.step(computer.marks(), time.time())
+        except Exception:  # noqa: BLE001 - a bad read must not stop the watching
+            if n % 60 == 0:
+                log.exception("computer reading failed")
+        n += 1
+        await asyncio.sleep(1)
+
+
+@app.get("/api/health/computer")
+async def health_computer():
+    """The computer the tracker runs on: power (a Pi), CPU clock and heat throttling, temperature, memory, disk, and
+    the warnings that need a person (a better supply, air, disk space), each with what to do."""
+    return computer.report()
 
 
 @app.get("/api/health")
