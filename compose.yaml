@@ -96,6 +96,7 @@ services:
     volumes:
       - ${DATA_DIR:-./data}:/data:z
       - /sys/fs/cgroup:/host-cgroup:ro  # each service's CPU and memory counters (read only)
+      - /sys/devices/system/cpu:/host-sys/cpu:ro  # heat-throttling counters, which Docker hides in a container (read only)
     depends_on:
       db:
         condition: service_healthy

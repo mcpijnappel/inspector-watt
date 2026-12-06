@@ -1,5 +1,5 @@
 <script lang="ts">
-  // System health: the services (running, CPU, memory), the modules, the current meter, UART, the board's USB, live
+  // System health: the services (running, CPU, memory), the computer (power, heat, disk), the modules, the current meter, UART, the board's USB, live
   // buffer and recording: only the instruments this bench has. Live from the status poll.
   import { api, type Health } from '../../lib/api';
   import { devPath, fmtBytes, fmtClock, fmtDuration, fmtSpan } from '../../lib/format';
@@ -7,6 +7,7 @@
   import ModulesHealth from './ModulesHealth.svelte';
   import ResourcesPanel from './ResourcesPanel.svelte';
   import SectionHead from './SectionHead.svelte';
+  import ThisComputer from './ThisComputer.svelte';
 
   let health = $state<Health | null>(null);
   let cal = $state<Record<string, unknown> | null>(null);
@@ -66,6 +67,7 @@
         {#if state}<span class="dot" class:ok={state === 'ok'} class:bad={state === 'bad'} class:warn={state === 'warn'}></span>{/if}{k}{state === 'ok' && k !== 'Recording writes' ? '' : `: ${v}`}</span>
     {/each}
   </section>
+  <ThisComputer />
   <ResourcesPanel />
   <ModulesHealth />
   {#if s?.missed}

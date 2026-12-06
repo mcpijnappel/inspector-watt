@@ -13,6 +13,8 @@
   import AgentChip from './AgentChip.svelte';
   import ProjectSwitcher from './ProjectSwitcher.svelte';
   import { usb } from '../lib/usb.svelte';
+  import { computer } from '../lib/computer.svelte';
+  import { warningDetail, warningTitle } from '../lib/computerwords';
 
   // The frame (docs/design.md, plan "project workspace"): logo (the landing page), the project switcher and the
   // project's five tabs on the left; the instruments, REC and the Agent chip, then Library, Settings and the theme on
@@ -24,6 +26,11 @@
   $effect(() => bench.ensure());
   $effect(() => projects.ensure());
   $effect(() => bus.watch());
+  $effect(() => computer.ensure());
+  /** The computer warning whose details are open (its id). */
+  let warnOpen = $state<string | null>(null);
+  const warns = $derived(computer.warnings);
+  const openWarn = $derived(warns.find((w) => w.id === warnOpen) ?? null);
 
   let stopping = $state(false);
   let error = $state('');
@@ -94,14 +101,31 @@
       </div>
     {/if}
   </div>
-  {#if alerts.length && !live.statusError}
+  {#if (alerts.length && !live.statusError) || warns.length}
     <div class="alerts">
-      {#each alerts as i (i.id)}
+      {#each live.statusError ? [] : alerts as i (i.id)}
         <button class="chip alert {i.tone}" type="button" title={i.detail ?? `${i.name}: ${i.text}`} onclick={() => (i.tone === 'bad' ? (location.hash = `#/settings/instruments/${i.id}`) : (deviceOpen = true))}>
           <span class="dot" class:bad={i.tone === 'bad'} class:warn={i.tone === 'warn'} class:flash={i.tone === 'flash'} class:pulse={i.pulse}></span>{i.alert}
           {#if i.progress != null}<span class="mini" aria-hidden="true"><i style:width="{i.progress}%"></i></span>{/if}
         </button>
       {/each}
+      <!-- the computer's own problems (power, heat, disk): they stay while they last and can't be closed -->
+      {#each warns as w (w.id)}
+        <button class="chip alert wchip {w.level === 'urgent' ? 'bad' : 'warn'}" type="button" aria-expanded={warnOpen === w.id} aria-haspopup="dialog"
+          title={`${w.level === 'urgent' ? 'Urgent' : 'Warning'}: ${warningTitle(w)}`} onclick={() => (warnOpen = warnOpen === w.id ? null : w.id)}>
+          {@render warnIcon(w.id)}{w.chip}
+        </button>
+      {/each}
+      {#if openWarn}
+        {@const w = openWarn}
+        <div class="popover wpop" role="dialog" aria-label={warningTitle(w)} use:outside={(e) => { if (e instanceof KeyboardEvent || !(e?.target as Element | null)?.closest?.('.wchip')) warnOpen = null; }}>
+          <span class="wlevel {w.level === 'urgent' ? 'bad' : 'warn'}">{@render warnIcon(w.id)}{w.level === 'urgent' ? 'Urgent' : 'Warning'}</span>
+          <span class="wwhat">{warningTitle(w)}</span>
+          <span class="wdetail">{warningDetail(w)}</span>
+          <span class="wdo"><b>What to do:</b> {w.todo}</span>
+          <a class="wlink" href="#/settings/health" onclick={() => (warnOpen = null)}>Settings → Health → This computer</a>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -147,6 +171,15 @@
   </nav>
 {/if}
 
+{#snippet warnIcon(id: string)}
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {#if id.startsWith('undervoltage')}<path d="M13 2 4 14h7l-1 8 9-12h-7z"></path>
+    {:else if id === 'hot'}<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path>
+    {:else if id === 'slowed'}<path d="M12 14l4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path>
+    {:else if id.startsWith('disk')}<path d="M22 12H2"></path><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><path d="M6 16h.01M10 16h.01"></path>
+    {:else}<path d="M12 9v4M12 17h.01"></path><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path>{/if}
+  </svg>
+{/snippet}
 {#snippet gear()}
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"></path></svg>
 {/snippet}
@@ -177,6 +210,18 @@
   .alert.bad { background: var(--rec-bg); color: var(--rec); }
   .alert.warn { background: var(--warn-bg); color: var(--warn); }
   .alert.flash { background: var(--firmware-bg); color: var(--firmware); }
+  .alerts { position: relative; }
+  .wpop { top: calc(100% + 6px); right: 0; width: min(360px, calc(100vw - 24px)); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-body); }
+  .wlevel { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 1px 8px; border-radius: var(--r-pill); font-size: var(--fs-small); font-weight: 600; }
+  .wlevel.bad { background: var(--rec-bg); color: var(--rec); }
+  .wlevel.warn { background: var(--warn-bg); color: var(--warn); }
+  .wwhat { font-weight: 600; }
+  .wdetail { color: var(--muted); font-size: var(--fs-small); }
+  .wdo { border-left: 2px solid var(--warn); padding-left: 8px; font-size: var(--fs-small); }
+  .wdo b { font-weight: 600; }
+  .wlink { color: var(--accent); text-decoration: none; font-size: var(--fs-small); align-self: flex-start; min-height: 24px; display: inline-flex; align-items: center; }
+  .wlink:hover { text-decoration: underline; }
+  @media (pointer: coarse) { .wlink { min-height: 44px; } }
   .mini { width: 38px; height: 4px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; }
   .mini i { display: block; height: 100%; background: var(--firmware); }
   .anchor { position: relative; }
@@ -203,6 +248,7 @@
     .devices .anchor, .bench { min-width: 0; max-width: 100%; }
     /* a chip that needs you goes on a row of its own under the switcher and the bench chip */
     .alerts { order: 1; flex-basis: 100%; }
+    .wpop { left: 0; right: auto; }
     .error.full { order: 2; }
     .ib { width: 44px; height: 44px; }
     .more { display: block; }

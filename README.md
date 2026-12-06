@@ -312,7 +312,10 @@ The gear icon in the top bar:
 - **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
 - **Agents (MCP):** see below.
-- **System health:** services, PPK2 stream counters (lost samples, gaps, clock drift), UART, live buffer.
+- **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
+  counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
+  power supply, air, disk space) also shows as a chip in the top bar while it lasts, an urgent one as a banner, and a
+  recording it happened during keeps a mark.
 
 ## Agents (MCP)
 
@@ -557,6 +560,7 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 | A CH340 or CP210x adapter doesn't show up at all | `brltty` (for braille displays) takes some of them: remove it if you don't use one. |
 | "bind source path does not exist: …/data" | Make the folder next to `compose.yaml`: `mkdir data`. |
 | Lost samples or gaps | Settings → System health. Plug the PPK2 straight into the computer (no hub, short cable) and keep heavy work off that machine. |
+| "Under-voltage" or "Power dropped" in the top bar (Raspberry Pi) | The Pi's supply dropped below 4.63 V: it can freeze or lose USB devices. Use a 5.1 V / 3 A supply and a short, thick cable; check HATs and USB devices that draw from the Pi. |
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
 | A recording stops writing raw files or bus messages | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
 | "I2C SDA and SCL look swapped" | The analyzer's two I2C clips are the other way round than its settings say. Press *Swap in the settings*, or swap the clips. What was recorded before stays as it was decoded. |

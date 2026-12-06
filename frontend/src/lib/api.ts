@@ -553,6 +553,8 @@ export type SessionEvent = {
   mean_a: number | null;
   charge_c: number | null;
   data: Record<string, unknown>;
+  /** The clock time (ISO). */
+  wall?: string | null;
 };
 
 export type SessionLogLine = { t: number; sample_idx: number | null; wall: string; text: string; source: string };
@@ -826,6 +828,35 @@ export type Resources = {
   services: ServiceUse[];
 };
 
+/** A problem with the computer the tracker runs on that a person has to fix (GET /api/health/computer). */
+export type ComputerWarning = {
+  id: 'undervoltage' | 'undervoltage_seen' | 'disk_full' | 'disk_low' | 'hot' | 'slowed';
+  level: 'warning' | 'urgent';
+  chip: string; title: string; detail: string; todo: string;
+  /** Urgent ones: the bold start of the banner under the top bar. */
+  banner: string | null;
+  /** Unix time that ends the title ("… since 14:02"). */
+  since: number | null;
+  last?: number;
+};
+export type Computer = {
+  machine: { kind: 'pi' | 'x86' | 'other'; model: string; cores: number | null; mem_total: number | null };
+  watching_since: number;
+  /** null: no under-voltage reading on this computer (only a Raspberry Pi has one). */
+  power: { now: boolean; dips: number; last: { at: number; s: number } | null } | null;
+  cpu: {
+    busy: number | null; busiest_core: number | null; slowed: boolean;
+    clock: { mhz: number; max_mhz: number; hw_max_mhz: number; governor: string | null } | null;
+    throttle_count: number | null;
+    check: 'throttle_count' | 'clock' | null;
+  };
+  temperature: { c: number; source: string; limit_c: number | null; warn_c: number; urgent_c: number; level: 'warning' | 'urgent' | null } | null;
+  memory: { total: number; used: number } | null;
+  disk: { free: number; total: number; min_free: number | null; hours_left: number | null; rate_bph: number; measured: boolean } | null;
+  warnings: ComputerWarning[];
+  pi: boolean;
+};
+
 export class ApiError extends Error {}
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -1001,6 +1032,7 @@ export const api = {
   deleteMcpToken: (id: number) => req<McpStatus>('DELETE', `/api/mcp/tokens/${id}`),
   health: () => req<Health>('GET', '/api/health'),
   resources: (periodS: number) => req<Resources>('GET', `/api/health/resources?period=${periodS}`),
+  computer: () => req<Computer>('GET', '/api/health/computer'),
   analyzerStatus: () => req<{ stream: { running: boolean; rate: number; buffer_s: number; buffered_s: number; error: string | null; restarts: number } | null; devices: { driver: string; conn: string | null; description: string }[] }>('GET', '/api/modules/analyzer/status'),
   meterMetadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/meter/metadata'),
 
