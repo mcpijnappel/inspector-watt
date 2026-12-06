@@ -10,6 +10,7 @@
 
 import { api, type BufferWindow, type InstrumentInfo, type LogLine, type RangeStats, type Status } from './api';
 import { showsStrip } from './signals';
+import { loadSmooth, MARGIN_S, saveSmooth } from './smooth';
 
 export const PERIOD = 1e-5;
 const POINTS = 1500; // bins across the visible window
@@ -38,6 +39,10 @@ class LiveStore {
   noMeter = $derived(this.status != null && this.status.meter == null);
   wsOpen = $state(false);
   windowS = $state(loadWindow());
+  /** Smooth scrolling while following (lib/smooth.ts); kept in the browser. */
+  smooth = $state(loadSmooth());
+  /** What the smooth chart shows right now (it trails the newest data): a pause freezes exactly this. */
+  shown: Range | null = null;
   /** Bumped whenever the chart arrays change (they are plain arrays for speed). */
   version = $state(0);
   /** Recent lines of every serial source, by id (the main log's since the page opened; the others' since then too). */
@@ -135,9 +140,28 @@ class LiveStore {
     else void this.connect();
   }
 
+  setSmooth(on: boolean) {
+    this.smooth = on;
+    saveSmooth(on);
+  }
+
   pause() {
     if (this.paused) return;
     this.paused = true;
+    const s = this.shown;
+    this.shown = null;
+    if (s && this.x.length) {
+      // the smooth chart trails the newest data: keep what it showed, not what came in after
+      const i = indexAt(this.x, s.a - 1e-9) + 1;
+      const j = indexAt(this.x, s.b) + 1;
+      if (j > i) {
+        this.x = this.x.slice(i, j);
+        this.mn = this.mn.slice(i, j);
+        this.mx = this.mx.slice(i, j);
+        this.avg = this.avg.slice(i, j);
+        this.version++;
+      }
+    }
     const n = this.x.length;
     this.view = n ? { a: this.x[0], b: this.x[n - 1] } : null;
   }
@@ -308,11 +332,12 @@ class LiveStore {
     if (!this.paused) this.clear();
     this.gen = st.buffer.generation;
     const end = st.buffer.end_idx;
-    const start = Math.max(st.buffer.start_idx, end - Math.round(this.windowS / PERIOD));
+    const span = this.windowS + this.margin();
+    const start = Math.max(st.buffer.start_idx, end - Math.round(span / PERIOD));
     // Paused before anything was loaded (opened while the board is off): show the last data, frozen.
     const frozenEmpty = this.paused && !this.x.length;
     if ((!this.paused || frozenEmpty) && end - start > 100) {
-      const w = await api.window(start, end, POINTS);
+      const w = await api.window(start, end, Math.round((POINTS * span) / this.windowS));
       if (epoch !== this.epoch || (this.paused && !frozenEmpty)) return;
       this.appendWindow(w, true);
       if (this.paused && this.x.length) this.view = { a: this.x[0], b: this.x[this.x.length - 1] };
@@ -390,10 +415,15 @@ class LiveStore {
     }
   }
 
+  /** Data kept before the window: the smooth chart's left edge trails the newest data. */
+  private margin() {
+    return this.smooth ? MARGIN_S : 0;
+  }
+
   private trim() {
     const n = this.x.length;
     if (!n) return;
-    const cutoff = this.x[n - 1] - this.windowS;
+    const cutoff = this.x[n - 1] - this.windowS - this.margin();
     let i = 0;
     while (i < n && this.x[i] < cutoff) i++;
     if (i > 0) {

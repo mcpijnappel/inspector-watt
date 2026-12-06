@@ -46,6 +46,13 @@
   const late = $derived(lateMeter(st));
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const presetWindow = $derived(WINDOWS.some(([s]) => s === live.windowS));
+  /** The chart scrolls by the clock (lib/smooth.ts): switched on, and following (not paused or zoomed). */
+  const smoothing = $derived(live.smooth && !live.paused);
+  function chartScale(sc: ChartScale) {
+    scale = sc;
+    // a pause freezes what the smooth chart shows, not the newest data it hasn't scrolled to yet
+    live.shown = smoothing ? { a: sc.min, b: sc.max } : null;
+  }
 
   // Unexpected board resets in the recording, from the api (re-read every 15 s while recording).
   let resets = $state<{ count: number; groups: ResetGroup[] } | null>(null);
@@ -66,9 +73,11 @@
     const n = x.length;
     if (!n) return null;
     const last = x[n - 1];
+    // the window (smooth scrolling keeps a little more data than it shows)
+    const from = indexAt(x, last - live.windowS - 1e-9) + 1;
     let peak: number | null = null;
-    for (const v of live.mx) if (v != null && (peak == null || v > peak)) peak = v;
-    return { now: meanFrom(live.avg, indexAt(x, last - 0.5) + 1), win: meanFrom(live.avg, 0), peak };
+    for (let i = from; i < n; i++) { const v = live.mx[i]; if (v != null && (peak == null || v > peak)) peak = v; }
+    return { now: meanFrom(live.avg, indexAt(x, last - 0.5) + 1), win: meanFrom(live.avg, from), peak };
   });
   const sessionAvg = $derived(session?.charge_c != null && session.measured_s > 0 ? session.charge_c / session.measured_s : null);
   const lifeAvg = $derived(sessionAvg ?? stats?.win ?? null);
@@ -342,12 +351,14 @@
       <div class="chartwrap">
         <CurrentChart x={live.x} mn={live.mn} mx={live.mx} avg={live.avg} version={live.version} {log} {markers} {gaps} {cursor} {showBand} {showAvg} highlights={[...flashHighlights, ...busHighlight]}
           selection={live.selection} onselect={(r) => live.select(r)} endLabel={live.paused ? 'end' : 'now'} height={400}
-          label="Current over time" onscale={(sc) => (scale = sc)} />
+          smooth={smoothing ? live.windowS : 0} label="Current over time" onscale={chartScale} />
         {#if lanes.length}<ChipLanes {lanes} {scale} lit={busLit} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in this window" />{/if}
       </div>
       <div class="legend">
         <button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
         <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>
+        <button type="button" class="toggle" aria-pressed={live.smooth} title="Scroll by the clock, 0.2 s behind, instead of jumping with each update. Off: moves with the data as it comes in."
+          onclick={() => live.setSmooth(!live.smooth)}>smooth scrolling</button>
         <span><i class="sw tick"></i>log line</span>
         {#if flashHighlights.length}<span><i class="sw flash"></i>firmware flash</span>{/if}
         {#if bus.analyzer && bus.events.length}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
@@ -439,6 +450,7 @@
   /* As tall as the chart (and the Bus panel under it), never taller: its lines scroll */
   .logwrap { flex: 1 1 380px; min-width: 0; display: flex; min-height: 600px; contain: size; }
   .logwrap > :global(*) { flex: 1 1 0; }
+  @media (pointer: coarse) { .toggle { min-height: 44px; } }
   :global(.u-select) { background: var(--sel) !important; box-shadow: inset 1px 0 0 var(--accent), inset -1px 0 0 var(--accent); }
   @media (max-width: 720px) {
     .page { padding: 12px; gap: 12px; }
