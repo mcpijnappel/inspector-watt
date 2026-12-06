@@ -1,6 +1,11 @@
 <script lang="ts">
   // Current over time with uPlot: mean line + min/max band, optional log scale,
   // log-line "rug" ticks along the top and a cursor with a small label.
+  //
+  // Smooth mode (Live while following, lib/smooth.ts): the right edge follows the clock instead of the newest data.
+  // The chart is redrawn when data arrives, a little wider than shown, and slid along between updates with a CSS
+  // transform. The axes and the grid stay still: they're copied onto a canvas underneath, and the plot area slides in a
+  // clipped box above it. Everything drawn in the plot (trace, markers, gaps, bands, highlights, cursor) slides with it.
   import uPlot from 'uplot';
   import 'uplot/dist/uPlot.min.css';
   import { untrack } from 'svelte';
@@ -11,6 +16,7 @@
   import type { ChartScale } from '../lib/lanes';
   import type { GapSpan } from '../lib/loggaps';
   import type { Range } from '../lib/live.svelte';
+  import { AHEAD_S, LAG_S, slidePx, smoothRange, StreamClock } from '../lib/smooth';
 
   type Props = {
     x: number[];
@@ -40,17 +46,37 @@
     label?: string;
     /** Called when the x scale or the plot area changes (chip lanes under the chart line up with it). */
     onscale?: (s: ChartScale) => void;
+    /** Follow the clock and slide smoothly between updates, showing this many seconds (Live while following); 0 draws as before. */
+    smooth?: number;
   };
 
-  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale }: Props = $props();
+  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0 }: Props = $props();
 
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
   let cursorLeft = $state<number | null>(null);
+  let tipEl = $state<HTMLDivElement>();
   const FLOOR = 1e-8; // log scale can't show 0
+
+  // smooth mode ------------------------------------------------------------------------------------------------
+  const clock = new StreamClock();
+  /** The last smooth draw: its right edge and range (s), seconds per device pixel, and the pixels shown / drawn. */
+  let sm: { edge: number; min: number; max: number; pxS: number; visPx: number; totalPx: number } | null = null;
+  /** CSS pixels drawn past the right edge (smooth mode). */
+  let ahead = 0;
+  /** Device pixels the drawn chart is slid to the left. */
+  let slide = 0;
+  let still: HTMLCanvasElement | null = null;
+  let clip: HTMLDivElement | null = null;
+  let raf = 0;
+  let layoutKey = '';
+  /** Plot width shown (device px): in smooth mode the part drawn past the right edge is hidden. */
+  const shownW = (u: uPlot) => (sm ? sm.visPx : u.bbox.width);
 
   const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const latest = () => (x.length ? x[x.length - 1] : 0);
+  /** The moment the time axis counts back from: the newest sample, or in smooth mode the right edge. */
+  const endOf = () => (sm ? sm.edge : latest());
   const clamp = (a: (number | null)[]) => (log ? a.map((v) => (v == null ? null : Math.max(v, FLOOR))) : a);
   const data = () => [x, clamp(mx), clamp(mn), clamp(avg)] as uPlot.AlignedData;
 
@@ -105,7 +131,7 @@
         ctx.font = `600 ${11 * dpr}px ${css('--font') || 'sans-serif'}`;
         ctx.textBaseline = 'top';
         const tw = ctx.measureText(hl.label).width;
-        ctx.fillText(hl.label, Math.min(start + 5 * dpr, left + width - tw - 2 * dpr), top + 4 * dpr);
+        ctx.fillText(hl.label, Math.min(start + 5 * dpr, left + shownW(u) - tw - 2 * dpr), top + 4 * dpr);
       }
     }
     ctx.restore();
@@ -115,7 +141,10 @@
   function tellScale(u: uPlot) {
     if (!onscale) return;
     const dpr = devicePixelRatio || 1;
-    const s = { min: u.scales.x.min ?? 0, max: u.scales.x.max ?? 1, left: u.bbox.left / dpr, width: u.bbox.width / dpr };
+    const shift = sm ? slide * sm.pxS : 0;
+    const s = sm
+      ? { min: sm.min + shift, max: sm.edge + shift, left: u.bbox.left / dpr, width: sm.visPx / dpr }
+      : { min: u.scales.x.min ?? 0, max: u.scales.x.max ?? 1, left: u.bbox.left / dpr, width: u.bbox.width / dpr };
     const key = `${s.min}|${s.max}|${s.left}|${s.width}`;
     if (key !== lastScale) {
       lastScale = key;
@@ -158,7 +187,7 @@
     let pos: number | null = null;
     if (cursor) {
       const px = u.valToPos(cursor.x, 'x', true);
-      if (px >= left && px <= left + width) {
+      if (px >= left && px <= left + shownW(u)) {
         ctx.strokeStyle = css('--accent');
         ctx.setLineDash([4 * dpr, 3 * dpr]);
         ctx.beginPath();
@@ -197,8 +226,10 @@
   // Time axis relative to the newest sample: ticks at round steps back from "now".
   const STEPS = [1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600];
   function relativeSplits(u: uPlot, _i: number, min: number, max: number): number[] {
-    const end = latest();
-    const maxTicks = Math.max(2, Math.floor(u.bbox.width / (devicePixelRatio || 1) / 80));
+    const end = endOf();
+    // smooth: ticks only where the chart is shown, at round times back from its right edge (they stay still)
+    if (sm) [min, max] = [sm.edge - smooth, sm.edge];
+    const maxTicks = Math.max(2, Math.floor(shownW(u) / (devicePixelRatio || 1) / 80));
     const step = STEPS.find((s) => (max - min) / s <= maxTicks) ?? 3600;
     const out: number[] = [];
     for (let t = end; t >= min - 1e-9 && out.length < 200; t -= step) if (t <= max + 1e-9) out.push(t);
@@ -215,19 +246,21 @@
   }
 
   function build() {
-    plot?.destroy();
+    destroy();
+    sm = null;
+    ahead = smooth > 0 ? Math.ceil((AHEAD_S / smooth) * (host.clientWidth || 600)) + 2 : 0;
     const grid = css('--grid');
     const faint = css('--faint');
     const font = `11px ${css('--mono') || 'monospace'}`;
     const axis = { stroke: faint, font, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1 } };
     const opts: uPlot.Options = {
-      width: host.clientWidth || 600,
+      width: (host.clientWidth || 600) + ahead,
       height,
       legend: { show: false },
       cursor: { show: true, x: true, y: false, points: { show: false }, drag: { x: true, y: false, setScale: false } },
       // Explicit ranges: with no data yet uPlot gets null min/max, which its log scale can't handle.
       scales: {
-        x: { time: false, range: (_u, min, max) => (min == null || max == null || min === max ? [min ?? 0, (max ?? 0) + 1] : [min, max]) },
+        x: { time: false, range: (_u, min, max) => (sm ? [sm.min, sm.max] : min == null || max == null || min === max ? [min ?? 0, (max ?? 0) + 1] : [min, max]) },
         y: log
           ? { distr: 3, log: 10, range: (_u, min, max) => (min == null || max == null ? [1e-6, 1e-1] : uPlot.rangeLog(Math.max(min, FLOOR), Math.max(max, FLOOR * 10), 10, true)) }
           : { range: (_u, _min, max) => [0, (max || 1e-3) * 1.1] },
@@ -243,7 +276,7 @@
         {
           ...axis,
           splits: xLabel ? absoluteSplits : relativeSplits,
-          values: (_u, splits) => splits.map((v) => (xLabel ? xLabel(v, latest()) : fmtRel(v - latest(), endLabel))),
+          values: (_u, splits) => splits.map((v) => (xLabel ? xLabel(v, latest()) : fmtRel(v - endOf(), endLabel))),
         },
         {
           ...axis,
@@ -253,19 +286,122 @@
         },
       ],
       hooks: {
-        drawClear: [drawBands, drawHighlights],
+        // smooth: the axes and grid are copied to the still canvas before the bands go on (they slide)
+        ...(smooth > 0 ? { drawAxes: [copyStill, drawBands, drawHighlights] } : { drawClear: [drawBands, drawHighlights] }),
         draw: [drawOverlay],
         setSelect: [
           (u) => {
             if (u.select.width < 3 || !onselect) return;
-            const a = u.posToVal(u.select.left, 'x');
-            const b = u.posToVal(u.select.left + u.select.width, 'x');
+            let a = u.posToVal(u.select.left, 'x');
+            let b = u.posToVal(u.select.left + u.select.width, 'x');
+            if (sm) {
+              // the drawing under the mouse has slid on since it was drawn
+              const shift = slide * sm.pxS;
+              a += shift;
+              b = Math.min(b + shift, sm.edge + shift);
+            }
             if (!selection || Math.abs(selection.a - a) > 1e-9 || Math.abs(selection.b - b) > 1e-9) onselect({ a, b });
           },
         ],
       },
     };
     plot = new uPlot(opts, data(), host);
+    if (smooth > 0) {
+      // the still canvas (axes, grid) underneath; the plot canvas slides in a box clipped to the plot area
+      const can = plot.ctx.canvas;
+      const wrap = can.parentElement!;
+      still = document.createElement('canvas');
+      clip = document.createElement('div');
+      for (const el of [still, clip]) Object.assign(el.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
+      clip.style.overflow = 'hidden';
+      Object.assign(can.style, { position: 'absolute', willChange: 'transform' });
+      wrap.prepend(still);
+      wrap.insertBefore(clip, can);
+      clip.appendChild(can);
+      layoutKey = '';
+      if (x.length) clock.update(x[x.length - 1], performance.now());
+      smoothRedraw();
+      const frame = () => {
+        raf = requestAnimationFrame(frame);
+        const now = sm && clock.at(performance.now());
+        if (now != null && sm) setSlide(slidePx(now - LAG_S, sm.edge, sm.pxS));
+      };
+      raf = requestAnimationFrame(frame);
+    }
+  }
+
+  function destroy() {
+    cancelAnimationFrame(raf);
+    plot?.destroy();
+    plot = null;
+    still = clip = null;
+    slide = 0;
+    if (tipEl) tipEl.style.transform = tipEl.style.visibility = '';
+  }
+
+  /** Smooth mode: redraw with the right edge at the clock's "now − lag" (on new data, a resize, a tab coming back). */
+  function smoothRedraw() {
+    if (!plot || !(smooth > 0)) return;
+    const dpr = devicePixelRatio || 1;
+    const now = clock.at(performance.now());
+    const totalPx = plot.bbox.width;
+    const visPx = Math.max(1, totalPx - Math.round(ahead * dpr));
+    const right = now != null ? now - LAG_S : latest();
+    const r = smoothRange(right, smooth, visPx, totalPx);
+    sm = { ...r, visPx, totalPx };
+    setSlide(now != null ? slidePx(right, r.edge, r.pxS) : 0);
+    plot.setData(data());
+  }
+
+  /** Slide what was drawn to the left by `px` device pixels (with the cursor's label). */
+  function setSlide(px: number) {
+    if (px === slide) return;
+    slide = px;
+    if (plot) {
+      plot.ctx.canvas.style.transform = px ? `translate3d(${-px / (devicePixelRatio || 1)}px,0,0)` : '';
+      tellScale(plot);
+    }
+    slideTip();
+  }
+
+  /** The cursor's label slides with the drawing. */
+  function slideTip() {
+    if (!tipEl) return;
+    const dpr = devicePixelRatio || 1;
+    tipEl.style.transform = slide ? `translateX(${-slide / dpr}px)` : '';
+    // slid past the left edge of the plot: hidden until the next redraw drops the cursor
+    tipEl.style.visibility = plot && cursorLeft != null && cursorLeft - slide / dpr < plot.bbox.left / dpr ? 'hidden' : '';
+  }
+  $effect(() => {
+    void tipEl;
+    void cursorLeft;
+    untrack(slideTip);
+  });
+
+  /** Smooth mode, before the bands and the data are drawn: the axes and the grid go on the still canvas. */
+  function copyStill(u: uPlot) {
+    if (!still || !clip || !sm) return;
+    const dpr = devicePixelRatio || 1;
+    const can = u.ctx.canvas;
+    const { left, top, height: h } = u.bbox;
+    const visPx = sm.visPx;
+    const sw = Math.min(can.width, Math.round((host.clientWidth || 600) * dpr));
+    const key = `${sw}|${can.width}|${can.height}|${left}|${top}|${visPx}|${h}|${dpr}`;
+    if (key !== layoutKey) {
+      layoutKey = key;
+      if (still.width !== sw) still.width = sw;
+      if (still.height !== can.height) still.height = can.height;
+      Object.assign(still.style, { width: `${sw / dpr}px`, height: `${can.height / dpr}px` });
+      Object.assign(clip.style, { left: `${left / dpr}px`, top: `${top / dpr}px`, width: `${visPx / dpr}px`, height: `${h / dpr}px` });
+      Object.assign(can.style, { left: `${-left / dpr}px`, top: `${-top / dpr}px`, width: `${u.width}px`, height: `${u.height}px` });
+    }
+    const g = still.getContext('2d')!;
+    g.clearRect(0, 0, still.width, still.height);
+    g.drawImage(can, 0, 0, sw, can.height, 0, 0, sw, can.height);
+    g.clearRect(left + visPx, top, sw, h); // the grid drawn past the right edge
+    u.ctx.clearRect(left, top, u.bbox.width, h); // the sliding canvas keeps only what's drawn from here on
+    // the layout moved (a resize, axes settling): draw again with the new width
+    if (u.bbox.width !== sm.totalPx) requestAnimationFrame(smoothRedraw);
   }
 
   // (Re)build when the look changes.
@@ -275,17 +411,32 @@
     void height;
     void showBand;
     void showAvg;
+    void smooth;
     untrack(build);
-    return () => {
-      plot?.destroy();
-      plot = null;
-    };
+    return destroy;
   });
 
   // New data.
   $effect(() => {
     void version;
-    untrack(() => plot?.setData(data()));
+    untrack(() => {
+      if (!plot) return;
+      if (!(smooth > 0)) return plot.setData(data());
+      if (x.length) clock.update(x[x.length - 1], performance.now());
+      else clock.reset();
+      smoothRedraw();
+    });
+  });
+
+  // A tab that comes back (its frames were paused): snap to the clock.
+  $effect(() => {
+    const back = () => {
+      if (document.hidden || !(smooth > 0)) return;
+      clock.snap();
+      smoothRedraw();
+    };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
   });
 
   // Cursor, markers or selection changed.
@@ -302,16 +453,19 @@
   });
 
   $effect(() => {
-    const ro = new ResizeObserver(() => plot?.setSize({ width: host.clientWidth, height }));
+    const ro = new ResizeObserver(() => {
+      if (smooth > 0) ahead = Math.ceil((AHEAD_S / smooth) * (host.clientWidth || 600)) + 2;
+      plot?.setSize({ width: host.clientWidth + (smooth > 0 ? ahead : 0), height });
+    });
     ro.observe(host);
     return () => ro.disconnect();
   });
 </script>
 
 <div class="chart" role="img" aria-label={label}>
-  <div bind:this={host}></div>
+  <div bind:this={host} class:smooth={smooth > 0}></div>
   {#if cursor && cursorLeft != null}
-    <div class="tip" style:left="{cursorLeft}px">
+    <div class="tip" style:left="{cursorLeft}px" bind:this={tipEl}>
       <div class="mono muted small">{cursor.title}</div>
       <div class="mono text">{cursor.text}</div>
     </div>
@@ -320,6 +474,7 @@
 
 <style>
   .chart { position: relative; min-width: 0; }
+  .smooth { overflow: hidden; } /* the part drawn past the right edge */
   .tip {
     position: absolute; top: 14px; margin-left: 10px; max-width: min(340px, 45%);
     background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 10px;
