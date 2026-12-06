@@ -28,3 +28,4 @@ class Config:
     raw_mantissa_bits: int = 12  # raw file precision; 23 = lossless
     http_port: int = int(_env("HTTP_PORT", "8100"))
     log_level: str = _env("LOG_LEVEL", "INFO")
+    test_hooks: bool = _env("CAPTURE_TEST_HOOKS", "") == "1"  # endpoints that break things on purpose (POST /test/...)

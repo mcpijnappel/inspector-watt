@@ -17,6 +17,7 @@ from .instruments import FAILING, IDLE, OK, DeviceError, entry
 from .meter import Meter, RateMeter, StreamStats
 from .power import Power
 from .ppk2 import BYTES_PER_SAMPLE, SAMPLE_RATE_HZ, VDD_MIN_MV, Calibration, Decoder, PowerMode, PPK2Link
+from .ppk2drain import open_feed
 from .sim import SimPPK2Device
 from .timeline import MEASURING_OFF, NO_METER, Timeline
 
@@ -70,9 +71,11 @@ class PPK2:
         self.calibration: Calibration | None = None
         self._ser = None
         self._link: PPK2Link | None = None
+        self._feed = None  # what reads the port while it's connected (ppk2drain.py)
         self.retired = False  # taken off the bench (retire): no commands any more
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="ppk2", daemon=True)
+        self.drop_bytes = 0  # tests: throw this much of what's read away, as if the PPK2 never sent it (drop())
         self.meter = PPK2Meter(self, auto_stream)
         self.power = PPK2Power(self, max_voltage_mv)
 
@@ -119,8 +122,13 @@ class PPK2:
             ser.close()
             raise
         self.timeline.ring.allocate()
+        try:
+            feed = open_feed(ser, READ_SIZE)
+        except Exception:
+            ser.close()
+            raise
         with self.lock:
-            self._ser, self._link = ser, link
+            self._ser, self._link, self._feed = ser, link, feed
             self.calibration = cal
             self.power.box_connected(cal)
             self.meter.box_connected(cal)
@@ -128,20 +136,42 @@ class PPK2:
             self.error = None
         log.info("PPK2 connected on %s (mode=%s, vdd=%s mV)", self.shown_port(), cal.mode, cal.vdd_mv)
 
+    def drop(self, samples: int) -> int:
+        """Tests: the next `samples` (rounded to whole 64) never reach the decoder, like buffers the PPK2 dropped: its
+        sample counter (mod 64) and the 4-byte alignment can't tell. Returns how many."""
+        n = max(0, samples) // 64 * 64
+        self.drop_bytes += n * BYTES_PER_SAMPLE
+        return n
+
+    def _dropped(self, data: bytes) -> bytes:
+        k = min(self.drop_bytes, len(data) // (64 * BYTES_PER_SAMPLE) * 64 * BYTES_PER_SAMPLE)
+        self.drop_bytes -= k
+        return data[k:]
+
     def shown_port(self) -> str:
         return self.path(self.port) or self.port
 
     def close(self, reason: str = "ppk2_reconnect") -> None:
         with self.lock:
+            if self._feed is not None:
+                try:
+                    self._feed.close()
+                except Exception:
+                    pass
             if self._ser is not None:
                 try:
                     self._ser.close()
                 except Exception:
                     pass
-            self._ser = self._link = None
+            self._ser = self._link = self._feed = None
             self.connected = False
             self.power.box_closed()
             self.meter.box_closed(reason)
+
+    def flush(self) -> None:
+        """With the lock held: what was read until now is old (before the stream starts)."""
+        self._feed.flushed = hostclock.now()
+        self._link.ser.reset_input_buffer()
 
     def require_link(self) -> PPK2Link:
         """With the lock held."""
@@ -165,8 +195,10 @@ class PPK2:
                     self._stop.wait(RETRY_S)
                 continue
             try:
-                data = self._ser.read(READ_SIZE)
-                arrival, now = hostclock.now(), time.monotonic()
+                arrival, data = self._feed.read(READ_TIMEOUT_S)
+                now = time.monotonic()
+                if self.drop_bytes and data:
+                    data = self._dropped(data)
                 if data and meter.streaming:
                     meter.handle(data, arrival, now)
                     continue
@@ -274,9 +306,14 @@ class PPK2Meter(Meter):
             s.lost += slept
             s.gaps += 1
         blk = self.decoder.feed(data)
-        if not timeline.meter_samples(blk.current, blk.logic, arrival):
+        missed = timeline.meter_samples(blk.current, blk.logic, arrival)
+        if missed is None:
             return  # measuring was just switched off
         self.flowing = True
+        if missed:
+            s.missed += missed
+            s.missed_gaps += 1
+            log.warning("PPK2: %.3f s of samples never came (the PC didn't read them in time): a gap", missed / SAMPLE_RATE_HZ)
         s.decode_s += time.perf_counter() - t0
         s.bytes_read += len(data)
         s.samples += len(blk.current)
@@ -297,7 +334,7 @@ class PPK2Meter(Meter):
                 return
             self.stats = StreamStats()
             try:
-                link.ser.reset_input_buffer()  # what came after the last stop
+                self.box.flush()  # what came after the last stop
             except (serial.SerialException, OSError) as e:
                 raise DeviceError(f"PPK2 not connected ({e})") from e
             self._begin(link)

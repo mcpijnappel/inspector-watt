@@ -55,6 +55,10 @@ class SimPortIn(BaseModel):
     access: bool = True
 
 
+class DropIn(BaseModel):
+    samples: int = Field(ge=64, le=10 * 100_000)
+
+
 class OnOffIn(BaseModel):
     on: bool
 
@@ -510,6 +514,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             for nodes, out in ((svc.finder.unplugged, not body.plugged), (svc.finder.refused, not body.access)):
                 (nodes.add if out else nodes.discard)(body.node)
             return svc.setup_status()
+
+    if svc.finder.sim or cfg.test_hooks:
+        @app.post("/test/ppk2/drop")
+        def test_ppk2_drop(body: DropIn):
+            """Simulator, or CAPTURE_TEST_HOOKS=1: the PPK2's next samples (whole 64) never reach the decoder, like the
+            buffers it drops when the PC doesn't read them in time. Its sample counter can't tell."""
+            box = getattr(svc.meter, "box", None)
+            if box is None:
+                raise HTTPException(409, "there is no PPK2 on this bench")
+            return {"dropped": box.drop(body.samples)}
 
     @app.post("/flash")
     def flash_start(body: FlashIn):

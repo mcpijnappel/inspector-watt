@@ -42,6 +42,9 @@ export type MeterStatus = {
     dropped_bytes?: number;
     decode_load: number | null;
     clock_drift_ppm: number | null;
+    /** Samples the meter never sent (it dropped them: the PC didn't read them in time); their time is a gap. */
+    missed?: number;
+    missed_gaps?: number;
   };
 };
 
