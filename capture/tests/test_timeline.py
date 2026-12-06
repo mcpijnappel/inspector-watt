@@ -235,7 +235,8 @@ def test_a_stall_hands_over_after_2_s(bench):
 
 
 def test_handover_keeps_the_count_and_the_moments():
-    """PPK2 → PC → PPK2, on made-up times and a PPK2 clock that runs 2 % slow: the count goes on where it was, and a
+    """PPK2 → PC → PPK2, on made-up times and a PPK2 clock that runs 100 ppm slow (more than a real one; beyond 200 ppm
+    it would look like samples that never came, see test_missed_samples): the count goes on where it was, and a
     moment keeps its place across each handover."""
     ring = RingBuffer(10 * RATE)
     now = [100.0]
@@ -249,15 +250,16 @@ def test_handover_keeps_the_count_and_the_moments():
         assert ring.end == 3 * RATE and ring.data_end == 0  # the PC's clock, from the start
         now[0] += 0.02  # the meter starts between two ticks: the count is up to now first
         assert tl.meter_started() == (0, 302_000, "no_meter") and ring.end == 302_000
-        for _ in range(240):  # 12 s, in which it gives 11.76 s of samples, each read 5 ms late
+        for k in range(240):  # 12 s, in which it gives 11.9988 s of samples, each read 5 ms late
             now[0] += 0.05
-            assert tl.meter_samples(np.zeros(4900, np.float32), np.zeros(4900, np.uint8), now[0] + 0.005)
-        assert ring.end == 302_000 + 1_176_000  # its samples are the steps, whatever the PC's clock thinks
+            n = 4999 + k % 2
+            assert tl.meter_samples(np.zeros(n, np.float32), np.zeros(n, np.uint8), now[0] + 0.005) == 0
+        assert ring.end == 302_000 + 1_199_880  # its samples are the steps, whatever the PC's clock thinks
         here = tl.stamp()
         assert abs(here - ring.end) < 0.25 * RATE  # the estimate's window is 10 s
         now[0] += 0.4  # quiet: the count waits, a moment still has its place
         tl.tick()
-        assert ring.end == 1_478_000 and abs(tl.stamp() - here - 40_000) <= 1
+        assert ring.end == 1_501_880 and abs(tl.stamp() - here - 40_000) <= 1
         before = tl.stamp()
         tl.meter_stopped("ppk2_reconnect")
         assert tl.stamp() == before and ring.end == before  # the PC carries on from the meter's count
@@ -266,9 +268,9 @@ def test_handover_keeps_the_count_and_the_moments():
             tl.tick()
             assert tl.stamp() > before and ring.end == tl.stamp()
             before = tl.stamp()
-        assert not tl.meter_samples(np.zeros(5, np.float32), np.zeros(5, np.uint8), now[0])  # too late: dropped
+        assert tl.meter_samples(np.zeros(5, np.float32), np.zeros(5, np.uint8), now[0]) is None  # too late: dropped
         since, n, reason = tl.meter_started()
-        assert since == 1_478_000 and since + n == ring.end == before and reason == "ppk2_reconnect"
+        assert since == 1_501_880 and since + n == ring.end == before and reason == "ppk2_reconnect"
         assert tl.stamp() == before
         assert [(s[0], s[3]) for s in seen] == [("meter", "no_meter"), ("pc", "ppk2_reconnect"), ("meter", "ppk2_reconnect")]
     finally:

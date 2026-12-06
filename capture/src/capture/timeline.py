@@ -9,7 +9,8 @@ Handovers:
   During a short hiccup the count just waits for its samples.
 - PC → meter when the meter's stream starts: what it missed is a gap (no data) up to now, then its samples follow.
 
-The PC being suspended is a jump of the count too (hostclock.now includes it), reported as a gap.
+The PC being suspended is a jump of the count too (hostclock.now includes it), reported as a gap. So are samples the
+meter never sent (it dropped them when the PC didn't read them in time, see clocksync.py): SAMPLES_MISSED.
 
 The live buffer (ring) holds the count: its end is the newest step. Clock times: `wall_at` (index → unix time) and
 `stamp` (a moment → index) are the only conversions in capture.
@@ -42,6 +43,7 @@ METER, PC = "meter", "pc"
 NO_METER = "no_meter"  # why the PC runs the count: the meter wasn't there (yet)
 MEASURING_OFF = "measuring_off"
 SUSPEND = "suspend"
+SAMPLES_MISSED = "samples_missed"  # the meter's samples fell behind the PC's clock: some never came
 
 # A unix time further from now than this can't be a moment of this machine's: a module sent milliseconds or
 # microseconds as seconds, or 0 for "not set". Far more than any recording or module run lasts.
@@ -189,9 +191,9 @@ class Timeline:
         self.ring.skip(self.index_at(now) - a)  # never back: a negative skip does nothing
         return (a, self.ring.end) if slept and self.ring.end > a else None
 
-    def _emit_gap(self, gap: tuple[int, int] | None) -> None:
+    def _emit_gap(self, gap: tuple[int, int] | None, reason: str = SUSPEND) -> None:
         if gap and self.on_gap:
-            self.on_gap(*gap, SUSPEND)
+            self.on_gap(*gap, reason)
 
     # the meter ---------------------------------------------------------------------------------------------
     def meter_started(self) -> tuple[int, int, str]:
@@ -223,14 +225,21 @@ class Timeline:
             self._emit_gap(gap)
         return gap[1] - gap[0]
 
-    def meter_samples(self, current: np.ndarray, logic: np.ndarray, arrival: float) -> bool:
-        """Samples that came in at `arrival`. False: the meter isn't the clock (it was just stopped), they're dropped."""
+    def meter_samples(self, current: np.ndarray, logic: np.ndarray, arrival: float) -> int | None:
+        """Samples that came in at `arrival`. Returns how many steps before them had no samples (0: none): they fell
+        behind the PC's clock, so some never came, and that many steps are a gap after them. None: the meter isn't the
+        clock (it was just stopped), they're dropped."""
         with self._lock:
             if not self._metered:
-                return False
+                return None
             self.ring.append(current, logic)
-            self.clock.observe(arrival, self.ring.end)
-            return True
+            missed = self.clock.observe(arrival, self.ring.end)
+            if missed:
+                a = self.ring.end
+                self.ring.skip(missed)
+        if missed:
+            self._emit_gap((a, a + missed), SAMPLES_MISSED)
+        return missed
 
     def meter_stopped(self, reason: str) -> None:
         """The meter has really stopped: the PC's clock carries the count on."""

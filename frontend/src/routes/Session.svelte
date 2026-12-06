@@ -66,6 +66,7 @@
   let selected = $state<LiveLine | null>(null);
   let events = $state<SessionEvent[]>([]);
   let logGaps = $state.raw<SessionEvent[]>([]);
+  let gapEvents = $state.raw<SessionEvent[]>([]);
   let eventTab = $state<'wake' | 'other'>('wake');
 
   // the logic analyzer's messages stored with the session, for what the chart shows
@@ -242,9 +243,11 @@
 
   async function loadEvents() {
     // the log's gaps on their own: a long recording has more wakes than one answer holds
-    const [e, g] = await Promise.all([api.events(id).catch(() => null), s?.events.log_gap ? api.events(id, 'log_gap').catch(() => null) : []]);
+    const [e, g, cg] = await Promise.all([api.events(id).catch(() => null), s?.events.log_gap ? api.events(id, 'log_gap').catch(() => null) : [],
+      s?.events.gap ? api.events(id, 'gap').catch(() => null) : []]);
     if (e) events = e;
     if (g) logGaps = g;
+    if (cg) gapEvents = cg;
   }
 
   async function loadSession(first = false) {
@@ -550,6 +553,11 @@
   const rawText = $derived(s && cur ? Object.entries(s.raw).map(([k, v]) => `${k} ${fmtBytes(v.bytes)}`).join(' · ') || 'no raw data' : '');
   const mainLines = $derived(s?.log_sources.find((x) => x.main)?.lines ?? 0);
   const gapCount = $derived(s?.events.gap ?? 0);
+  // samples the meter dropped because the PC didn't read them in time (capture counts their time as gaps)
+  const missed = $derived.by(() => {
+    const g = gapEvents.filter((e) => e.data.reason === 'samples_missed' && e.end_t != null);
+    return { n: g.length, s: g.reduce((a, e) => a + (e.end_t! - e.t), 0) };
+  });
 </script>
 
 <div class="page">
@@ -589,6 +597,11 @@
     </div>
 
     {#if moving}<MoveSession session={s} onclose={() => (moving = false)} />{/if}
+
+    {#if missed.n}
+      <div class="banner warn" role="status"><strong>Current missing:</strong> {fmtSpan(missed.s)} in {missed.n} {missed.n === 1 ? 'gap' : 'gaps'}. The PPK2 dropped
+        those samples because the PC didn't read them in time: it was too busy. The duration counts that time; the charge and the averages leave it out.</div>
+    {/if}
 
     <section class="kpis" aria-label="Summary">
       {#if cur}
@@ -860,6 +873,7 @@
 <style>
   .typesel { min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 8px; font: inherit; font-size: var(--fs-body); max-width: 220px; }
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
+  .banner.warn { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--warn); background: var(--warn-bg); }
   .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .titlebar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
   .title { flex: 1 1 420px; min-width: 0; }

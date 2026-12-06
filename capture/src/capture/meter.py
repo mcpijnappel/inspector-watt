@@ -25,6 +25,10 @@ class StreamStats:
     reconnects: int = 0  # times the stream resumed after the meter was replugged or stalled
     stalls: int = 0  # times the meter stopped sending data while still connected
     errors: int = 0  # times reading or decoding raised something unexpected; the link is reopened
+    # samples the meter never sent, which its counter can't tell (whole buffers dropped when the PC didn't read them in
+    # time): their time is a gap on the timeline (clocksync.py)
+    missed: int = 0
+    missed_gaps: int = 0
     bytes_read: int = 0
     decode_s: float = 0.0
     started_mono: float | None = None
