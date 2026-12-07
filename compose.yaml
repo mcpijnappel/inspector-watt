@@ -97,6 +97,9 @@ services:
       - ${DATA_DIR:-./data}:/data:z
       - /sys/fs/cgroup:/host-cgroup:ro  # each service's CPU and memory counters (read only)
       - /sys/devices/system/cpu:/host-sys/cpu:ro  # heat-throttling counters, which Docker hides in a container (read only)
+      # Restart and shut down from the app: the api leaves a request in this folder and a helper on the computer acts
+      # on it (sudo sh setup.sh power). Until that's set up, the folder is empty and the app shows that command.
+      - ${HOST_REQUESTS_DIR:-/run/inspector-watt}:/host-requests:z
     depends_on:
       db:
         condition: service_healthy

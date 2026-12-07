@@ -122,6 +122,10 @@ are published for amd64 and arm64. (To change the code, see [Development](#devel
    - A **headless PC** (nobody logged in at a desktop): it gives access to the user who ran `sudo`, or
      `--headless=NAME`. On a desktop PC the one who is logged in gets it.
    - `--dry-run` only says what it would do; `sudo sh setup.sh remove` undoes it.
+   - **Restart and shut down from the app** (optional, its own command): `sudo sh setup.sh power`. It installs a small
+     helper with two systemd units: the app leaves a request in `/run/inspector-watt`, the helper takes it and runs
+     `systemctl poweroff` or `reboot`. The containers get no extra rights. A Raspberry Pi then never has to be
+     unplugged while it writes. `sudo sh setup.sh power remove` undoes it; `sh setup.sh print power` shows what it writes.
 
 4. **Start** it:
    ```
@@ -315,7 +319,9 @@ The gear icon in the top bar:
 - **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
   counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
   power supply, air, disk space) also shows as a chip in the top bar while it lasts, an urgent one as a banner, and a
-  recording it happened during keeps a mark.
+  recording it happened during keeps a mark. **Restart…** and **Shut down…** (also in the top bar's ⋯ menu) stop a
+  running recording (saved as it is) and switch the board's power off first; refused while firmware is flashing. They
+  need `sudo sh setup.sh power` once on the computer (until then they show that command). People only, never agents.
 
 ## Agents (MCP)
 
@@ -744,6 +750,7 @@ each project's log speed in its Hardware tab.
 | `MCP_TOKEN` | – | first start only; then Settings → Agents |
 | `IMAGE_TAG` | latest | published image version for `./dc pull` (`sim` in `sim.env`) |
 | `DB_PASSWORD`, `LOG_LEVEL`, `UID`, `GID` | tracker, INFO, 1000, 1000 | |
+| `HOST_REQUESTS_DIR` | `/run/inspector-watt` | where the api leaves a restart / shut down request for the helper (`setup.sh power`); the simulator uses a folder of its own |
 
 ### api (port 8000, on this machine; `/api/...` through the web port)
 
@@ -773,6 +780,7 @@ each project's log speed in its Hardware tab.
 | `GET /api/record/signals` | what a recording started now would store: `meter` (ready, offline, none), `signals`, `recorded` in words |
 | `GET /api/live/cycles` | the phases and cycles in the live buffer, from the main log and the bench project's rules |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
+| `GET /api/computer/power`, `POST` `{"action": "poweroff" \| "reboot", "stop_recording"}` | restart or shut down the computer: is the helper set up (`ready`, else the `setup` command), a running recording, a flash; the request stops the recording, switches the board's power off, then asks the helper. Not for agents |
 | `/api/device/...` | the capture API below |
 
 Example:

@@ -1,14 +1,19 @@
 #!/bin/sh
-# Inspector Watt: gives this PC's user access to the instruments on USB, with one udev rule file.
+# Inspector Watt: gives this PC's user access to the instruments on USB, with one udev rule file. And, on its own
+# command, lets the app restart and shut down this PC.
 #
-# Please read it before you run it as root. It downloads and installs nothing. It writes one file
-# (/etc/udev/rules.d/70-inspector-watt.rules), tells udev to read it, and says so before it does anything.
+# Please read it before you run it as root. It downloads and installs nothing, and says what it will do before it does
+# anything. The rules: one file (/etc/udev/rules.d/70-inspector-watt.rules), which udev reads. Restart and shut down:
+# a small helper, two systemd units and a tmpfiles.d line (the app leaves a request, the helper runs poweroff or reboot).
 #
 #   sudo sh setup.sh                  install the rules (asks first)
 #   sudo sh setup.sh add 0403:6015    the same, with one more adapter (its USB ids, vendor:product)
 #   sudo sh setup.sh remove           undo it
-#   sh setup.sh check                 what is plugged in, and may you open it? (changes nothing)
+#   sudo sh setup.sh power            let the app restart and shut down this PC (asks first)
+#   sudo sh setup.sh power remove     undo that
+#   sh setup.sh check                 what is plugged in, may you open it, can the app restart this PC? (changes nothing)
 #   sh setup.sh print                 show the rules (changes nothing)
+#   sh setup.sh print power           show the restart / shut down helper and its units (changes nothing)
 #
 #   --dry-run          say what it would do, and do nothing
 #   --yes              don't ask
@@ -141,6 +146,7 @@ content() {
 
 who() { if [ "$ACCESS" = desktop ]; then say "whoever is logged in at the desktop"; else say "the user $ACCESS"; fi; }
 
+# confirm TOOL: after --dry-run, without root, or without the tool it needs (udevadm, systemctl), it stops here.
 confirm() {
   if [ "$DRY" = 1 ]; then
     say ''
@@ -148,7 +154,11 @@ confirm() {
     exit 0
   fi
   [ "$(id -u)" = 0 ] || die "this needs root: sudo sh setup.sh${CMDLINE:+ $CMDLINE}"
-  command -v udevadm >/dev/null 2>&1 || die "udevadm not found: this PC doesn't use systemd's udev"
+  if [ "$1" = udevadm ]; then
+    command -v udevadm >/dev/null 2>&1 || die "udevadm not found: this PC doesn't use systemd's udev"
+  elif ! command -v systemctl >/dev/null 2>&1 || ! command -v systemd-tmpfiles >/dev/null 2>&1; then
+    die "systemctl not found: this PC doesn't use systemd"
+  fi
   if [ "$YES" != 1 ]; then
     [ -t 0 ] || die "it asks before it changes anything: run it from a file in a terminal (or with --yes)"
     printf '\nGo ahead? [y/N] '
@@ -201,7 +211,7 @@ install_rules() {
   if [ "$ACCESS" = desktop ]; then say "(no desktop on this PC? --headless gives it to one user)"; fi
   say "Nothing is downloaded or installed."
   say "Undo: sudo sh setup.sh remove"
-  confirm
+  confirm udevadm
   mkdir -p "$DIR"
   tmp=$(mktemp "$RULES.XXXXXX")
   trap 'rm -f "$tmp"' EXIT
@@ -225,7 +235,7 @@ remove_rules() {
   say "  1. delete $RULES"
   if [ -e "$OLD" ]; then say "     and put back the one that was there before ($OLD)"; fi
   say "  2. reload the udev rules and apply them"
-  confirm
+  confirm udevadm
   rm -f "$RULES"
   if [ -e "$OLD" ] || [ -L "$OLD" ]; then mv "$OLD" "$RULES"; fi
   apply
@@ -239,6 +249,9 @@ check() {
   if ! ours; then row Rules "not installed (sudo sh setup.sh)"
   elif grep -qx "# version: $VERSION" "$RULES"; then row Rules "installed, this version ($(sed -n 's/^# access: /access: /p' "$RULES"))"
   else row Rules "installed, another version: run sudo sh setup.sh again"; fi
+  if ! power_installed; then row Power "the app can't restart or shut down this PC (sudo sh setup.sh power)"
+  elif power_same; then row Power "the app can restart and shut down this PC"
+  else row Power "set up, another version: run sudo sh setup.sh power again"; fi
   if ! command -v docker >/dev/null 2>&1; then row Docker "not found"
   elif ! docker info >/dev/null 2>&1; then row Docker "not running, or you may not use it (sudo usermod -aG docker \$USER, then log in again)"
   elif ! docker compose version >/dev/null 2>&1; then row Docker "running, but without the compose plugin"
@@ -290,6 +303,188 @@ EOF
   done
 }
 
+# Restart and shut down from the app ----------------------------------------------------------------------------------
+# The app (the api container, as the UID in .env) leaves "poweroff <unix time>" or "reboot <unix time>" in $RUN/request
+# (compose mounts $RUN into the api container). A systemd path unit sees it and starts a oneshot service, which runs the
+# helper as root: it takes the request away, checks it, and runs systemctl poweroff or reboot. The containers get no
+# extra rights. A tmpfiles.d line makes $RUN at every boot (the app's user may write in it), with $RUN/ready in it, which
+# tells the app the helper is there.
+RUN=/run/inspector-watt
+HELPER=/usr/local/libexec/inspector-watt-power
+PATH_UNIT=inspector-watt-power.path
+SERVICE=inspector-watt-power.service
+UNITS=/etc/systemd/system
+TMPFILES=/etc/tmpfiles.d/inspector-watt.conf
+POWER_VERSION=1
+
+power_helper() {
+  cat <<'HELPER_EOF'
+#!/bin/sh
+# Written by Inspector Watt setup.sh.
+# Run (as root) by inspector-watt-power.service when the app leaves a request in the folder: "poweroff <unix time>" or
+# "reboot <unix time>". It takes the request away before anything else, so it's never carried out twice, and ignores
+# one that's older than a minute (or from the future). Nothing else is ever run. Undo: sudo sh setup.sh power remove
+set -eu
+dir=${1:-/run/inspector-watt}
+req=$dir/request
+took=$dir/.took
+[ -e "$req" ] || [ -L "$req" ] || exit 0
+mv -f "$req" "$took" 2>/dev/null || exit 0  # gone: the app took it back
+line=
+if [ -f "$took" ] && [ ! -L "$took" ]; then line=$(head -c 40 "$took" | head -n 1) || line=; fi
+rm -f "$took" 2>/dev/null || true
+case "$line" in "poweroff "* | "reboot "*) ;; *) echo "Ignored a request that isn't poweroff or reboot."; exit 0 ;; esac
+word=${line%% *} at=${line#* }
+case "$at" in '' | 0* | *[!0-9]* | ?????????????*) echo "Ignored a request without its time."; exit 0 ;; esac
+age=$(($(date +%s) - at))
+if [ "$age" -gt 60 ] || [ "$age" -lt -5 ]; then echo "Ignored a $word request from $age s ago."; exit 0; fi
+echo "Inspector Watt asked to $word this computer."
+exec systemctl --no-block "$word"
+HELPER_EOF
+}
+
+path_unit() {
+  cat <<EOF
+$MARK Undo: sudo sh setup.sh power remove
+[Unit]
+Description=Inspector Watt: restart or shut down this computer when the app asks
+
+[Path]
+PathExists=$RUN/request
+Unit=$SERVICE
+
+[Install]
+WantedBy=paths.target
+EOF
+}
+
+service_unit() {
+  cat <<EOF
+$MARK Undo: sudo sh setup.sh power remove
+[Unit]
+Description=Inspector Watt: restart or shut down this computer when the app asks
+
+[Service]
+Type=oneshot
+ExecStart=$HELPER $RUN
+TimeoutStartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+EOF
+}
+
+tmpfiles_conf() {
+  cat <<EOF
+$MARK Undo: sudo sh setup.sh power remove
+# The folder the app leaves its requests in (user id ${OWNER% *} may write in it: the app's containers run as that
+# user), and the sign for the app that the helper is there.
+d $RUN 0755 $OWNER -
+f+ $RUN/ready 0644 root root - power-helper $POWER_VERSION
+EOF
+}
+
+power_targets() { printf '%s\n' "$HELPER" "$UNITS/$PATH_UNIT" "$UNITS/$SERVICE" "$TMPFILES"; }
+
+power_content() {
+  case "$1" in
+    "$HELPER") power_helper ;;
+    "$UNITS/$PATH_UNIT") path_unit ;;
+    "$UNITS/$SERVICE") service_unit ;;
+    "$TMPFILES") tmpfiles_conf ;;
+  esac
+}
+
+power_ours() { [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$MARK" "$1"; }
+power_installed() { for f in $(power_targets); do power_ours "$f" || return 1; done; }
+power_same() {
+  for f in $(power_targets); do
+    # the tmpfiles line has a user id in it: any is fine here
+    if [ "$f" = "$TMPFILES" ]; then grep -q "power-helper $POWER_VERSION\$" "$f" || return 1
+    elif [ "$(cat "$f")" != "$(power_content "$f")" ]; then return 1; fi
+  done
+}
+
+# Who may leave requests: the user who ran sudo (the app's containers run as UID / GID in .env, 1000 by default).
+pick_owner() {
+  OWNER="${SUDO_UID:-1000} ${SUDO_GID:-${SUDO_UID:-1000}}"
+  case "$OWNER" in *[!0-9\ ]*) die "not a user id: $OWNER" ;; esac
+}
+
+install_power() {
+  pick_owner
+  say "Inspector Watt: restart and shut down this PC from the app"
+  say ''
+  same=1
+  for f in $(power_targets); do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      power_ours "$f" || die "$f is there and wasn't written by setup.sh: leaving it alone (move it away first)"
+    fi
+    if [ ! -f "$f" ] || [ "$(cat "$f")" != "$(power_content "$f")" ]; then same=0; fi
+  done
+  if [ "$same" = 1 ] && systemctl is-enabled --quiet "$PATH_UNIT" 2>/dev/null; then
+    say "It's set up already, nothing to do. Undo: sudo sh setup.sh power remove"
+    exit 0
+  fi
+  say "This will:"
+  say "  1. write $HELPER: takes a request the app left, checks it and runs"
+  say "     systemctl poweroff or reboot (nothing else). Read it: sh setup.sh print power"
+  say "  2. write $UNITS/$PATH_UNIT and $SERVICE:"
+  say "     systemd runs the helper when the app leaves a request in $RUN"
+  say "  3. write $TMPFILES: makes $RUN at every boot;"
+  say "     user id ${OWNER% *} may write in it (the app's containers run as that user: UID in .env)"
+  say "  4. turn it on: systemctl daemon-reload, enable --now $PATH_UNIT"
+  say "Before it asks, the app stops a running recording and switches the board's power off."
+  say "Anyone who can open the app can then restart or shut down this PC."
+  say "Nothing is downloaded or installed."
+  say "Undo: sudo sh setup.sh power remove"
+  confirm systemctl
+  for f in $(power_targets); do
+    mkdir -p "${f%/*}"
+    tmp=$(mktemp "$f.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    power_content "$f" >"$tmp"
+    if [ "$f" = "$HELPER" ]; then chmod 755 "$tmp"; else chmod 644 "$tmp"; fi
+    mv -f "$tmp" "$f"
+    trap - EXIT
+  done
+  systemd-tmpfiles --create "$TMPFILES"
+  systemctl daemon-reload
+  systemctl enable --now "$PATH_UNIT"
+  say ''
+  say "Done. Restart and Shut down work in the app now (Settings > Health > This computer, and the ... menu)."
+}
+
+remove_power() {
+  any=0
+  for f in $(power_targets); do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      any=1
+      power_ours "$f" || die "$f wasn't written by setup.sh: leaving it alone"
+    fi
+  done
+  if [ "$any" = 0 ]; then say "The restart / shut down helper isn't set up, nothing to do."; exit 0; fi
+  say "This will:"
+  say "  1. turn it off: systemctl disable --now $PATH_UNIT"
+  say "  2. delete $HELPER, the two units and $TMPFILES"
+  say "  3. delete $RUN/ready, so the app shows the setup command again"
+  confirm systemctl
+  systemctl disable --now "$PATH_UNIT" >/dev/null 2>&1 || true
+  for f in $(power_targets); do rm -f "$f"; done
+  rm -f "$RUN/ready" "$RUN/request"
+  systemctl daemon-reload
+  say "Done. The app can't restart or shut down this PC any more."
+}
+
+print_power() {
+  pick_owner
+  for f in $(power_targets); do
+    say "==> $f"
+    power_content "$f"
+    say ''
+  done
+}
+
 usage() { sed -n '2,/^# which adapter/p' "$0" | sed 's/^# \{0,1\}//'; }
 
 main() {
@@ -310,13 +505,17 @@ main() {
         ;;
     esac
   done
-  if [ -n "$ARG" ] && [ "$CMD" != add ]; then die "too many words: $ARG (--help)"; fi
+  case "$CMD:$ARG" in
+    *: | add:* | power:remove | print:power) ;;
+    *) die "too many words: $ARG (--help)" ;;
+  esac
   case "${CMD:-install}" in
     install) install_rules '' ;;
     add) [ -n "$ARG" ] || die "which adapter? e.g. setup.sh add 0403:6015"; install_rules "$ARG" ;;
     remove) remove_rules ;;
+    power) if [ "$ARG" = remove ]; then remove_power; else install_power; fi ;;
     check) check ;;
-    print) ADDED=$(added_before); pick_access; content ;;
+    print) if [ "$ARG" = power ]; then print_power; else ADDED=$(added_before); pick_access; content; fi ;;
     help) usage ;;
     *) die "unknown command $CMD (--help)" ;;
   esac

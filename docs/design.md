@@ -95,6 +95,8 @@ Colours saved before stay as they are.
   If a new thing needs a colour, take a category colour, not one of these.
 - **Do not use colour alone.** A state always also has a word, an icon or a shape: a dot next to "Offline",
   or "REC" in the pill.
+- **No coloured side stripes.** No coloured border-left (or any accent rail) on a note, card or banner. Say the
+  state with words, an icon or a pill; a note that only needs setting apart is a plain `--raised` box or a line.
 - **The trace wins.** Nothing else on a chart is as bright or as thick as the current trace.
 
 ## Type

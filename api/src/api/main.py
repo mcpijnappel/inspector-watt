@@ -2237,7 +2237,9 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import modules, setup  # noqa: E402 (they need the helpers above)
+from . import hostpower, modules, setup  # noqa: E402 (they need the helpers above)
+
+host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"]))
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),

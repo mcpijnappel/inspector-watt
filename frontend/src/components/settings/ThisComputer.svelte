@@ -3,6 +3,7 @@
   // CPU, temperature, memory and disk, with what to do where something needs you. Rows it can't read say so.
   import { computer } from '../../lib/computer.svelte';
   import { hhmm, hhmmss, roughly } from '../../lib/computerwords';
+  import { hostPower } from '../../lib/hostpower.svelte';
 
   $effect(() => computer.ensure());
 
@@ -20,6 +21,12 @@
     const parts = m.kind === 'pi' ? [m.model, mem] : m.kind === 'x86' ? ['x86 PC', m.model, m.cores ? `${m.cores} cores` : '', mem] : [m.model, mem];
     return parts.filter(Boolean).join(' · ');
   });
+
+  /** Boot time -> "19:32", or "3 Dec 19:32" when that wasn't today. */
+  function upSince(unix: number): string {
+    const d = new Date(unix * 1000);
+    return d.toDateString() === new Date().toDateString() ? hhmm(unix) : `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${hhmm(unix)}`;
+  }
 
   /** Hours of detail recording -> "about 5 h", "about 3 days", "weeks". */
   function hoursText(h: number): string {
@@ -96,6 +103,13 @@
         </dd>
       {/each}
     </dl>
+    <!-- restart and shut down: the same confirmation as the top bar's ⋯ menu (PowerDialog) -->
+    <div class="actions">
+      {#if c.booted_at}<span class="since">Up since {upSince(c.booted_at)}</span>{/if}
+      <span class="spacer"></span>
+      <button class="btn small" type="button" aria-haspopup="dialog" onclick={() => hostPower.open('reboot')}>Restart…</button>
+      <button class="btn small" type="button" aria-haspopup="dialog" onclick={() => hostPower.open('poweroff')}>Shut down…</button>
+    </div>
   {/if}
 </section>
 
@@ -119,4 +133,6 @@
   dd.warn .lvl { background: var(--warn-bg); color: var(--warn); }
   dd.bad .lvl { background: var(--rec-bg); color: var(--rec); }
   .hint { display: block; margin-top: 2px; font-family: var(--font); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px; padding: 10px 0 12px; border-top: 1px solid var(--line); }
+  .since { font-size: var(--fs-small); color: var(--muted); }
 </style>
