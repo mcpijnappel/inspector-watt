@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import math
 import re
@@ -30,6 +31,7 @@ from .clocktimes import wall_of
 from .migrate import migrate
 from .removal import Removal
 from .resources import Resources
+from .computer import Computer, Marker
 from . import ota
 from . import pins as pin_map
 from . import projects
@@ -73,10 +75,12 @@ async def lifespan(app: FastAPI):
         except OSError as e:
             log.warning("no Arduino OTA endpoint: UDP %d: %s", OTA_PORT, e)
     sampler = asyncio.create_task(resources.run())
+    watcher = asyncio.create_task(watch_computer())
     streams_push = asyncio.create_task(push_streams_when_up())
     remover = asyncio.create_task(removal.run())
     yield
     sampler.cancel()
+    watcher.cancel()
     remover.cancel()
     streams_push.cancel()
     if ota_transport:
@@ -152,6 +156,51 @@ removal = Removal(lambda: pool, DATA_DIR)
 async def health_resources(period: int = Query(3600, ge=60, le=86400)):
     """CPU and memory of each service and of the machine: now, and min / avg / max over the period (seconds)."""
     return resources.report(period)
+
+
+computer = Computer(data_dir=str(DATA_DIR))
+computer_marks = Marker(lambda sql, params=None: q_one(sql, params), Jsonb)
+
+
+async def computer_disk_inputs() -> None:
+    """Capture's disk margin, and how fast recent recordings wrote detail data (bytes per hour of recording)."""
+    cap = await capture_get("/settings")
+    gb = (cap or {}).get("min_free_gb")
+    if gb is None:
+        gb = (await get_setting_value("capture") or {}).get("min_free_gb", 10.0)
+    computer.min_free_bytes = int(float(gb) * 2**30)
+    r = await q_one("""SELECT sum(bytes)::float8 AS b, sum(n_samples)::float8 AS n FROM (
+                         SELECT bytes, n_samples FROM raw_segments WHERE kind = 'detail' ORDER BY id DESC LIMIT 500) r""")
+    if r and r["n"] and r["n"] * SAMPLE_PERIOD_S >= 300:
+        computer.rate_bph = r["b"] / (r["n"] * SAMPLE_PERIOD_S / 3600)
+
+
+async def watch_computer() -> None:
+    """Every second: the computer's readings, and a mark on the running recording while a problem lasts. Every minute:
+    the disk margin and rate."""
+    try:
+        await computer_marks.close_left_open()
+    except Exception:  # noqa: BLE001
+        log.exception("computer marks: closing the ones left open failed")
+    n = 0
+    while True:
+        try:
+            await asyncio.to_thread(computer.tick)
+            if n % 60 == 0:
+                await computer_disk_inputs()
+            await computer_marks.step(computer.marks(), time.time())
+        except Exception:  # noqa: BLE001 - a bad read must not stop the watching
+            if n % 60 == 0:
+                log.exception("computer reading failed")
+        n += 1
+        await asyncio.sleep(1)
+
+
+@app.get("/api/health/computer")
+async def health_computer():
+    """The computer the tracker runs on: power (a Pi), CPU clock and heat throttling, temperature, memory, disk, and
+    the warnings that need a person (a better supply, air, disk space), each with what to do."""
+    return computer.report()
 
 
 @app.get("/api/health")
@@ -913,14 +962,23 @@ def types_json(cycles, rules: list[dict], types: list[dict]) -> list[dict]:
 class RulesTestIn(BaseModel):
     rules: list[RuleIn]
     wake_pattern: str | None = None
+    # the log shows the first this many lines of GET lines (from 0 s): mark which of them start a phase
+    mark_lines: int = Field(0, ge=0, le=20000)
 
 
 @app.post("/api/sessions/{sid}/phases/test")
 async def test_rules(sid: int, body: RulesTestIn):
-    """How many cycles each rule matches in this session (no charge calculation; for the rule editor)."""
+    """How many cycles each rule matches in this session (no charge calculation; for the rule editor). With mark_lines:
+    which of the log's first lines start a phase, and per rule the cycles it wasn't found in. A line is its index in
+    the main log as GET lines returns it from 0 s (lines stamped before the start don't count)."""
     s = await get_session(sid)
     rules = check_rules(body.rules)
-    return match_counts(await main_lines(s), rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)))
+    lines = await main_lines(s)
+    before = bisect.bisect_left(lines, 0.0, key=lambda x: x[0])
+    out = match_counts(lines, rules, s["duration_s"], compile_wake(check_wake(body.wake_pattern)), before + body.mark_lines)
+    out["marks"] = [[i - before, k] for i, k in out["marks"] if i >= before]
+    out["missing"] = [[[c, i - before, t] for c, i, t in m] for m in out["missing"]]
+    return out
 
 
 async def session_views(sid: int) -> tuple[dict, list, list[dict]]:
@@ -2179,7 +2237,9 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import modules, setup  # noqa: E402 (they need the helpers above)
+from . import hostpower, modules, setup  # noqa: E402 (they need the helpers above)
+
+host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"]))
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),

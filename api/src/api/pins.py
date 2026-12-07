@@ -11,8 +11,17 @@
   that pin does), "3v3" or "gnd", or a name (EN, 5V). A dev board without a carrier has none: its own pins are the
   points. A point named after a use is joined to it; a point whose use is removed keeps that use's name. Agents as for
   uses.
-- No limit on how many SDA, SCL, SPI or UART uses a map has: some boards have two I2C buses.
-- Design checks (check()): read from the library and the revision only, no hardware. A warning can be marked "fine"
+- No limit on how many SDA, SCL, SPI or UART uses a map has: some boards have two I2C buses. An I2C, SPI or UART use
+  has a bus number (`bus_no`, 1 when there's only one: a map stored before it existed reads as bus 1), and an I2C part
+  of the parts list says which bus it's on (projects.Sensor.bus_no). The checks go per bus.
+- Kinds: the buses (I2C, SPI, UART, I2S, CAN), plain pins (output, input, interrupt, analog in, other), PWM out and
+  pulse in / counter.
+- Design checks (board_checks(), feature_checks(), map_checks()): read from the library and the revision only, no
+  hardware. With the chip's feature list (controllers.Feature) they count uses against its peripherals (only where the
+  datasheet's count is clearly a number), and on a chip where a peripheral goes on one of a few pins (GPIO `options`)
+  they say when a pin can't do a use, when one bus is split over two blocks (RP2040 I2C0 and I2C1), and when two PWM
+  outputs share a slice. A chip where it goes on any pin (ESP32 GPIO matrix, nRF52 PSEL) gets none of the "can't".
+  nRF54: clock lines only on the pins the data flags as clock pins, where it has the pin at all. A warning can be marked "fine"
   with a reason; that mark belongs to one check on one use and holds only while the use stays on the same pin.
 - Compared with the revision before (diff()): a use is the same entry when its id is (a copied revision keeps them),
   else when it has the same name; it moved when its pin differs. Uses that are gone are listed.
@@ -28,15 +37,23 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .footprints import resolve
 
 KINDS = ("i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_miso", "spi_cs", "uart_tx", "uart_rx", "output", "input",
-         "interrupt", "analog", "other")
+         "interrupt", "analog", "other", "pwm_out", "pulse_in", "i2s_clk", "i2s_ws", "i2s_din", "i2s_dout", "can_tx",
+         "can_rx")
 KIND_NAMES = {"i2c_sda": "I2C data", "i2c_scl": "I2C clock", "spi_clk": "SPI clock", "spi_mosi": "SPI MOSI",
               "spi_miso": "SPI MISO", "spi_cs": "SPI chip select", "uart_tx": "UART out (TX)",
               "uart_rx": "UART in (RX)", "output": "output", "input": "input", "interrupt": "interrupt",
-              "analog": "analog in", "other": "other"}
-DRIVES = {"i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_cs", "uart_tx", "output"}  # the pin must be an output
+              "analog": "analog in", "other": "other", "pwm_out": "PWM out", "pulse_in": "pulse in / counter",
+              "i2s_clk": "I2S clock", "i2s_ws": "I2S word select", "i2s_din": "I2S data in", "i2s_dout": "I2S data out",
+              "can_tx": "CAN TX", "can_rx": "CAN RX"}
+DRIVES = {"i2c_sda", "i2c_scl", "spi_clk", "spi_mosi", "spi_cs", "uart_tx", "output", "pwm_out", "i2s_clk", "i2s_ws",
+          "i2s_dout", "can_tx"}  # the pin must be an output
+# the kinds with a bus number (1 when there's only one bus: nothing to fill in), and the bus each belongs to
+BUS_OF_KIND = {"i2c_sda": "i2c", "i2c_scl": "i2c", "spi_clk": "spi", "spi_mosi": "spi", "spi_miso": "spi",
+               "spi_cs": "spi", "uart_tx": "uart", "uart_rx": "uart"}
+MAX_BUS = 8
 # check codes: per board (from its library entry), and for the whole map
 CHECKS = ("missing", "no_gpio", "adc", "wake", "input_only", "strap", "flash", "usb", "onboard", "twice", "no_i2c",
-          "no_spi", "point_signal")
+          "no_spi", "point_signal", "bus_line", "count", "cant", "block", "slice", "clock")
 POWER = {"3v3": "3V3", "gnd": "GND"}  # what a point carries without a pin behind it
 POWER_WORDS = {"3v3": "3v3", "3.3v": "3v3", "+3v3": "3v3", "gnd": "gnd", "ground": "gnd", "0v": "gnd"}
 PIN = r"^\S(.{0,22}\S)?$"
@@ -60,6 +77,7 @@ class Use(BaseModel):
     pin: str = Field(min_length=1, max_length=24, pattern=PIN)  # the pin's name, as on the board (D4) or pad (12)
     name: str = Field(min_length=1, max_length=40)  # what it's for here: SDA, Log TX, Sensor power
     kind: Literal[KINDS]  # type: ignore[valid-type]
+    bus_no: int | None = Field(None, ge=1, le=MAX_BUS)  # I2C, SPI, UART: which bus (None: 1); ignored for other kinds
     for_: list[str] = Field(default_factory=list, alias="for", max_length=32)  # the parts (sensor ids) it serves
     wake: bool | None = None  # an interrupt that wakes the board from deep sleep
     notes: str = Field("", max_length=300)
@@ -99,8 +117,13 @@ class PinsIn(BaseModel):
 CONTENT = ("pin", "name", "kind", "for", "wake", "notes")
 
 
+def bus_no(u: dict) -> int | None:
+    """A use's bus number: 1 when not stored (a map from before bus numbers); None for a kind without one."""
+    return (u.get("bus_no") or 1) if u.get("kind") in BUS_OF_KIND else None
+
+
 def _content(u: dict) -> tuple:
-    return tuple((u.get(k) or None) if k != "for" else tuple(u.get("for") or ()) for k in CONTENT)
+    return (*((u.get(k) or None) if k != "for" else tuple(u.get("for") or ()) for k in CONTENT), bus_no(u))
 
 
 def check_map(body: PinsIn | dict, stored: dict | None, sensor_ids: set[str], known_pins: list[str],
@@ -125,6 +148,8 @@ def check_map(body: PinsIn | dict, stored: dict | None, sensor_ids: set[str], kn
                    "for": list(dict.fromkeys(u.for_)), "notes": u.notes.strip()}
         if u.kind == "interrupt":
             d["wake"] = bool(u.wake)
+        if u.kind in BUS_OF_KIND:
+            d["bus_no"] = u.bus_no or 1
         if not d["id"]:
             d["id"], nxt = f"u{nxt}", nxt + 1
         prev = before.get(d["id"])
@@ -285,6 +310,7 @@ def board_pins(kind: str, body: dict, gpios: list[dict]) -> list[dict]:
                     **({"default": p["default"]} if p.get("default") else {}),
                     **({"notes": p["notes"]} if p.get("notes") else {}),
                     "can": g.get("can") or [], **({"adc": g["adc"]} if g.get("adc") else {}),
+                    **({"options": g["options"]} if g.get("options") else {}),
                     **({"gpio_notes": g["notes"]} if g.get("notes") else {}),
                     **({"onboard": parts[p["gpio"]]} if p.get("gpio") in parts else {})})
     return out
@@ -334,11 +360,12 @@ def board_checks(uses: list[dict], board: dict) -> list[dict]:
             warn("usb", u, f"{u['name']} is on {at}, the {entry}'s USB{why}.")
         for part in p.get("onboard") or []:
             warn("onboard", u, f"{u['name']} is on {at}, which the {entry}'s own {part} uses.")
-    return out
+    return out + feature_checks(uses, board)
 
 
 def map_checks(uses: list[dict], sensors: list[dict]) -> list[dict]:
-    """What doesn't fit within the map, whatever the board: a pin used twice, bus parts without their bus."""
+    """What doesn't fit within the map, whatever the board: a pin used twice, a bus missing a line (per bus number),
+    bus parts without their bus."""
     out = []
     by_pin: dict[str, list[dict]] = {}
     for u in uses:
@@ -347,17 +374,322 @@ def map_checks(uses: list[dict], sensors: list[dict]) -> list[dict]:
         for u in us[1:]:
             out.append({"code": "twice", "level": "warn", "use": u["id"], "pin": pin,
                         "message": f"{pin} is used twice: {us[0]['name']} and {u['name']}."})
-    kinds = {u["kind"] for u in uses}
+    i2c_parts = [s for s in sensors if s.get("bus") == "i2c"]
+    # "bus 2" only once there's more than bus 1: one bus has nothing to fill in, and nothing to say about it
+    many = {g: any(bus_no(u) != 1 for u in uses if BUS_OF_KIND.get(u["kind"]) == g) for g in ("i2c", "spi", "uart")}
+    many["i2c"] = many["i2c"] or any((s.get("bus_no") or 1) != 1 for s in i2c_parts)
 
-    def names(bus: str) -> str:
-        return ", ".join(s.get("name") or s.get("chip") or s.get("role") or s["id"] for s in sensors if s.get("bus") == bus)
-    if any(s.get("bus") == "i2c" for s in sensors) and not {"i2c_sda", "i2c_scl"} <= kinds:
-        out.append({"code": "no_i2c", "level": "note", "use": None, "pin": None,
-                    "message": f"The parts list has I2C parts ({names('i2c')}), but the map has no "
-                               f"{' and '.join(n for k, n in (('i2c_sda', 'SDA'), ('i2c_scl', 'SCL')) if k not in kinds)}."})
-    if any(s.get("bus") == "spi" for s in sensors) and "spi_clk" not in kinds:
+    def on(kind: str, n: int | None = None) -> list[dict]:
+        return [u for u in uses if u["kind"] == kind and (n is None or bus_no(u) == n)]
+
+    def line(u: dict, msg: str) -> None:
+        out.append({"code": "bus_line", "level": "warn", "use": u["id"], "pin": u["pin"], "message": msg})
+
+    def bw(g: str, n: int) -> str:
+        return f" bus {n}" if many[g] else ""
+    for n in sorted({bus_no(u) for u in uses if BUS_OF_KIND.get(u["kind"]) == "i2c"}):
+        sda, scl = on("i2c_sda", n), on("i2c_scl", n)
+        if sda and not scl:
+            line(sda[0], f"I2C{bw('i2c', n)} has SDA ({_on(sda)}) but no SCL.")
+        elif scl and not sda:
+            line(scl[0], f"I2C{bw('i2c', n)} has SCL ({_on(scl)}) but no SDA.")
+    for n in sorted({bus_no(u) for u in uses if BUS_OF_KIND.get(u["kind"]) == "spi"}):
+        clk = on("spi_clk", n)
+        data = on("spi_mosi", n) + on("spi_miso", n)
+        if not clk:
+            rest = data + on("spi_cs", n)
+            line(rest[0], f"SPI{bw('spi', n)} has {_on(rest)} but no clock.")
+        elif not data:
+            line(clk[0], f"SPI{bw('spi', n)} has a clock ({_on(clk)}) but no MOSI or MISO.")
+    i2s = [u for u in uses if u["kind"].startswith("i2s_")]
+    if i2s:
+        missing = [w for k, w in (("i2s_clk", "clock"), ("i2s_ws", "word select")) if not on(k)]
+        if not on("i2s_din") and not on("i2s_dout"):
+            missing.append("data line")
+        if missing:
+            line(i2s[0], f"I2S has {_on(i2s)} but no {' and no '.join(missing)}.")
+    tx, rx = on("can_tx"), on("can_rx")
+    if bool(tx) != bool(rx):
+        line((tx or rx)[0], f"CAN has {'TX' if tx else 'RX'} ({_on(tx or rx)}) but no {'RX' if tx else 'TX'}: its "
+                            "transceiver needs both.")
+
+    def names(parts: list[dict]) -> str:
+        return ", ".join(s.get("name") or s.get("chip") or s.get("role") or s["id"] for s in parts)
+    for n in sorted({s.get("bus_no") or 1 for s in i2c_parts}):
+        if not on("i2c_sda", n) and not on("i2c_scl", n):
+            here = [s for s in i2c_parts if (s.get("bus_no") or 1) == n]
+            out.append({"code": "no_i2c", "level": "note", "use": None, "pin": None,
+                        "message": f"The parts list has I2C parts{f' on bus {n}' if many['i2c'] else ''} ({names(here)}), "
+                                   f"but the map has no SDA and SCL{f' on bus {n}' if many['i2c'] else ''}."})
+    if any(s.get("bus") == "spi" for s in sensors) and not on("spi_clk"):
         out.append({"code": "no_spi", "level": "note", "use": None, "pin": None,
-                    "message": f"The parts list has SPI parts ({names('spi')}), but the map has no SPI clock."})
+                    "message": f"The parts list has SPI parts ({names([s for s in sensors if s.get('bus') == 'spi'])}), "
+                               "but the map has no SPI clock."})
+    return out
+
+
+def _on(us: list[dict]) -> str:
+    return ", ".join(f"{u['name']} on {u['pin']}" for u in us)
+
+
+# the chip's features: what a pin can be, and how many of each ------------------------------------------------------
+# which features of a chip (controllers.FEATURE_KINDS) a kind of use needs
+FEATURE_OF = {"i2c_sda": ("i2c",), "i2c_scl": ("i2c",), "spi_clk": ("spi",), "spi_mosi": ("spi",), "spi_miso": ("spi",),
+              "uart_tx": ("uart",), "uart_rx": ("uart",), "i2s_clk": ("i2s",), "i2s_ws": ("i2s",), "i2s_din": ("i2s",),
+              "i2s_dout": ("i2s",), "can_tx": ("can",), "can_rx": ("can",), "pwm_out": ("pwm", "motor_pwm", "timer"),
+              "pulse_in": ("pulse_counter", "capture")}
+# the signal a kind is in a feature's pin list, as the datasheets write it: I2C0 SDA, I2C1_SCL, SDA0 (RA4M1 IIC0),
+# SPI0 TX (the RP2040's MOSI), MOSIA and RSPCKA (RA4M1 SPI A), CTX0, FDCAN1_TX, I2S1_CK, I2S SD0 (SAMD21, in or out),
+# SSIBCK0. None: any signal of the feature (a PWM output, a capture or counter input).
+ROLES = {"i2c_sda": "SDA", "i2c_scl": "SCL", "spi_clk": "R?SPCK|SCK|SCLK", "spi_mosi": "MOSI|TX|SDO|COPI",
+         "spi_miso": "MISO|RX|SDI|CIPO", "uart_tx": "TXD?", "uart_rx": "RXD?", "i2s_clk": "SSIBCK|BCLK|BCK|SCK|CK",
+         "i2s_ws": "SSILRCK|LRCK|WS|FS", "i2s_din": "SSIRXD|SDIN|DIN|SDI|SD", "i2s_dout": "SSITXD|DOUT|SDO|SD",
+         "can_tx": "C?TX", "can_rx": "C?RX", "pwm_out": None, "pulse_in": None}
+NOT_OUT = re.compile(r"BKIN|ETR|_IN\d|^AGTEE|GTETRG")  # a timer's input signals: no PWM out on them
+CLOCKS = ("i2c_scl", "spi_clk", "i2s_clk")  # nRF54: only on a pin flagged "clock pin"
+# the lines of one bus, in the order the checks name them (the first is the one the others go with)
+BUS_LINES = {"i2c": ("i2c_sda", "i2c_scl"), "spi": ("spi_clk", "spi_mosi", "spi_miso"), "uart": ("uart_tx", "uart_rx"),
+             "i2s": ("i2s_clk", "i2s_ws", "i2s_din", "i2s_dout"), "can": ("can_tx", "can_rx")}
+
+
+def clear_count(text: str | None) -> int | None:
+    """How many, from a feature's count as the datasheet says it, only when that's clearly one number: "6 channels,
+    4 timers, duty up to 20 bits" is 6, "2 (UART0, UART1)" is 2, "8 slices × 2 outputs (A/B) = 16 channels" is 16. "4 units × 2 channels",
+    "3 USART, 3 UART and 1 LPUART", "2 per channel", "up to 6": None (not sure, so no check). "8 (one per
+    slice)" is 8."""
+    t = (text or "").strip()
+    # "2 per channel", "4 units, each with 2 inputs", "2 I/O pins per channel": how many depends on what you count
+    if not t or re.match(r"up to\b|\d+\s+per\b", t) or re.search(r"\beach\b|\bper channel\b", t):
+        return None
+    m = re.search(r"=\s*(\d+)\s+channels\b", t)
+    if m:
+        return int(m[1])
+    if "×" in t or re.search(r"\d\s*x\s*\d", t):
+        return None
+    m = re.match(r"(\d+)\s*(?:(?:channels?|units?|controllers?|instances?|blocks?|general-purpose)\b)?\s*(?:[,:;(]|$)", t)
+    return int(m[1]) if m else None
+
+
+def _short(name: str) -> str:
+    """A feature's short name: LEDC of "LED PWM (LEDC)"; else its name."""
+    m = re.search(r"\(([A-Za-z0-9]+)\)\s*$", name)
+    return m[1] if m else name
+
+
+def _or(xs: list[str]) -> str:
+    return xs[0] if len(xs) == 1 else f"{', '.join(xs[:-1])} or {xs[-1]}"
+
+
+def _signal(kind: str, key: str, feature: str) -> str | None:
+    """The block a feature's signal belongs to when it is `kind` (I2C1 for "I2C1 SDA", IIC0 for RA4M1's "SDA0"), else
+    None. PWM out and pulse in: the signal itself."""
+    role = ROLES.get(kind)
+    if role is None:
+        return None if kind == "pwm_out" and NOT_OUT.search(key) else key
+    if kind.startswith("spi_") and "I2S" in key:  # STM32's SPI1-3 list their I2S signals too
+        return None
+    toks = [t for t in re.split(r"[\s_/()]+", key) if t]
+    for i, t in enumerate(toks):
+        m = re.fullmatch(rf"(?:{role})(\d*|[AB]?)", t)
+        if m:
+            rest = [x for j, x in enumerate(toks) if j != i]
+            prefix = re.match(r"[A-Za-z]+", feature)
+            return " ".join(rest) + m[1] if rest else f"{prefix[0] if prefix else ''}{m[1]}"
+    return None
+
+
+class Chip:
+    """What the checks need from a board's MCU: its features, each GPIO's options, and the nRF54 clock pins."""
+
+    def __init__(self, board: dict):
+        self.name = board.get("mcu") or board["name"]
+        self.features: list[dict] = board.get("features") or []
+        self.options = {g["name"]: g.get("options") or [] for g in board.get("gpios") or []}
+        self.clock = {g for g, o in self.options.items() if "clock pin" in o}
+        # a chip where a peripheral goes on one of a few pins lists each GPIO's options. The nRF54 lists only its
+        # dedicated and clock pins, and only partly: it gets the clock-pin rule, never "can't".
+        self.few = any(self.options.values()) and not self.clock
+        self._t: dict[str, list[tuple[str, set[str], str]] | None] = {}
+
+    def table(self, kind: str) -> list[tuple[str, set[str], str]] | None:
+        """(block, the GPIOs, the feature's name) for each signal that does `kind`; None when any pin can, or the data
+        doesn't say (no such feature, no signal that matches, not a pick-a-few chip)."""
+        if kind not in self._t:
+            fk = FEATURE_OF.get(kind)
+            fs = [f for f in self.features if f.get("kind") in (fk or ()) and f.get("pins") not in ("none", "per-gpio")]
+            rows = None
+            if self.few and fs and not any(f.get("pins") == "any" for f in fs):
+                rows = [(b, set(gs), f["name"]) for f in fs for key, gs in f["pins"].items()
+                        if (b := _signal(kind, key, f["name"])) is not None] or None
+            self._t[kind] = rows
+        return self._t[kind]
+
+    def able(self, kind: str) -> set[str] | None:
+        """The GPIOs that can do `kind`; None: any, or not known."""
+        t = self.table(kind)
+        return set().union(*(gs for _, gs, _ in t)) if t else None
+
+    def cant(self, kind: str, gpio: str) -> bool:
+        """The data says this GPIO can't do `kind` (only on a GPIO the data lists options for)."""
+        if self.clock and kind in CLOCKS:
+            return bool(self.options.get(gpio)) and gpio not in self.clock
+        ok = self.able(kind)
+        return ok is not None and bool(self.options.get(gpio)) and gpio not in ok
+
+    def blocks(self, kind: str, gpio: str) -> set[str]:
+        return {b for b, gs, _ in self.table(kind) or [] if gpio in gs}
+
+    def slice_of(self, gpio: str) -> tuple[str, str] | None:
+        """RP2040 / RP2350: the PWM slice and channel (A, B) of a GPIO, when it has one."""
+        hits = {(m[1], m[2]) for f in self.features if f.get("kind") == "pwm" and isinstance(f.get("pins"), dict)
+                for key, gs in f["pins"].items() if gpio in gs and (m := re.fullmatch(r"PWM(\d+) ([AB])", key))}
+        return next(iter(hits)) if len(hits) == 1 else None
+
+    def count(self, kinds: tuple[str, ...], skip: str | None = None) -> tuple[int, list[dict]] | None:
+        """How many the features of these kinds have together; None when there are none or one's count isn't clear."""
+        fs = [f for f in self.features if f.get("kind") in kinds and not (skip and re.search(skip, f["name"], re.I))]
+        ns = [clear_count(f.get("count")) for f in fs]
+        if not fs or any(n is None for n in ns):
+            return None
+        return sum(ns), fs  # type: ignore[arg-type]
+
+
+def feature_checks(uses: list[dict], board: dict) -> list[dict]:
+    """What the chip's feature list says about the map on one board: a pin that can't do its use (pick-a-few chips),
+    a clock line off a clock pin (nRF54), a bus split over two blocks, two PWM outputs on one slice, more uses than the
+    chip has of a peripheral."""
+    chip = Chip(board)
+    if not chip.features:
+        return []
+    pins = {p["pin"]: p for p in board["pins"]}
+    entry = board["name"]
+    out: list[dict] = []
+
+    def add(code: str, u: dict, msg: str, level: str = "warn") -> None:
+        out.append({"code": code, "level": level, "use": u["id"], "pin": u["pin"], "message": msg})
+
+    def gpio(u: dict) -> str | None:
+        return (pins.get(u["pin"]) or {}).get("gpio")
+
+    def where(gs: set[str]) -> list[str]:
+        return [p["pin"] for p in board["pins"] if p.get("gpio") in gs]
+
+    def at(u: dict) -> str:
+        return _label(u["name"], u["pin"], gpio(u))
+
+    def what(u: dict) -> str:  # "Fan tach (pulse in / counter)"; "CAN TX", not "CAN TX (CAN TX)"
+        k = KIND_NAMES[u["kind"]]
+        return u["name"] if u["name"].lower() == k.lower() else f"{u['name']} ({k})"
+    cant: set[str] = set()
+    for u in uses:
+        g, k = gpio(u), u["kind"]
+        if not g or k not in FEATURE_OF or not chip.cant(k, g):
+            continue
+        cant.add(u["id"])
+        if chip.clock and k in CLOCKS:
+            can = where(chip.clock)
+            add("clock", u, f"{what(u)} is on {at(u)}, which isn't a clock pin of the {chip.name}: SCK, "
+                            f"SCL and I2S clocks only work on one.{f' Clock pins here: {_or(can)}.' if can else ''}")
+            continue
+        can = where(chip.able(k) or set())
+        named = sorted({n for _, _, n in chip.table(k) or []}) if k in ("pwm_out", "pulse_in") else []
+        which = f" ({', '.join(named)})" if named else ""
+        add("cant", u, f"{what(u)} is on {at(u)}, which can't do that on the {entry}. "
+                       + (f"Pins that can{which}: {', '.join(can)}." if can else "None of its pins can."))
+    # one bus, one block: SDA and SCL both on I2C1, not one on I2C0
+    for grp, kinds in BUS_LINES.items():
+        nums = sorted({bus_no(u) or 1 for u in uses if u["kind"] in kinds})
+        for n in nums:
+            mem = [u for k in kinds for u in uses if u["kind"] == k and (bus_no(u) or 1) == n and u["id"] not in cant
+                   and gpio(u) and chip.table(k)]
+            if len({u["kind"] for u in mem}) < 2:
+                continue
+            bl = {u["id"]: chip.blocks(u["kind"], gpio(u)) for u in mem}  # type: ignore[arg-type]
+            if not all(bl.values()):
+                continue
+            # blocks only when every line has the same names: SAMD21's "SDA (PAD0)" and "SCL (PAD1)" don't say one
+            uni = [{b for b, _, _ in chip.table(k) or []} for k in dict.fromkeys(u["kind"] for u in mem)]
+            if not set.intersection(*uni):
+                continue
+            seen = [b for u in mem for b in sorted(bl[u["id"]])]
+            best = max(dict.fromkeys(seen), key=lambda b: sum(b in x for x in bl.values()))
+            with_best = [u for u in mem if best in bl[u["id"]]]
+            for u in mem:
+                if best in bl[u["id"]]:
+                    continue
+                to = where({g for b, gs, _ in chip.table(u["kind"]) or [] if b == best for g in gs})
+                hint = f" {u['name']} could go on {_or(to)}." if to else ""
+                add("block", u, f"{u['name']} on {at(u)} is {'/'.join(sorted(bl[u['id']]))} on the {entry}, but "
+                                f"{_on(with_best)} {'is' if len(with_best) == 1 else 'are'} {best}: one bus needs one "
+                                f"block.{hint}")
+    # RP2040 / RP2350: the two outputs of a PWM slice share its counter
+    by_slice: dict[str, list[tuple[dict, str]]] = {}
+    for u in uses:
+        sl = chip.slice_of(gpio(u) or "") if u["kind"] == "pwm_out" else None
+        if sl:
+            by_slice.setdefault(sl[0], []).append((u, sl[1]))
+    for n, us in by_slice.items():
+        first, ch = us[0]
+        for u, c in us[1:]:
+            same = (f"they put out the same signal (both channel {c})" if c == ch
+                    else "they run at the same frequency")
+            add("slice", u, f"{u['name']} on {u['pin']} and {first['name']} on {first['pin']} share PWM slice {n} on the "
+                            f"{chip.name}: {same}.", "note")
+    # how many: only where the datasheet's count is clearly a number, and only when over
+    pio = any(f.get("kind") == "pio" for f in chip.features)
+    more = " PIO can run more in software." if pio else ""
+    pwm = [u for u in uses if u["kind"] == "pwm_out"]
+    if pwm:
+        have = chip.count(("pwm",))
+        if have and len(pwm) > have[0]:
+            what = _short(have[1][0]["name"]) if len(have[1]) == 1 else "PWM"
+            extra = []
+            for f in chip.features:
+                m = re.search(r"(\d+) PWM outputs", f.get("count") or "") if f.get("kind") == "motor_pwm" else None
+                if m and not re.search(r"\beach\b", f.get("count") or ""):
+                    extra.append(f" {_short(f['name'])} has {m[1]} more.")
+            add("count", pwm[have[0]], f"{len(pwm)} PWM outputs, but the {chip.name} has {have[0]} {what} channels."
+                                       + "".join(extra))
+    pulse = [u for u in uses if u["kind"] == "pulse_in"]
+    if pulse:
+        have = chip.count(("pulse_counter", "capture"), skip=r"QDEC|quadrature")
+        if have and len(pulse) > have[0]:
+            add("count", pulse[have[0]], f"{len(pulse)} pulse inputs, but the {chip.name} has {have[0]} "
+                                         f"({', '.join(f['name'] for f in have[1])}).")
+    for grp, word in (("i2c", "I2C"), ("spi", "SPI"), ("uart", "UART")):
+        nums = sorted({bus_no(u) for u in uses if BUS_OF_KIND.get(u["kind"]) == grp})
+        have = chip.count((grp,))
+        if have and len(nums) > have[0]:
+            u = next(x for x in uses if BUS_OF_KIND.get(x["kind"]) == grp and bus_no(x) == nums[have[0]])
+            add("count", u, f"{len(nums)} {word} buses, but the {chip.name} has {have[0]} "
+                            f"({', '.join(f['name'] for f in have[1])}).{more}")
+    for kind, word in (("i2s_clk", "I2S"), ("can_tx", "CAN")):
+        us = [u for u in uses if u["kind"] == kind]
+        have = chip.count((word.lower(),)) if us else None
+        if have and len(us) > have[0]:
+            add("count", us[have[0]], f"{len(us)} {word} buses ({_on(us)}), but the {chip.name} has {have[0]} "
+                                      f"({', '.join(f['name'] for f in have[1])}).{more}")
+    return out
+
+
+def cant_map(board: dict) -> dict[str, list[str]]:
+    """Per kind of use, the board's pins that can't do it, for the pin picker (greyed, still pickable: the checks say
+    why): no GPIO behind it, input only for a kind that drives the pin, no ADC for an analog input, and what the chip's
+    feature data says (pick-a-few chips, nRF54 clock pins)."""
+    chip = Chip(board)
+    out: dict[str, list[str]] = {}
+    for k in KINDS:
+        bad = []
+        for p in board["pins"]:
+            g, can = p.get("gpio"), set(p.get("can") or [])
+            if not g:
+                if k != "other":
+                    bad.append(p["pin"])
+            elif (k in DRIVES and "input_only" in can) or (k == "analog" and "adc" not in can) \
+                    or (k in FEATURE_OF and chip.cant(k, g)):
+                bad.append(p["pin"])
+        if bad:
+            out[k] = bad
     return out
 
 
@@ -386,22 +718,27 @@ def view(revision: dict, before: dict | None, controllers: list[tuple[dict, dict
             continue
         if t["kind"] == "generic":
             boards.append({"type_id": None, "name": t["name"], "kind": "generic", "mcu": None, "footprint": "",
-                           "controllers": [c["name"]], "layout": None, "pins": [], "checks": []})
+                           "controllers": [c["name"]], "layout": None, "pins": [], "features": [],
+                           "gpios": [], "checks": []})
             continue
         body = t["body"]
         chip = mcu_of(body)
         bp = board_pins(t["kind"], body, (chip or {}).get("gpios") or [])
         b = {"type_id": t["id"], "name": t["name"], "kind": t["kind"], "mcu": chip["name"] if chip else None,
              "footprint": body.get("footprint", ""), "controllers": [c["name"]],
-             "layout": resolve(body) if t["kind"] == "board" else None, "pins": bp}
+             "layout": resolve(body) if t["kind"] == "board" else None, "pins": bp,
+             # the chip's features and all its GPIOs, so the panel can light up the pins that can do one
+             "features": (chip or {}).get("features") or [], "gpios": (chip or {}).get("gpios") or []}
         b["checks"] = with_fine(board_checks(uses, b), uses) if uses else []
+        b["cant"] = cant_map(b)  # the pin picker greys these
         boards.append(b)
     checks = (map_checks(uses, sensors) if uses else []) + point_checks(uses, points, known_pins(boards))
     return {"revision": {"id": revision["id"], "name": revision["name"]}, "before": before["name"] if before else None,
             "uses": [{**u, **status.get(u["id"], {})} for u in uses], "gone": gone,
             "points": [{**p, **carried(p, uses)} for p in points],
             "sensors": [{"id": s["id"], "label": s.get("name") or s.get("chip") or s.get("role") or s["id"],
-                         "bus": s.get("bus", "none")} for s in sensors],
+                         "bus": s.get("bus", "none"), **({"bus_no": s.get("bus_no") or 1} if s.get("bus") == "i2c" else {})}
+                        for s in sensors],
             "boards": boards, "checks": with_fine(checks, uses)}
 
 
@@ -451,7 +788,7 @@ def clip_list(channels: list[dict], check: dict | None, pmap: dict | None, where
         sig, ch = c["signal"], c["channel"]
         kind = READS.get(sig)
         name = f"{channel_name(ch)} ({SHORT.get(sig, c['label'])})"
-        mine = [u for u in uses if u["kind"] == kind] if kind else []
+        mine = sorted((u for u in uses if u["kind"] == kind), key=lambda x: bus_no(x) or 1) if kind else []  # bus 1 first
         u = mine[0] if mine else None
         at_point = next((p for p in points if u and p.get("signal") == u["id"]), None)
         at, on = (at_point["at"], "point") if at_point else ((u["pin"], "pin") if u else (None, None))

@@ -25,6 +25,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "api.migrations" = ["*.sql"]
+"api" = ["chip_features/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,12 +1,13 @@
 <script lang="ts">
-  // System health: the services (running, CPU, memory), the modules, the current meter, UART, the board's USB, live
+  // System health: the services (running, CPU, memory), the computer (power, heat, disk), the modules, the current meter, UART, the board's USB, live
   // buffer and recording: only the instruments this bench has. Live from the status poll.
   import { api, type Health } from '../../lib/api';
-  import { devPath, fmtBytes, fmtClock, fmtDuration } from '../../lib/format';
+  import { devPath, fmtBytes, fmtClock, fmtDuration, fmtSpan } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
   import ModulesHealth from './ModulesHealth.svelte';
   import ResourcesPanel from './ResourcesPanel.svelte';
   import SectionHead from './SectionHead.svelte';
+  import ThisComputer from './ThisComputer.svelte';
 
   let health = $state<Health | null>(null);
   let cal = $state<Record<string, unknown> | null>(null);
@@ -66,8 +67,13 @@
         {#if state}<span class="dot" class:ok={state === 'ok'} class:bad={state === 'bad'} class:warn={state === 'warn'}></span>{/if}{k}{state === 'ok' && k !== 'Recording writes' ? '' : `: ${v}`}</span>
     {/each}
   </section>
+  <ThisComputer />
   <ResourcesPanel />
   <ModulesHealth />
+  {#if s?.missed}
+    <div class="s-banner warn" role="status"><strong>Current missing:</strong> the {m?.label ?? 'meter'} dropped {fmtSpan(s.missed / (s.nominal_rate_sps ?? 100000))} of
+      samples ({n(s.missed_gaps)}×) because this PC didn't read them in time: it was too busy. A recording marks that time as a gap.</div>
+  {/if}
   <div class="grid">
     {#if m}
       {@render card(m.label, [
@@ -77,6 +83,7 @@
         ['Sample rate', s?.rate_sps ? `${n(s.rate_sps / 1000, 2)} kS/s of ${n((s.nominal_rate_sps ?? 100000) / 1000)}` : '–'],
         ['Lost samples', `${n(s?.lost)} of ${n(s?.samples)}`, s?.lost ? 'warn' : 'ok'],
         ['Gaps · corrupt · dropped', `${n(s?.gaps)} · ${n(s?.corrupt)} · ${s?.dropped_bytes ? fmtBytes(s.dropped_bytes) : '0'}`, s?.gaps || s?.corrupt ? 'warn' : ''],
+        ['Not read in time', s?.missed ? `${fmtSpan(s.missed / (s.nominal_rate_sps ?? 100000))} in ${n(s.missed_gaps)} ${s.missed_gaps === 1 ? 'gap' : 'gaps'}` : 'none', s?.missed ? 'warn' : ''],
         ['Reconnects · stalls', `${n(s?.reconnects)} · ${n(s?.stalls)}`, s?.reconnects || s?.stalls ? 'warn' : ''],
         ['Decoder load', s?.decode_load != null ? `${n(s.decode_load * 100, 1)} %` : '–', (s?.decode_load ?? 0) > 0.5 ? 'warn' : ''],
         ['Clock drift', s?.clock_drift_ppm != null ? `${n(s.clock_drift_ppm, 3)} ppm` : '–'],

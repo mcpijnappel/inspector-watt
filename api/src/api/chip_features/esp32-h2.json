@@ -1,0 +1,163 @@
+{
+  "mcu": "ESP32-H2",
+  "sources": [
+    {
+      "doc": "ESP32-H2 Series Datasheet",
+      "version": "v1.3",
+      "url": "https://documentation.espressif.com/esp32-h2_datasheet_en.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "LED PWM (LEDC)",
+      "count": "6 channels, 4 timers (20-bit), duty resolution up to 20 bits",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Keeps running in Light-sleep, not in Deep-sleep.",
+      "source": "datasheet v1.3 §4.2.1.8"
+    },
+    {
+      "kind": "motor_pwm",
+      "name": "Motor control PWM (MCPWM)",
+      "count": "1 unit: 3 PWM timers (16-bit), 3 operators, 6 PWM outputs, 3 capture channels (32-bit timestamp), fault detection",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.2.1.9"
+    },
+    {
+      "kind": "capture",
+      "name": "MCPWM capture",
+      "count": "3 channels, 32-bit timestamp",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Part of the MCPWM unit above.",
+      "source": "datasheet v1.3 §4.2.1.9"
+    },
+    {
+      "kind": "pulse_counter",
+      "name": "Pulse counter (PCNT)",
+      "count": "4 units × 2 channels",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.2.1.5"
+    },
+    {
+      "kind": "rmt",
+      "name": "Remote control peripheral (RMT)",
+      "count": "4 channels: up to 2 TX + 2 RX",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 Features, §4.2.1.10"
+    },
+    {
+      "kind": "uart",
+      "name": "UART",
+      "count": "2 (UART0, UART1)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "UART0 defaults to U0RXD GPIO23 / U0TXD GPIO24 (IO MUX); other signals through the GPIO matrix.",
+      "source": "datasheet v1.3 §4.2.1.1"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI2 (general-purpose SPI)",
+      "count": "1 (SPI0/SPI1 are used for flash)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "6 chip-select lines. IO MUX pins for data/clock on GPIO0, GPIO2-5; any GPIO through the matrix.",
+      "source": "datasheet v1.3 §4.2.1.2"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C",
+      "count": "2",
+      "pins": "any",
+      "sleep": false,
+      "notes": "100 / 400 kbit/s. No LP I2C.",
+      "source": "datasheet v1.3 §4.2.1.3"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.2.1.4"
+    },
+    {
+      "kind": "can",
+      "name": "TWAI (CAN 2.0)",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "ISO 11898-1, 1 kbit/s to 1 Mbit/s. Needs an external transceiver.",
+      "source": "datasheet v1.3 Features, §4.2.1.7"
+    },
+    {
+      "kind": "other",
+      "name": "Parallel IO (PARLIO)",
+      "count": "1 TX + 1 RX unit, 1/2/4/8-bit",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.2.1.11"
+    },
+    {
+      "kind": "usb",
+      "name": "USB Serial/JTAG",
+      "count": "1 (USB 2.0 full speed, device only)",
+      "pins": {
+        "USB_D-": ["GPIO26"],
+        "USB_D+": ["GPIO27"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.2.1.6, Table 2-5"
+    },
+    {
+      "kind": "adc",
+      "name": "SAR ADC (12-bit)",
+      "count": "1 ADC, 5 channels",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "ADC1_CH0-4 on GPIO1-5.",
+      "source": "datasheet v1.3 Features, Table 2-5"
+    },
+    {
+      "kind": "comparator",
+      "name": "Analog pad voltage comparator",
+      "count": "1",
+      "pins": {
+        "ZCD0": ["GPIO10"],
+        "ZCD1": ["GPIO11"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.2.2.3, Table 2-5"
+    },
+    {
+      "kind": "timer",
+      "name": "Timer groups (TIMG0, TIMG1)",
+      "count": "2 × 54-bit general-purpose timer (16-bit prescaler)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Each group also holds one main system watchdog.",
+      "source": "datasheet v1.3 §4.1.3.8"
+    },
+    {
+      "kind": "timer",
+      "name": "System timer (SYSTIMER)",
+      "count": "2 × 52-bit counters, 3 comparators",
+      "pins": "none",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.3 §4.1.3.7"
+    }
+  ],
+  "gpio_options": {}
+}

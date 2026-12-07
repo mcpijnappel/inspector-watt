@@ -1,11 +1,11 @@
 // Svelte action: call `close` when the user clicks outside the element or presses Escape.
-export function outside(node: HTMLElement, close: () => void) {
+export function outside(node: HTMLElement, close: (e?: Event) => void) {
   let cb = close;
   const onDown = (e: PointerEvent) => {
-    if (!node.contains(e.target as Node)) cb();
+    if (!node.contains(e.target as Node)) cb(e);
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') cb();
+    if (e.key === 'Escape') cb(e);
   };
   // Defer so the click that opened the popover doesn't close it right away.
   const t = setTimeout(() => {
@@ -13,7 +13,7 @@ export function outside(node: HTMLElement, close: () => void) {
     document.addEventListener('keydown', onKey);
   });
   return {
-    update(next: () => void) {
+    update(next: (e?: Event) => void) {
       cb = next;
     },
     destroy() {

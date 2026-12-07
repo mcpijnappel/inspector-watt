@@ -1,0 +1,124 @@
+{
+  "mcu": "ESP32-C3",
+  "sources": [
+    {
+      "doc": "ESP32-C3 Series Datasheet",
+      "version": "v2.5",
+      "url": "https://documentation.espressif.com/esp32-c3_datasheet_en.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "LED PWM (LEDC)",
+      "count": "6 channels, duty resolution up to 14 bits",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Can keep running while the CPU is in Light-sleep, not in Deep-sleep.",
+      "source": "datasheet v2.5 §4.2.1.7, Table 2-9"
+    },
+    {
+      "kind": "rmt",
+      "name": "Remote control peripheral (RMT)",
+      "count": "4 channels: 2 TX + 2 RX",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Infrared and other single-wire protocols.",
+      "source": "datasheet v2.5 §4.2.1.8, Table 2-9"
+    },
+    {
+      "kind": "uart",
+      "name": "UART",
+      "count": "2 (UART0, UART1)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "UART0 defaults to U0RXD GPIO20 / U0TXD GPIO21 (boot log, download mode).",
+      "source": "datasheet v2.5 §4.2.1.1, Table 2-9 note 2"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI2 (general-purpose SPI)",
+      "count": "1 (SPI0/SPI1 are used for flash)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "6 chip-select lines.",
+      "source": "datasheet v2.5 §4.2.1.2, Table 2-9 note 2"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v2.5 Features, Table 2-9"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v2.5 Features, Table 2-9"
+    },
+    {
+      "kind": "can",
+      "name": "TWAI (CAN 2.0)",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "ISO 11898-1 (CAN 2.0). Needs an external transceiver.",
+      "source": "datasheet v2.5 Features, §4.2.1.6, Table 2-9"
+    },
+    {
+      "kind": "usb",
+      "name": "USB Serial/JTAG",
+      "count": "1 (full speed, device only)",
+      "pins": {
+        "USB_D-": ["GPIO18"],
+        "USB_D+": ["GPIO19"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v2.5 §4.2.1.5, Table 2-9"
+    },
+    {
+      "kind": "adc",
+      "name": "SAR ADC (12-bit)",
+      "count": "2 ADCs, 6 channels (ADC1: 5, ADC2: 1)",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "ADC1_CH0-4 on GPIO0-4, ADC2_CH0 on GPIO5. ADC2 isn't factory-calibrated and doesn't work on some chip revisions (see the C3 errata).",
+      "source": "datasheet v2.5 §4.2.2.1, Table 2-9"
+    },
+    {
+      "kind": "timer",
+      "name": "Timer groups (TIMG0, TIMG1)",
+      "count": "2 × 54-bit general-purpose timer (16-bit prescaler)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Each group also holds one main system watchdog.",
+      "source": "datasheet v2.5 §4.1.3.7"
+    },
+    {
+      "kind": "timer",
+      "name": "System timer (SYSTIMER)",
+      "count": "2 × 52-bit counters, 3 comparators",
+      "pins": "none",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v2.5 §4.1.3.6"
+    },
+    {
+      "kind": "wake",
+      "name": "Deep-sleep wake (RTC GPIO)",
+      "count": "6 pins (GPIO0-5)",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "Already stored per GPIO.",
+      "source": "controller_data.py (ESP-IDF GPIO summary)"
+    }
+  ],
+  "gpio_options": {}
+}

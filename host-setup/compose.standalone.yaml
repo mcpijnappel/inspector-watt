@@ -5,7 +5,7 @@
 #   GID=1001
 #   COMPOSE_PROFILES=analyzer   the logic analyzer module
 # The web UI has no login and only listens on this PC; WEB_BIND=0.0.0.0 opens it to your whole network.
-# USB access: setup.sh (Settings > Instruments).
+# USB access: setup.sh (Settings > Instruments). Restart and shut down from the app: sudo sh setup.sh power
 #
 # Made from compose.yaml by host-setup/standalone.py: change that one.
 name: inspector-watt
@@ -97,6 +97,10 @@ services:
           selinux: z
           create_host_path: false
       - /sys/fs/cgroup:/host-cgroup:ro  # each service's CPU and memory counters (read only)
+      - /sys/devices/system/cpu:/host-sys/cpu:ro  # heat-throttling counters, which Docker hides in a container (read only)
+      # Restart and shut down from the app: the api leaves a request in this folder and a helper on the computer acts
+      # on it (sudo sh setup.sh power). Until that's set up, the folder is empty and the app shows that command.
+      - ${HOST_REQUESTS_DIR:-/run/inspector-watt}:/host-requests:z
     depends_on:
       db:
         condition: service_healthy

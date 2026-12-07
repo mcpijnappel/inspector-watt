@@ -1,0 +1,224 @@
+{
+  "mcu": "ESP32",
+  "sources": [
+    {
+      "doc": "ESP32 Series Datasheet",
+      "version": "v5.3",
+      "url": "https://documentation.espressif.com/esp32_datasheet_en.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "LED PWM (LEDC)",
+      "count": "16 channels (8 high-speed + 8 low-speed), 8 timers (20-bit)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "any_except GPIO34-39 (input only). §4.8.8 gives up to 20-bit duty resolution; Table 4-6 says 'Duty accuracy: 16 bits'.",
+      "source": "datasheet v5.3 §4.8.8, Table 4-6"
+    },
+    {
+      "kind": "motor_pwm",
+      "name": "Motor control PWM (MCPWM0, MCPWM1)",
+      "count": "2 units, each: 3 PWM timers (16-bit), 3 operators, 6 PWM outputs, 3 capture inputs, 3 fault inputs, 3 sync inputs",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Outputs: any_except GPIO34-39 (input only). Dead time and carrier modulation.",
+      "source": "datasheet v5.3 §4.8.9, Table 4-6"
+    },
+    {
+      "kind": "capture",
+      "name": "MCPWM capture",
+      "count": "2 × 3 channels, 32-bit timestamp",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Part of the MCPWM units above.",
+      "source": "datasheet v5.3 §4.8.9"
+    },
+    {
+      "kind": "pulse_counter",
+      "name": "Pulse counter (PCNT)",
+      "count": "8 units × 2 channels, 16-bit signed",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Each channel has a pulse input and a control input.",
+      "source": "datasheet v5.3 §4.8.7, Table 4-6"
+    },
+    {
+      "kind": "rmt",
+      "name": "Remote control peripheral (RMT)",
+      "count": "8 channels (each TX or RX)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v5.3 §4.8.6, Table 4-6"
+    },
+    {
+      "kind": "uart",
+      "name": "UART",
+      "count": "3 (UART0, UART1, UART2)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "UART0 defaults to U0TXD GPIO1 / U0RXD GPIO3 (boot log, download mode). TX: any_except GPIO34-39.",
+      "source": "datasheet v5.3 §4.8.3, Table 4-6"
+    },
+    {
+      "kind": "spi",
+      "name": "HSPI (SPI2) / VSPI (SPI3)",
+      "count": "2 general-purpose (SPI0/SPI1 are used for flash)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Master or slave, 3 chip-selects each. Fast IO MUX pins: HSPI CLK GPIO14, CS0 GPIO15, Q GPIO12, D GPIO13, HD GPIO4, WP GPIO2; VSPI CLK GPIO18, CS0 GPIO5, Q GPIO19, D GPIO23, HD GPIO21, WP GPIO22.",
+      "source": "datasheet v5.3 §4.8.2, Table 4-6"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C",
+      "count": "2",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Master or slave, 100 / 400 kbit/s.",
+      "source": "datasheet v5.3 §4.8.4, Table 4-6"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S",
+      "count": "2",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Data, BCK and WS go on any GPIO (outputs any_except GPIO34-39). The master clock out (I2S0_CLK / I2S1_CLK via CLK_OUT1-3) only on GPIO0, GPIO1 (U0TXD) or GPIO3 (U0RXD). Also parallel LCD out / camera in.",
+      "source": "datasheet v5.3 §4.8.5, Table 4-6"
+    },
+    {
+      "kind": "can",
+      "name": "TWAI (CAN 2.0)",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "25 kbit/s (12.5 on chip rev v3.x) to 1 Mbit/s. Needs an external transceiver.",
+      "source": "datasheet v5.3 §4.8.12, Table 4-6"
+    },
+    {
+      "kind": "ethernet",
+      "name": "Ethernet MAC (MII / RMII)",
+      "count": "1",
+      "pins": {
+        "TX_CLK": ["GPIO0"],
+        "RX_CLK": ["GPIO5"],
+        "TX_EN": ["GPIO21"],
+        "TXD0": ["GPIO19"],
+        "TXD1": ["GPIO22"],
+        "TXD2": ["GPIO14"],
+        "TXD3": ["GPIO12"],
+        "RX_ER": ["GPIO13"],
+        "RX_DV": ["GPIO27"],
+        "RXD0": ["GPIO25"],
+        "RXD1": ["GPIO26"],
+        "RXD2": ["GPIO1"],
+        "RXD3": ["GPIO15"],
+        "CLK_OUT": ["GPIO16"],
+        "CLK_OUT_180": ["GPIO17"],
+        "TX_ER": ["GPIO4"]
+      },
+      "sleep": false,
+      "notes": "Data and clock pins are fixed (Table 4-6 uses MTMS=GPIO14, MTDI=GPIO12, MTCK=GPIO13, MTDO=GPIO15, U0TXD=GPIO1); MDC, MDIO, CRS and COL go on any GPIO. Needs an external PHY.",
+      "source": "datasheet v5.3 Table 4-6"
+    },
+    {
+      "kind": "sdio",
+      "name": "SD/SDIO/MMC host",
+      "count": "1 controller, 2 card slots",
+      "pins": {
+        "HS2_CLK": ["GPIO14"],
+        "HS2_CMD": ["GPIO15"],
+        "HS2_DATA0": ["GPIO2"],
+        "HS2_DATA1": ["GPIO4"],
+        "HS2_DATA2": ["GPIO12"],
+        "HS2_DATA3": ["GPIO13"]
+      },
+      "sleep": false,
+      "notes": "Fixed IO MUX pins (GPIO2, GPIO4, GPIO6-15); the second slot shares the flash pins GPIO6-11.",
+      "source": "datasheet v5.3 §4.8.10, Table 4-6"
+    },
+    {
+      "kind": "sdio",
+      "name": "SDIO / SPI slave",
+      "count": "1",
+      "pins": {
+        "SD_CLK": ["GPIO14"],
+        "SD_CMD": ["GPIO15"],
+        "SD_DATA0": ["GPIO2"],
+        "SD_DATA1": ["GPIO4"],
+        "SD_DATA2": ["GPIO12"],
+        "SD_DATA3": ["GPIO13"]
+      },
+      "sleep": false,
+      "notes": "Fixed IO MUX pins.",
+      "source": "datasheet v5.3 §4.8.11, Table 4-6"
+    },
+    {
+      "kind": "adc",
+      "name": "SAR ADC (12-bit)",
+      "count": "2 ADCs, 18 channels",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "ADC2 can't be used while Wi-Fi is on (library note).",
+      "source": "datasheet v5.3 Table 4-6"
+    },
+    {
+      "kind": "dac",
+      "name": "DAC (8-bit)",
+      "count": "2 channels",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "DAC_1 GPIO25, DAC_2 GPIO26.",
+      "source": "datasheet v5.3 Table 4-6"
+    },
+    {
+      "kind": "touch",
+      "name": "Capacitive touch",
+      "count": "10 pins",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "TOUCH0-9.",
+      "source": "datasheet v5.3 Table 4-6"
+    },
+    {
+      "kind": "timer",
+      "name": "Timer groups (TIMG0, TIMG1)",
+      "count": "4 × 64-bit general-purpose timer (16-bit prescaler)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Two per group; each group also holds one main watchdog.",
+      "source": "datasheet v5.3 §4.4.1"
+    },
+    {
+      "kind": "rtc",
+      "name": "RTC timer",
+      "count": "1",
+      "pins": "none",
+      "sleep": true,
+      "notes": "",
+      "source": "datasheet v5.3 Features (Clocks and Timers)"
+    },
+    {
+      "kind": "other",
+      "name": "ULP coprocessor",
+      "count": "1",
+      "pins": "none",
+      "sleep": true,
+      "notes": "Runs in Deep-sleep from RTC SLOW memory (8 KB); off in Hibernation.",
+      "source": "datasheet v5.3 §4.1, §4.3"
+    },
+    {
+      "kind": "wake",
+      "name": "Deep-sleep wake (RTC GPIO)",
+      "count": "18 RTC GPIOs",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "Already stored per GPIO.",
+      "source": "controller_data.py (ESP-IDF GPIO summary)"
+    }
+  ],
+  "gpio_options": {}
+}

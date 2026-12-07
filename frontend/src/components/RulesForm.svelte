@@ -1,8 +1,15 @@
+<script lang="ts" module>
+  import type { Rule, RulesTest } from '../lib/api';
+  /** A try of the rules on a session, with what it was for: the session, the rules, how many lines are marked. */
+  export type Tested = RulesTest & { sid: number; rules: Rule[]; markLines: number };
+</script>
+
 <script lang="ts">
   // The editor of a set of phase rules: the phases (in order), the wake reason line, and the cycle types. It tries them
   // on a session while you edit (found in 41 / 41 cycles); without a session they can be edited all the same. Used in a
   // project's Phases tab (inline) and in the popup (RulesEditor).
   import { api } from '../lib/api';
+  import { fmtSessionTime } from '../lib/format';
   import { freeColor, isRegex, ruleOk, wakeOk, type RuleSet } from '../lib/rules';
   import CycleTypesEditor from './CycleTypesEditor.svelte';
 
@@ -16,10 +23,22 @@
     /** What the session says: "Found in #14: 41 cycles" (for the foot). */
     status?: string;
     statusBad?: boolean;
+    /** The log next to the rules shows the session's first this many lines: the try also marks which start a phase. */
+    markLines?: number;
+    /** The last try, with the rules it was for (for the log's marks). */
+    tested?: Tested | null;
+    /** Show this line of the log (a cycle where a rule wasn't found). */
+    onjump?: (line: number) => void;
+    /** Show where rule i next starts in the log (its name clicked). */
+    onrule?: (i: number) => void;
   };
-  let { set = $bindable(), sessionId, view, highlight = $bindable(null), inline = false, status = $bindable(''), statusBad = $bindable(false) }: Props = $props();
+  let { set = $bindable(), sessionId, view, highlight = $bindable(null), inline = false, status = $bindable(''), statusBad = $bindable(false),
+    markLines = 0, tested = $bindable(null), onjump, onrule }: Props = $props();
 
-  let counts = $state<{ cycles: number; found: number[]; woken_by: Record<string, number> } | null>(null);
+  let counts = $state<Tested | null>(null);
+  $effect(() => { tested = counts; });
+  /** The rule whose missing cycles are listed. */
+  let open = $state<number | null>(null);
   let testError = $state('');
 
   const wakeFine = $derived(wakeOk(set.wake));
@@ -33,6 +52,7 @@
     const snapshot = JSON.stringify(set.rules);
     const wake = set.wake;
     const sid = sessionId;
+    const upto = markLines;
     if (sid == null || !set.rules.length || !valid) {
       counts = null;
       testError = valid ? '' : wakeFine ? 'Fix the marked pattern' : 'Fix the wake reason line';
@@ -40,7 +60,7 @@
     }
     let on = true;
     const t = setTimeout(() => {
-      api.testRules(sid, JSON.parse(snapshot), wake).then((c) => { if (on) { counts = c; testError = ''; } })
+      api.testRules(sid, JSON.parse(snapshot), wake, upto).then((c) => { if (on) { counts = { ...c, sid, rules: JSON.parse(snapshot), markLines: upto }; testError = ''; } })
         .catch((e) => { if (on) { counts = null; testError = (e as Error).message; } });
     }, 350);
     return () => { on = false; clearTimeout(t); };
@@ -65,7 +85,10 @@
   function remove(i: number) {
     set.rules = set.rules.filter((_, k) => k !== i);
     highlight = null;
+    open = null;
   }
+  /** A cycle's first line is in the log (it shows the first markLines lines). */
+  const shown = (line: number) => line >= 0 && line < markLines;
   /** Renaming a phase renames it in the cycle types too. */
   function rename(i: number, v: string) {
     const old = set.rules[i].name;
@@ -85,10 +108,17 @@
         <div class="top">
           <span class="n mono">{i + 1}</span>
           <input class="color" type="color" bind:value={r.color} aria-label="Colour of {r.name}" />
-          <input class="input name" type="text" value={r.name} oninput={(e) => rename(i, (e.target as HTMLInputElement).value)} maxlength="60" aria-label="Phase name" />
+          <input class="input name" type="text" value={r.name} oninput={(e) => rename(i, (e.target as HTMLInputElement).value)} maxlength="60" aria-label="Phase name"
+            title={onrule ? 'Click (or press Enter) to show where it next starts in the log' : undefined}
+            onclick={() => onrule?.(i)} onkeydown={(e) => { if (e.key === 'Enter' && onrule) { e.preventDefault(); onrule(i); } }} />
           {#if counts}
             {@const f = counts.found[i] ?? 0}
-            <span class="found" class:low={!counts.cycles || f < counts.cycles * 0.9} title="In {f} of {counts.cycles} cycles">{f} / {counts.cycles}</span>
+            {#if onjump && f < counts.cycles && counts.missing?.[i]}
+              <button class="found low-btn" class:low={f < counts.cycles * 0.9} type="button" aria-expanded={open === i} aria-controls="miss-{i}"
+                title="In {f} of {counts.cycles} cycles: click to list the others" onclick={() => (open = open === i ? null : i)}>{f} / {counts.cycles}</button>
+            {:else}
+              <span class="found" class:low={!counts.cycles || f < counts.cycles * 0.9} title="In {f} of {counts.cycles} cycles">{f} / {counts.cycles}</span>
+            {/if}
           {/if}
           <span class="btns">
             <button class="btn small ghost icon" type="button" aria-label="Move {r.name} up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
@@ -105,6 +135,24 @@
           <input class="input small pattern mono" class:bad={!ruleOk(r)} type="text" bind:value={r.pattern} aria-label="Text of the log line" />
           <label class="check small" title="Move the boundary onto the nearest current step (±20 ms) in the raw data"><input type="checkbox" bind:checked={r.snap} />snap to current step</label>
         </div>
+        {#if open === i && counts && onjump}
+          {@const miss = counts.missing?.[i] ?? []}
+          {@const n = counts.cycles - (counts.found[i] ?? 0)}
+          <div class="miss" id="miss-{i}">
+            <strong class="small">{r.name || 'This phase'} not found in {n} cycle{n === 1 ? '' : 's'}</strong>
+            {#if miss.length}
+              <ul>
+                {#each miss as [c, line, t] (c)}
+                  <li><button class="jump mono small" type="button" disabled={!shown(line)} onclick={() => onjump(line)}>Cycle {c} · {fmtSessionTime(t, 0.5)}{#if !shown(line)}<span class="faint"> · past the {markLines} lines shown</span>{/if}</button></li>
+                {/each}
+              </ul>
+              {#if n > miss.length}<span class="muted small">and {n - miss.length} more</span>{/if}
+              <span class="faint small">Click a cycle to show its first line in the log.</span>
+            {:else}
+              <span class="muted small">Try the rules again to list them.</span>
+            {/if}
+          </div>
+        {/if}
       </div>
     {:else}
       <p class="muted small none">No phase rules yet. Add a phase{inline ? ', or load a preset' : ''}.</p>
@@ -144,6 +192,14 @@
   .bad { border-color: var(--rec); }
   .found { font-family: var(--mono); font-size: var(--fs-small); padding: 3px 8px; border-radius: var(--r-pill); color: var(--ok); background: var(--ok-bg); font-variant-numeric: tabular-nums; }
   .found.low { color: var(--warn); background: var(--warn-bg); }
+  button.found { border: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  button.found[aria-expanded='true'] { box-shadow: inset 0 0 0 1px currentColor; }
+  .miss { display: flex; flex-direction: column; gap: 4px; margin-left: 24px; padding: 8px 12px; border-radius: var(--r-control); background: var(--raised); }
+  .miss ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; max-height: 220px; overflow: auto; }
+  .jump { align-self: flex-start; min-height: 28px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; text-align: left; }
+  .jump:hover:not(:disabled) { text-decoration: underline; }
+  .jump:disabled { color: var(--muted); cursor: default; }
   .add { border-style: dashed; }
-  @media (max-width: 720px) { .bottom { padding-left: 0; } .color { width: 44px; height: 44px; } .wake .pattern { flex-basis: 100%; } }
+  @media (max-width: 720px) { .bottom { padding-left: 0; } .miss { margin-left: 0; } .color { width: 44px; height: 44px; } .wake .pattern { flex-basis: 100%; } }
+  @media (pointer: coarse) { button.found, .jump { min-height: 44px; } }
 </style>

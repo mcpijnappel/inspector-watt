@@ -26,7 +26,7 @@ HEAD = """\
 #   GID=1001
 #   COMPOSE_PROFILES=analyzer   the logic analyzer module
 # The web UI has no login and only listens on this PC; WEB_BIND=0.0.0.0 opens it to your whole network.
-# USB access: setup.sh (Settings > Instruments).
+# USB access: setup.sh (Settings > Instruments). Restart and shut down from the app: sudo sh setup.sh power
 #
 # Made from compose.yaml by host-setup/standalone.py: change that one.
 """

@@ -1,0 +1,239 @@
+{
+  "mcu": "RP2350",
+  "sources": [
+    {
+      "doc": "RP2350 Datasheet",
+      "version": "release 9, build 2026-11-19 (f6dffdf503a8)",
+      "url": "https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "PWM slices",
+      "count": "12 slices × 2 outputs (A/B), 16-bit counter; on the RP2350A (QFN-60) only slices 0-7 reach a pin = 16 channels",
+      "pins": {
+        "PWM0 A": ["GPIO0", "GPIO16"],
+        "PWM0 B": ["GPIO1", "GPIO17"],
+        "PWM1 A": ["GPIO2", "GPIO18"],
+        "PWM1 B": ["GPIO3", "GPIO19"],
+        "PWM2 A": ["GPIO4", "GPIO20"],
+        "PWM2 B": ["GPIO5", "GPIO21"],
+        "PWM3 A": ["GPIO6", "GPIO22"],
+        "PWM3 B": ["GPIO7", "GPIO23"],
+        "PWM4 A": ["GPIO8", "GPIO24"],
+        "PWM4 B": ["GPIO9", "GPIO25"],
+        "PWM5 A": ["GPIO10", "GPIO26"],
+        "PWM5 B": ["GPIO11", "GPIO27"],
+        "PWM6 A": ["GPIO12", "GPIO28"],
+        "PWM6 B": ["GPIO13", "GPIO29"],
+        "PWM7 A": ["GPIO14"],
+        "PWM7 B": ["GPIO15"]
+      },
+      "sleep": false,
+      "notes": "Each pin is tied to one slice/channel; the two outputs of a slice share one period. Slices 8-11 only appear on GPIO32-47 (QFN-80).",
+      "source": "datasheet (release 9, build 2026-11-19) §12.5, Table 677, Table 678"
+    },
+    {
+      "kind": "capture",
+      "name": "PWM input on B pins",
+      "count": "8 on QFN-60 (one per slice 0-7)",
+      "pins": {
+        "PWM0 B": ["GPIO1", "GPIO17"],
+        "PWM1 B": ["GPIO3", "GPIO19"],
+        "PWM2 B": ["GPIO5", "GPIO21"],
+        "PWM3 B": ["GPIO7", "GPIO23"],
+        "PWM4 B": ["GPIO9", "GPIO25"],
+        "PWM5 B": ["GPIO11", "GPIO27"],
+        "PWM6 B": ["GPIO13", "GPIO29"],
+        "PWM7 B": ["GPIO15"]
+      },
+      "sleep": false,
+      "notes": "The B pin of a slice can be an input: the slice counter then measures frequency (edge mode) or duty cycle (level mode).",
+      "source": "datasheet (release 9, build 2026-11-19) §12.5, Table 678"
+    },
+    {
+      "kind": "pio",
+      "name": "PIO",
+      "count": "3 blocks × 4 state machines = 12",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Each state machine can use any Bank 0 GPIO.",
+      "source": "datasheet (release 9, build 2026-11-19) §11.1, Table 677"
+    },
+    {
+      "kind": "uart",
+      "name": "UART (PL011)",
+      "count": "2 (UART0, UART1)",
+      "pins": {
+        "UART0 CTS": ["GPIO2", "GPIO14", "GPIO18"],
+        "UART0 RTS": ["GPIO3", "GPIO15", "GPIO19"],
+        "UART0 RX": ["GPIO1", "GPIO3", "GPIO13", "GPIO15", "GPIO17", "GPIO19", "GPIO29"],
+        "UART0 TX": ["GPIO0", "GPIO2", "GPIO12", "GPIO14", "GPIO16", "GPIO18", "GPIO28"],
+        "UART1 CTS": ["GPIO6", "GPIO10", "GPIO22", "GPIO26"],
+        "UART1 RTS": ["GPIO7", "GPIO11", "GPIO23", "GPIO27"],
+        "UART1 RX": ["GPIO5", "GPIO7", "GPIO9", "GPIO11", "GPIO21", "GPIO23", "GPIO25", "GPIO27"],
+        "UART1 TX": ["GPIO4", "GPIO6", "GPIO8", "GPIO10", "GPIO20", "GPIO22", "GPIO24", "GPIO26"]
+      },
+      "sleep": false,
+      "notes": "Besides the usual TX/RX pins, function F11 puts UART TX/RX on the CTS/RTS pins (e.g. UART0 TX on GPIO2). UART1 / I2C can also go on the USB and QSPI pins (Bank 1, Table 679), not listed here.",
+      "source": "datasheet (release 9, build 2026-11-19) §12.1, Tables 677, 679"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI (PL022)",
+      "count": "2 (SPI0, SPI1)",
+      "pins": {
+        "SPI0 CSn": ["GPIO1", "GPIO5", "GPIO17", "GPIO21"],
+        "SPI0 RX": ["GPIO0", "GPIO4", "GPIO16", "GPIO20"],
+        "SPI0 SCK": ["GPIO2", "GPIO6", "GPIO18", "GPIO22"],
+        "SPI0 TX": ["GPIO3", "GPIO7", "GPIO19", "GPIO23"],
+        "SPI1 CSn": ["GPIO9", "GPIO13", "GPIO25", "GPIO29"],
+        "SPI1 RX": ["GPIO8", "GPIO12", "GPIO24", "GPIO28"],
+        "SPI1 SCK": ["GPIO10", "GPIO14", "GPIO26"],
+        "SPI1 TX": ["GPIO11", "GPIO15", "GPIO27"]
+      },
+      "sleep": false,
+      "notes": "Master or slave.",
+      "source": "datasheet (release 9, build 2026-11-19) §12.3, Table 677"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C (DW)",
+      "count": "2 (I2C0, I2C1)",
+      "pins": {
+        "I2C0 SCL": ["GPIO1", "GPIO5", "GPIO9", "GPIO13", "GPIO17", "GPIO21", "GPIO25", "GPIO29"],
+        "I2C0 SDA": ["GPIO0", "GPIO4", "GPIO8", "GPIO12", "GPIO16", "GPIO20", "GPIO24", "GPIO28"],
+        "I2C1 SCL": ["GPIO3", "GPIO7", "GPIO11", "GPIO15", "GPIO19", "GPIO23", "GPIO27"],
+        "I2C1 SDA": ["GPIO2", "GPIO6", "GPIO10", "GPIO14", "GPIO18", "GPIO22", "GPIO26"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet (release 9, build 2026-11-19) §12.2, Table 677"
+    },
+    {
+      "kind": "other",
+      "name": "HSTX (high-speed serial transmit)",
+      "count": "1, up to 8 outputs, DDR",
+      "pins": {
+        "HSTX": ["GPIO12", "GPIO13", "GPIO14", "GPIO15", "GPIO16", "GPIO17", "GPIO18", "GPIO19"]
+      },
+      "sleep": false,
+      "notes": "Output only; GPIO12-19 are the HSTX-capable pins.",
+      "source": "datasheet (release 9, build 2026-11-19) §12.11"
+    },
+    {
+      "kind": "usb",
+      "name": "USB 1.1 controller + PHY",
+      "count": "1 (host or device)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Own pins USB_DP / USB_DM, not GPIOs. Optional VBUS detect / VBUS enable / overcurrent detect on GPIOs.",
+      "source": "datasheet (release 9, build 2026-11-19) §12.7, Table 677"
+    },
+    {
+      "kind": "adc",
+      "name": "ADC (12-bit SAR, 500 kS/s)",
+      "count": "4 external inputs on QFN-60 + temperature sensor",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "ADC0-3 on GPIO26-29 (QFN-80: 8 inputs on GPIO40-47).",
+      "source": "datasheet (release 9, build 2026-11-19) §12.4"
+    },
+    {
+      "kind": "timer",
+      "name": "System timers (TIMER0, TIMER1)",
+      "count": "2 × 64-bit µs counter, 4 alarms each",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Alarms match the lower 32 bits.",
+      "source": "datasheet (release 9, build 2026-11-19) §12.8"
+    },
+    {
+      "kind": "rtc",
+      "name": "Always-on timer (AON timer)",
+      "count": "1 × 64-bit, 1 alarm",
+      "pins": "none",
+      "sleep": true,
+      "notes": "The only timer that runs in all power modes; its alarm can power the chip up. Counts 1 ms ticks from the 32 kHz LPOSC by default, or an external 32 kHz / 1 ms tick (e.g. on CLOCK GPIN). Replaces the RP2040 RTC.",
+      "source": "datasheet (release 9, build 2026-11-19) §12.10"
+    },
+    {
+      "kind": "timer",
+      "name": "Watchdog",
+      "count": "1",
+      "pins": "none",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet (release 9, build 2026-11-19) §12.9"
+    },
+    {
+      "kind": "other",
+      "name": "Clock in / out",
+      "count": "GPIN0-1, GPOUT0-3",
+      "pins": {
+        "CLOCK GPIN0": ["GPIO12", "GPIO20"],
+        "CLOCK GPIN1": ["GPIO14", "GPIO22"],
+        "CLOCK GPOUT0": ["GPIO13", "GPIO21"],
+        "CLOCK GPOUT1": ["GPIO15", "GPIO23"],
+        "CLOCK GPOUT2": ["GPIO24"],
+        "CLOCK GPOUT3": ["GPIO25"]
+      },
+      "sleep": false,
+      "notes": "GPIN can feed a 1 Hz clock to the AON timer or the frequency counter.",
+      "source": "datasheet (release 9, build 2026-11-19) Tables 677, 678"
+    },
+    {
+      "kind": "other",
+      "name": "QMI CS1n (second flash / PSRAM chip-select)",
+      "count": "1",
+      "pins": {
+        "QMI CS1n": ["GPIO0", "GPIO8", "GPIO19"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet (release 9, build 2026-11-19) Tables 677, 678"
+    },
+    {
+      "kind": "wake",
+      "name": "Wake from DORMANT / power-up",
+      "count": "any GPIO",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "Already stored per GPIO.",
+      "source": "controller_data.py"
+    }
+  ],
+  "gpio_options": {
+    "GPIO0": ["SPI0 RX", "UART0 TX", "I2C0 SDA", "PWM0 A", "QMI CS1n"],
+    "GPIO1": ["SPI0 CSn", "UART0 RX", "I2C0 SCL", "PWM0 B"],
+    "GPIO2": ["SPI0 SCK", "UART0 CTS", "I2C1 SDA", "PWM1 A", "UART0 TX"],
+    "GPIO3": ["SPI0 TX", "UART0 RTS", "I2C1 SCL", "PWM1 B", "UART0 RX"],
+    "GPIO4": ["SPI0 RX", "UART1 TX", "I2C0 SDA", "PWM2 A"],
+    "GPIO5": ["SPI0 CSn", "UART1 RX", "I2C0 SCL", "PWM2 B"],
+    "GPIO6": ["SPI0 SCK", "UART1 CTS", "I2C1 SDA", "PWM3 A", "UART1 TX"],
+    "GPIO7": ["SPI0 TX", "UART1 RTS", "I2C1 SCL", "PWM3 B", "UART1 RX"],
+    "GPIO8": ["SPI1 RX", "UART1 TX", "I2C0 SDA", "PWM4 A", "QMI CS1n"],
+    "GPIO9": ["SPI1 CSn", "UART1 RX", "I2C0 SCL", "PWM4 B"],
+    "GPIO10": ["SPI1 SCK", "UART1 CTS", "I2C1 SDA", "PWM5 A", "UART1 TX"],
+    "GPIO11": ["SPI1 TX", "UART1 RTS", "I2C1 SCL", "PWM5 B", "UART1 RX"],
+    "GPIO12": ["HSTX", "SPI1 RX", "UART0 TX", "I2C0 SDA", "PWM6 A", "CLOCK GPIN0"],
+    "GPIO13": ["HSTX", "SPI1 CSn", "UART0 RX", "I2C0 SCL", "PWM6 B", "CLOCK GPOUT0"],
+    "GPIO14": ["HSTX", "SPI1 SCK", "UART0 CTS", "I2C1 SDA", "PWM7 A", "CLOCK GPIN1", "UART0 TX"],
+    "GPIO15": ["HSTX", "SPI1 TX", "UART0 RTS", "I2C1 SCL", "PWM7 B", "CLOCK GPOUT1", "UART0 RX"],
+    "GPIO16": ["HSTX", "SPI0 RX", "UART0 TX", "I2C0 SDA", "PWM0 A"],
+    "GPIO17": ["HSTX", "SPI0 CSn", "UART0 RX", "I2C0 SCL", "PWM0 B"],
+    "GPIO18": ["HSTX", "SPI0 SCK", "UART0 CTS", "I2C1 SDA", "PWM1 A", "UART0 TX"],
+    "GPIO19": ["HSTX", "SPI0 TX", "UART0 RTS", "I2C1 SCL", "PWM1 B", "QMI CS1n", "UART0 RX"],
+    "GPIO20": ["SPI0 RX", "UART1 TX", "I2C0 SDA", "PWM2 A", "CLOCK GPIN0"],
+    "GPIO21": ["SPI0 CSn", "UART1 RX", "I2C0 SCL", "PWM2 B", "CLOCK GPOUT0"],
+    "GPIO22": ["SPI0 SCK", "UART1 CTS", "I2C1 SDA", "PWM3 A", "CLOCK GPIN1", "UART1 TX"],
+    "GPIO23": ["SPI0 TX", "UART1 RTS", "I2C1 SCL", "PWM3 B", "CLOCK GPOUT1", "UART1 RX"],
+    "GPIO24": ["SPI1 RX", "UART1 TX", "I2C0 SDA", "PWM4 A", "CLOCK GPOUT2"],
+    "GPIO25": ["SPI1 CSn", "UART1 RX", "I2C0 SCL", "PWM4 B", "CLOCK GPOUT3"],
+    "GPIO26": ["SPI1 SCK", "UART1 CTS", "I2C1 SDA", "PWM5 A", "UART1 TX"],
+    "GPIO27": ["SPI1 TX", "UART1 RTS", "I2C1 SCL", "PWM5 B", "UART1 RX"],
+    "GPIO28": ["SPI1 RX", "UART0 TX", "I2C0 SDA", "PWM6 A"],
+    "GPIO29": ["SPI1 CSn", "UART0 RX", "I2C0 SCL", "PWM6 B"]
+  }
+}

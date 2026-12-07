@@ -1,0 +1,305 @@
+{
+  "mcu": "SAMD21G18",
+  "sources": [
+    {
+      "doc": "SAM D21/DA1 Family Data Sheet",
+      "version": "DS40001882L",
+      "url": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU32/ProductDocuments/DataSheets/SAM-D21-DA1-Family-Data-Sheet-DS40001882.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "TCC0 / TCC1 / TCC2 (Timer/Counter for Control)",
+      "count": "TCC0: 24-bit, 4 CC, 8 waveform outputs; TCC1: 24-bit, 2 CC, 4 outputs; TCC2: 16-bit, 2 CC, 2 outputs",
+      "pins": {
+        "TCC0 WO0": ["PA04", "PA08"],
+        "TCC0 WO1": ["PA05", "PA09"],
+        "TCC0 WO2": ["PA10", "PA18"],
+        "TCC0 WO3": ["PA11", "PA19"],
+        "TCC0 WO4": ["PB10", "PA14", "PA22"],
+        "TCC0 WO5": ["PB11", "PA15", "PA23"],
+        "TCC0 WO6": ["PA12", "PA16", "PA20"],
+        "TCC0 WO7": ["PA13", "PA17", "PA21"],
+        "TCC1 WO0": ["PA06", "PA10", "PA30"],
+        "TCC1 WO1": ["PA07", "PA11", "PA31"],
+        "TCC1 WO2": ["PA08", "PA24"],
+        "TCC1 WO3": ["PA09", "PA25"],
+        "TCC2 WO0": ["PA00", "PA12", "PA16"],
+        "TCC2 WO1": ["PA01", "PA13", "PA17"]
+      },
+      "sleep": false,
+      "notes": "TCC0 has dead time, output matrix, swap and pattern generation; TCC0/1 have dithering. A TCC can have more waveform outputs than CC registers (Table 7-7 note). Each output sits on a few fixed pins.",
+      "source": "DS40001882L Table 7-1, Table 7-7"
+    },
+    {
+      "kind": "timer",
+      "name": "TC3 / TC4 / TC5 (Timer/Counter)",
+      "count": "3 × 16-bit (or 8-bit), 2 compare/capture channels each; two TCs pair into one 32-bit TC",
+      "pins": {
+        "TC3 WO0": ["PA14", "PA18"],
+        "TC3 WO1": ["PA15", "PA19"],
+        "TC4 WO0": ["PB08", "PA22"],
+        "TC4 WO1": ["PB09", "PA23"],
+        "TC5 WO0": ["PB10", "PA24"],
+        "TC5 WO1": ["PB11", "PA25"]
+      },
+      "sleep": false,
+      "notes": "Each TC gives up to 2 PWM / capture pins (WO0, WO1). TC6/TC7 exist only on the J (64-pin) parts.",
+      "source": "DS40001882L Features, Table 7-1 note 4"
+    },
+    {
+      "kind": "rtc",
+      "name": "RTC",
+      "count": "1 × 32-bit, clock/calendar mode",
+      "pins": "none",
+      "sleep": true,
+      "notes": "",
+      "source": "DS40001882L Features, §19"
+    },
+    {
+      "kind": "uart",
+      "name": "SERCOM0-5 (each USART, I2C, SPI or LIN)",
+      "count": "6",
+      "pins": {
+        "SERCOM0 PAD0": ["PA04", "PA08"],
+        "SERCOM0 PAD1": ["PA05", "PA09"],
+        "SERCOM0 PAD2": ["PA06", "PA10"],
+        "SERCOM0 PAD3": ["PA07", "PA11"],
+        "SERCOM1 PAD0": ["PA00", "PA16"],
+        "SERCOM1 PAD1": ["PA01", "PA17"],
+        "SERCOM1 PAD2": ["PA18", "PA30"],
+        "SERCOM1 PAD3": ["PA19", "PA31"],
+        "SERCOM2 PAD0": ["PA08", "PA12"],
+        "SERCOM2 PAD1": ["PA09", "PA13"],
+        "SERCOM2 PAD2": ["PA10", "PA14"],
+        "SERCOM2 PAD3": ["PA11", "PA15"],
+        "SERCOM3 PAD0": ["PA16", "PA22"],
+        "SERCOM3 PAD1": ["PA17", "PA23"],
+        "SERCOM3 PAD2": ["PA18", "PA20", "PA24"],
+        "SERCOM3 PAD3": ["PA19", "PA21", "PA25"],
+        "SERCOM4 PAD0": ["PB08", "PA12"],
+        "SERCOM4 PAD1": ["PB09", "PA13"],
+        "SERCOM4 PAD2": ["PB10", "PA14"],
+        "SERCOM4 PAD3": ["PB11", "PA15"],
+        "SERCOM5 PAD0": ["PA22", "PB02"],
+        "SERCOM5 PAD1": ["PA23", "PB03"],
+        "SERCOM5 PAD2": ["PA20", "PA24", "PB22"],
+        "SERCOM5 PAD3": ["PA21", "PA25", "PB23"]
+      },
+      "sleep": false,
+      "notes": "Each SERCOM uses PAD0-3 on a fixed set of pins (main and '(alt)' mux). USART TX/RX, SPI MOSI/MISO/SCK/SS map onto pads by register setting. I2C (up to 3.4 MHz) only on PA08, PA09, PA12, PA13, PA16, PA17, PA22, PA23 on 48-pin parts.",
+      "source": "DS40001882L Features, Table 7-1, Table 7-5"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C on SERCOM",
+      "count": "up to 6 (any SERCOM in I2C mode)",
+      "pins": {
+        "SDA (PAD0)": ["PA08", "PA12", "PA16", "PA22"],
+        "SCL (PAD1)": ["PA09", "PA13", "PA17", "PA23"]
+      },
+      "sleep": false,
+      "notes": "Only these 8 pins of the 48-pin package can be SERCOM I2C pins; SDA is the SERCOM's PAD0 and SCL its PAD1, so pick a pair on one SERCOM.",
+      "source": "DS40001882L Table 7-5, SERCOM I2C signal table"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S",
+      "count": "1, two serializers",
+      "pins": {
+        "I2S FS0": ["PA11", "PA21"],
+        "I2S MCK0": ["PA09"],
+        "I2S MCK1": ["PB10"],
+        "I2S SCK0": ["PA10", "PA20"],
+        "I2S SCK1": ["PB11"],
+        "I2S SD0": ["PA07", "PA19"],
+        "I2S SD1": ["PA08"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "DS40001882L Features, Table 7-1"
+    },
+    {
+      "kind": "usb",
+      "name": "USB 2.0 full speed (device / host)",
+      "count": "1",
+      "pins": {
+        "USB DM": ["PA24"],
+        "USB DP": ["PA25"],
+        "USB SOF 1kHz": ["PA23"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "DS40001882L Features, Table 7-1"
+    },
+    {
+      "kind": "adc",
+      "name": "ADC (12-bit, 350 ksps)",
+      "count": "14 channels on SAMD21G",
+      "pins": {
+        "AIN0": ["PA02"],
+        "AIN1": ["PA03"],
+        "AIN2": ["PB08"],
+        "AIN3": ["PB09"],
+        "AIN4": ["PA04"],
+        "AIN5": ["PA05"],
+        "AIN6": ["PA06"],
+        "AIN7": ["PA07"],
+        "AIN10": ["PB02"],
+        "AIN11": ["PB03"],
+        "AIN16": ["PA08"],
+        "AIN17": ["PA09"],
+        "AIN18": ["PA10"],
+        "AIN19": ["PA11"]
+      },
+      "sleep": false,
+      "notes": "AIN0-7, AIN10-11, AIN16-19.",
+      "source": "DS40001882L Table 2-1, Table 7-1"
+    },
+    {
+      "kind": "dac",
+      "name": "DAC (10-bit, 350 ksps)",
+      "count": "1",
+      "pins": {
+        "DAC VOUT": ["PA02"]
+      },
+      "sleep": false,
+      "notes": "VOUT on PA02.",
+      "source": "DS40001882L Features, Table 7-1"
+    },
+    {
+      "kind": "comparator",
+      "name": "Analog comparators (AC)",
+      "count": "2 on SAMD21G",
+      "pins": {
+        "AC AIN0": ["PA04"],
+        "AC AIN1": ["PA05"],
+        "AC AIN2": ["PA06"],
+        "AC AIN3": ["PA07"],
+        "AC CMP0": ["PA12", "PA18"],
+        "AC CMP1": ["PA13", "PA19"]
+      },
+      "sleep": false,
+      "notes": "Inputs AIN0-3 on PA04-PA07; outputs CMP0/CMP1.",
+      "source": "DS40001882L Table 2-1, Table 7-1"
+    },
+    {
+      "kind": "touch",
+      "name": "Peripheral Touch Controller (PTC)",
+      "count": "120 mutual / 10 self-capacitance channels on SAMD21G",
+      "pins": {
+        "PTC X0": ["PA08"],
+        "PTC X1": ["PA09"],
+        "PTC X2": ["PA10"],
+        "PTC X3": ["PA11"],
+        "PTC X4": ["PA16"],
+        "PTC X5": ["PA17"],
+        "PTC X6": ["PA18"],
+        "PTC X7": ["PA19"],
+        "PTC X8": ["PA20"],
+        "PTC X9": ["PA21"],
+        "PTC X10": ["PA22"],
+        "PTC X11": ["PA23"],
+        "PTC Y0": ["PA02"],
+        "PTC Y1": ["PA03"],
+        "PTC Y2": ["PA04"],
+        "PTC Y3": ["PA05"],
+        "PTC Y4": ["PA06"],
+        "PTC Y5": ["PA07"],
+        "PTC Y8": ["PB02"],
+        "PTC Y9": ["PB03"],
+        "PTC Y14": ["PB08"],
+        "PTC Y15": ["PB09"]
+      },
+      "sleep": false,
+      "notes": "X and Y lines in each pin's options.",
+      "source": "DS40001882L Table 2-1, Table 7-1"
+    },
+    {
+      "kind": "wake",
+      "name": "External interrupts (EIC)",
+      "count": "16 lines + NMI",
+      "pins": {
+        "EXTINT0": ["PA00", "PA16"],
+        "EXTINT1": ["PA01", "PA17"],
+        "EXTINT10": ["PA10", "PB10", "PA30"],
+        "EXTINT11": ["PA11", "PB11", "PA31"],
+        "EXTINT12": ["PA12", "PA24"],
+        "EXTINT13": ["PA13", "PA25"],
+        "EXTINT14": ["PA14"],
+        "EXTINT15": ["PA15", "PA27"],
+        "EXTINT2": ["PA02", "PA18", "PB02"],
+        "EXTINT3": ["PA03", "PA19", "PB03"],
+        "EXTINT4": ["PA04", "PA20"],
+        "EXTINT5": ["PA05", "PA21"],
+        "EXTINT6": ["PA06", "PA22", "PB22"],
+        "EXTINT7": ["PA07", "PA23", "PB23"],
+        "EXTINT8": ["PB08", "PA28"],
+        "EXTINT9": ["PB09", "PA09"],
+        "NMI": ["PA08"]
+      },
+      "sleep": true,
+      "notes": "Each line sits on 2-3 pins; two pins with the same EXTINT number can't both be used. Wakes from sleep.",
+      "source": "DS40001882L Table 2-1, Table 7-1"
+    },
+    {
+      "kind": "other",
+      "name": "Generic clock out (GCLK_IO)",
+      "count": "8",
+      "pins": {
+        "GCLK_IO0": ["PA14", "PB22", "PA27", "PA28", "PA30"],
+        "GCLK_IO1": ["PA15", "PB23"],
+        "GCLK_IO2": ["PA16"],
+        "GCLK_IO3": ["PA17"],
+        "GCLK_IO4": ["PA10", "PB10", "PA20"],
+        "GCLK_IO5": ["PA11", "PB11", "PA21"],
+        "GCLK_IO6": ["PA22"],
+        "GCLK_IO7": ["PA23"]
+      },
+      "sleep": false,
+      "notes": "",
+      "source": "DS40001882L Table 7-1"
+    }
+  ],
+  "gpio_options": {
+    "PA00": ["EXTINT0", "SERCOM1 PAD0 (alt)", "TCC2 WO0"],
+    "PA01": ["EXTINT1", "SERCOM1 PAD1 (alt)", "TCC2 WO1"],
+    "PA02": ["EXTINT2", "ADC AIN0", "PTC Y0", "DAC VOUT"],
+    "PA03": ["EXTINT3", "ADC/DAC VREFA", "ADC AIN1", "PTC Y1"],
+    "PB08": ["EXTINT8", "ADC AIN2", "PTC Y14", "SERCOM4 PAD0 (alt)", "TC4 WO0"],
+    "PB09": ["EXTINT9", "ADC AIN3", "PTC Y15", "SERCOM4 PAD1 (alt)", "TC4 WO1"],
+    "PA04": ["EXTINT4", "ADC VREFB", "ADC AIN4", "AC AIN0", "PTC Y2", "SERCOM0 PAD0 (alt)", "TCC0 WO0"],
+    "PA05": ["EXTINT5", "ADC AIN5", "AC AIN1", "PTC Y3", "SERCOM0 PAD1 (alt)", "TCC0 WO1"],
+    "PA06": ["EXTINT6", "ADC AIN6", "AC AIN2", "PTC Y4", "SERCOM0 PAD2 (alt)", "TCC1 WO0"],
+    "PA07": ["EXTINT7", "ADC AIN7", "AC AIN3", "PTC Y5", "SERCOM0 PAD3 (alt)", "TCC1 WO1", "I2S SD0"],
+    "PA08": ["NMI", "ADC AIN16", "PTC X0", "SERCOM0 PAD0", "SERCOM2 PAD0 (alt)", "TCC0 WO0", "TCC1 WO2", "I2S SD1"],
+    "PA09": ["EXTINT9", "ADC AIN17", "PTC X1", "SERCOM0 PAD1", "SERCOM2 PAD1 (alt)", "TCC0 WO1", "TCC1 WO3", "I2S MCK0"],
+    "PA10": ["EXTINT10", "ADC AIN18", "PTC X2", "SERCOM0 PAD2", "SERCOM2 PAD2 (alt)", "TCC1 WO0", "TCC0 WO2", "I2S SCK0", "GCLK_IO4"],
+    "PA11": ["EXTINT11", "ADC AIN19", "PTC X3", "SERCOM0 PAD3", "SERCOM2 PAD3 (alt)", "TCC1 WO1", "TCC0 WO3", "I2S FS0", "GCLK_IO5"],
+    "PB10": ["EXTINT10", "SERCOM4 PAD2 (alt)", "TC5 WO0", "TCC0 WO4", "I2S MCK1", "GCLK_IO4"],
+    "PB11": ["EXTINT11", "SERCOM4 PAD3 (alt)", "TC5 WO1", "TCC0 WO5", "I2S SCK1", "GCLK_IO5"],
+    "PA12": ["EXTINT12", "SERCOM2 PAD0", "SERCOM4 PAD0 (alt)", "TCC2 WO0", "TCC0 WO6", "AC CMP0"],
+    "PA13": ["EXTINT13", "SERCOM2 PAD1", "SERCOM4 PAD1 (alt)", "TCC2 WO1", "TCC0 WO7", "AC CMP1"],
+    "PA14": ["EXTINT14", "SERCOM2 PAD2", "SERCOM4 PAD2 (alt)", "TC3 WO0", "TCC0 WO4", "GCLK_IO0"],
+    "PA15": ["EXTINT15", "SERCOM2 PAD3", "SERCOM4 PAD3 (alt)", "TC3 WO1", "TCC0 WO5", "GCLK_IO1"],
+    "PA16": ["EXTINT0", "PTC X4", "SERCOM1 PAD0", "SERCOM3 PAD0 (alt)", "TCC2 WO0", "TCC0 WO6", "GCLK_IO2"],
+    "PA17": ["EXTINT1", "PTC X5", "SERCOM1 PAD1", "SERCOM3 PAD1 (alt)", "TCC2 WO1", "TCC0 WO7", "GCLK_IO3"],
+    "PA18": ["EXTINT2", "PTC X6", "SERCOM1 PAD2", "SERCOM3 PAD2 (alt)", "TC3 WO0", "TCC0 WO2", "AC CMP0"],
+    "PA19": ["EXTINT3", "PTC X7", "SERCOM1 PAD3", "SERCOM3 PAD3 (alt)", "TC3 WO1", "TCC0 WO3", "I2S SD0", "AC CMP1"],
+    "PA20": ["EXTINT4", "PTC X8", "SERCOM5 PAD2", "SERCOM3 PAD2 (alt)", "TCC0 WO6", "I2S SCK0", "GCLK_IO4"],
+    "PA21": ["EXTINT5", "PTC X9", "SERCOM5 PAD3", "SERCOM3 PAD3 (alt)", "TCC0 WO7", "I2S FS0", "GCLK_IO5"],
+    "PA22": ["EXTINT6", "PTC X10", "SERCOM3 PAD0", "SERCOM5 PAD0 (alt)", "TC4 WO0", "TCC0 WO4", "GCLK_IO6"],
+    "PA23": ["EXTINT7", "PTC X11", "SERCOM3 PAD1", "SERCOM5 PAD1 (alt)", "TC4 WO1", "TCC0 WO5", "USB SOF 1kHz", "GCLK_IO7"],
+    "PA24": ["EXTINT12", "SERCOM3 PAD2", "SERCOM5 PAD2 (alt)", "TC5 WO0", "TCC1 WO2", "USB DM"],
+    "PA25": ["EXTINT13", "SERCOM3 PAD3", "SERCOM5 PAD3 (alt)", "TC5 WO1", "TCC1 WO3", "USB DP"],
+    "PB22": ["EXTINT6", "SERCOM5 PAD2 (alt)", "GCLK_IO0"],
+    "PB23": ["EXTINT7", "SERCOM5 PAD3 (alt)", "GCLK_IO1"],
+    "PA27": ["EXTINT15", "GCLK_IO0"],
+    "PA28": ["EXTINT8", "GCLK_IO0"],
+    "PA30": ["EXTINT10", "SERCOM1 PAD2 (alt)", "TCC1 WO0", "SWCLK", "GCLK_IO0"],
+    "PA31": ["EXTINT11", "SERCOM1 PAD3 (alt)", "TCC1 WO1", "SWDIO"],
+    "PB02": ["EXTINT2", "ADC AIN10", "PTC Y8", "SERCOM5 PAD0 (alt)"],
+    "PB03": ["EXTINT3", "ADC AIN11", "PTC Y9", "SERCOM5 PAD1 (alt)"]
+  }
+}

@@ -42,6 +42,9 @@ export type MeterStatus = {
     dropped_bytes?: number;
     decode_load: number | null;
     clock_drift_ppm: number | null;
+    /** Samples the meter never sent (it dropped them: the PC didn't read them in time); their time is a gap. */
+    missed?: number;
+    missed_gaps?: number;
   };
 };
 
@@ -303,18 +306,25 @@ export type ProjectController = ControllerForm & {
   firmware: Firmware | null;
 };
 /** One part of a revision: a sensor (or switch, memory, ...) from the sensor library, or a plain part. */
-export type Sensor = { id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string };
+export type Sensor = {
+  id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string;
+  /** I2C: which of the pin map's I2C buses it's on (none: 1) */
+  bus_no?: number;
+};
 /** As the project shows it: where it sits, and how it changed against the revision before. */
 export type SensorView = Sensor & { id: string; place: string; status?: 'same' | 'moved' | 'replaced' | 'added'; was?: string };
 export type PowerIn = { name: string; min_mv: number | null; max_mv: number };
 /** What a pin does in a revision's pin map (api pins.py KINDS). */
-export const PIN_KINDS = ['i2c_sda', 'i2c_scl', 'spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs', 'uart_tx', 'uart_rx', 'output', 'input', 'interrupt', 'analog', 'other'] as const;
+export const PIN_KINDS = ['i2c_sda', 'i2c_scl', 'spi_clk', 'spi_mosi', 'spi_miso', 'spi_cs', 'uart_tx', 'uart_rx', 'output', 'input', 'interrupt', 'analog', 'other',
+  'pwm_out', 'pulse_in', 'i2s_clk', 'i2s_ws', 'i2s_din', 'i2s_dout', 'can_tx', 'can_rx'] as const;
 export type PinKind = (typeof PIN_KINDS)[number];
 /** A warning a person marked fine: holds while the use stays on `pin`. */
 export type PinFine = { check: string; reason: string; pin?: string | null };
 /** One use in a revision's pin map: what a pin does in this hardware design. `for`: the parts (sensor ids) it serves. */
 export type PinUse = {
   id?: string; pin: string; name: string; kind: PinKind; for: string[]; wake?: boolean; notes: string;
+  /** I2C, SPI, UART: which bus (none: 1) */
+  bus_no?: number;
   /** who wrote it; an agent's entry is not checked until a person ticks it */
   source?: 'you' | 'agent'; agent?: string; checked?: boolean; fine?: PinFine[];
 };
@@ -329,15 +339,19 @@ export type PinPoint = {
 /** As the map shows it: what it carries (a use's name, 3V3, GND or the name) and the pin behind it. */
 export type PinPointView = PinPoint & { id: string; label: string; use: string | null; pin: string | null; kind: PinKind | null };
 /** A library entry's pin with what its GPIO can do (and the board's own parts on it). */
-export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; gpio_notes?: string; onboard?: string[] };
+export type PinPin = CtlPin & { can: CtlCan[]; adc?: string; options?: string[]; gpio_notes?: string; onboard?: string[] };
 /** The controllers of a revision on one library entry: its pins, its drawing and the design checks on it. */
 export type PinBoard = {
   type_id: number | null; name: string; kind: CtlKind | 'generic'; mcu: string | null; footprint?: string; controllers: string[];
   layout: PinLayout | null; pins: PinPin[]; checks: PinCheck[];
+  /** per kind of use, the pins that can't do it (the pin picker greys them; the checks say why) */
+  cant?: Partial<Record<PinKind, string[]>>;
+  /** its chip's features and all its GPIOs (to light up the pins that can do a feature) */
+  features: CtlFeature[]; gpios: CtlGpio[];
 };
 export type PinMapView = {
   revision: { id: number; name: string }; before: string | null; uses: PinUseView[]; gone: { name: string; pin: string; kind: PinKind }[];
-  points: PinPointView[]; sensors: { id: string; label: string; bus: string }[]; boards: PinBoard[];
+  points: PinPointView[]; sensors: { id: string; label: string; bus: string; bus_no?: number }[]; boards: PinBoard[];
   /** checks that hold whatever the board (a pin used twice, I2C parts without SDA / SCL) */
   checks: PinCheck[];
 };
@@ -362,7 +376,10 @@ export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'
 export type Revision = RevisionForm & {
   id: number; project_id: number; created_at: string;
   /** Its own phase rules; null: it follows the project's. */
-  profile_id: number | null; sensors: SensorView[]; removed: { label: string; role: string; chip: string | null; place: string }[];
+  profile_id: number | null; sensors: SensorView[];
+  /** its pin map as stored (the parts editor asks for an I2C part's bus once it has two) */
+  pins?: { uses?: PinUse[] };
+  removed: { label: string; role: string; chip: string | null; place: string }[];
   clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
   /** null: the project has no batteries yet. */
   battery: BatteryUsed | null;
@@ -536,10 +553,22 @@ export type SessionEvent = {
   mean_a: number | null;
   charge_c: number | null;
   data: Record<string, unknown>;
+  /** The clock time (ISO). */
+  wall?: string | null;
 };
 
 export type SessionLogLine = { t: number; sample_idx: number | null; wall: string; text: string; source: string };
 
+/** Phase rules tried on a session (unsaved). A line is its index in the main log as sessionLines gives it from 0 s. */
+export type RulesTest = {
+  cycles: number;
+  found: number[];
+  woken_by: Record<string, number>;
+  /** [line, rule]: the lines (of the first markLines) that start a phase, in order. */
+  marks: [number, number][];
+  /** Per rule, the cycles it wasn't found in (at most 200): [cycle number, line and time where the cycle starts]. */
+  missing: [number, number, number][][];
+};
 export type Rule = { name: string; color: string; match: 'contains' | 'regex'; pattern: string; snap: boolean };
 /** A cycle type: begins at a phase, optionally ends at one (before it or including it), must have / may not have
  *  some phases. Phases by name. */
@@ -738,7 +767,16 @@ export const CTL_DEFAULTS = ['i2c_sda', 'i2c_scl', 'uart_tx', 'uart_rx', 'spi_sc
 export type CtlDefault = (typeof CTL_DEFAULTS)[number];
 export const CTL_BUSES = ['i2c', 'spi', 'qspi', 'pdm', 'i2s', 'dvp', 'uart', 'analog', 'gpio'] as const;
 export type CtlBus = (typeof CTL_BUSES)[number];
-export type CtlGpio = { name: string; can?: CtlCan[]; adc?: string; notes?: string };
+/** On a chip where a peripheral goes on one of a few pins: what the GPIO can be ("I2C1 SDA", "TIM2_CH1 (AF1)"). */
+export type CtlGpio = { name: string; can?: CtlCan[]; adc?: string; options?: string[]; notes?: string };
+/** What a chip's feature (a peripheral) is (the same as api controllers.FEATURE_KINDS). */
+export const CTL_FEATURE_KINDS = ['pwm', 'motor_pwm', 'pulse_counter', 'capture', 'timer', 'rtc', 'i2c', 'spi', 'uart', 'i2s', 'pdm',
+  'can', 'usb', 'rmt', 'pio', 'adc', 'dac', 'touch', 'comparator', 'wake', 'sdio', 'ethernet', 'other'] as const;
+export type CtlFeatureKind = (typeof CTL_FEATURE_KINDS)[number];
+/** Where a feature goes: any GPIO, no pins of its own, the GPIOs' own flags (ADC, touch, wake, DAC), or per signal
+ *  the GPIOs it can be on (one: fixed; more: pick one). */
+export type CtlFeaturePins = 'any' | 'none' | 'per-gpio' | Record<string, string[]>;
+export type CtlFeature = { kind: CtlFeatureKind; name: string; count?: string; pins: CtlFeaturePins; sleep?: boolean; notes?: string; source?: string };
 export type CtlPin = { pin: string; gpio?: string | null; label?: string; default?: CtlDefault[]; notes?: string };
 export type CtlPower = { name: string; pin?: string; min_mv?: number | null; max_mv?: number | null; charger?: boolean; notes?: string };
 export type CtlUsb = { connector: string; kind?: 'native' | 'bridge' | ''; bridge?: string; needs_vbus?: boolean | null; notes?: string };
@@ -753,7 +791,7 @@ export type PinLayout = Record<CtlSide, string[]> & { usb: CtlUsbSide; other: st
 export type CtlBody = {
   kind: CtlKind; name: string; vendor?: string; url?: string; datasheet?: string; datasheet_url?: string; notes?: string;
   // mcu
-  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[];
+  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[]; features?: CtlFeature[];
   // mcu, module
   voltage?: { min_mv: number; max_mv: number } | null;
   // module, board
@@ -771,8 +809,8 @@ export type CtlSummary = {
   power_inputs: PowerOption[];
   checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
 };
-/** One entry in full: its body, and for a module or board its MCU's GPIOs and (a board) its module. */
-export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
+/** One entry in full: its body, and for a module or board its MCU's GPIOs and features and (a board) its module. */
+export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; features: CtlFeature[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
 
 /** now / min / avg / max over the chosen period */
 export type Mmm = { now: number; min: number; avg: number; max: number };
@@ -788,6 +826,54 @@ export type Resources = {
     uptime_s?: number; load?: [number, number, number]; swap_total?: number; swap_used?: number;
   };
   services: ServiceUse[];
+};
+
+/** A problem with the computer the tracker runs on that a person has to fix (GET /api/health/computer). */
+export type ComputerWarning = {
+  id: 'undervoltage' | 'undervoltage_seen' | 'disk_full' | 'disk_low' | 'hot' | 'slowed';
+  level: 'warning' | 'urgent';
+  chip: string; title: string; detail: string; todo: string;
+  /** Urgent ones: the bold start of the banner under the top bar. */
+  banner: string | null;
+  /** Unix time that ends the title ("… since 14:02"). */
+  since: number | null;
+  last?: number;
+};
+export type Computer = {
+  machine: { kind: 'pi' | 'x86' | 'other'; model: string; cores: number | null; mem_total: number | null };
+  watching_since: number;
+  /** When the computer started (unix s); null: not readable. A restart shows as a new value. */
+  booted_at: number | null;
+  /** null: no under-voltage reading on this computer (only a Raspberry Pi has one). */
+  power: { now: boolean; dips: number; last: { at: number; s: number } | null } | null;
+  cpu: {
+    busy: number | null; busiest_core: number | null; slowed: boolean;
+    clock: { mhz: number; max_mhz: number; hw_max_mhz: number; governor: string | null } | null;
+    throttle_count: number | null;
+    check: 'throttle_count' | 'clock' | null;
+  };
+  temperature: { c: number; source: string; limit_c: number | null; warn_c: number; urgent_c: number; level: 'warning' | 'urgent' | null } | null;
+  memory: { total: number; used: number } | null;
+  disk: { free: number; total: number; min_free: number | null; hours_left: number | null; rate_bph: number; measured: boolean } | null;
+  warnings: ComputerWarning[];
+  pi: boolean;
+};
+
+/** Can the app restart or shut down the computer (GET /api/computer/power)? */
+export type ComputerPower = {
+  /** The helper is set up on the computer (sudo sh setup.sh power). */
+  ready: boolean;
+  /** Why not: not set up, or set up but the app may not write in its folder. */
+  why: 'missing' | 'no_write' | null;
+  kind: 'pi' | 'x86' | 'other';
+  /** "the Pi" or "this computer". */
+  name: string;
+  /** The one command that sets it up, and the one that undoes it. */
+  setup: string;
+  undo: string;
+  recording: { id: number; name: string; duration_s: number | null } | null;
+  /** A flash job's status while firmware is being flashed. */
+  flashing: string | null;
 };
 
 export class ApiError extends Error {}
@@ -862,8 +948,9 @@ export const api = {
     }
     return req<Battery>('GET', `/api/sessions/${id}/battery?${p}`, undefined, signal);
   },
-  testRules: (id: number, rules: Rule[], wake_pattern?: string | null) =>
-    req<{ cycles: number; found: number[]; woken_by: Record<string, number> }>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null }),
+  /** Phase rules tried on a session; markLines: the log shows its first this many lines, mark which start a phase. */
+  testRules: (id: number, rules: Rule[], wake_pattern?: string | null, markLines = 0) =>
+    req<RulesTest>('POST', `/api/sessions/${id}/phases/test`, { rules, wake_pattern: wake_pattern || null, mark_lines: markLines }),
   /** Cycle types on a session, with phase rules that needn't be saved yet. */
   testTypes: (id: number, types: CycleType[], rules: Rule[], wake_pattern?: string | null) =>
     req<TypeResult[]>('POST', `/api/sessions/${id}/types/test`, { types, rules, wake_pattern: wake_pattern || null }),
@@ -964,6 +1051,11 @@ export const api = {
   deleteMcpToken: (id: number) => req<McpStatus>('DELETE', `/api/mcp/tokens/${id}`),
   health: () => req<Health>('GET', '/api/health'),
   resources: (periodS: number) => req<Resources>('GET', `/api/health/resources?period=${periodS}`),
+  computer: () => req<Computer>('GET', '/api/health/computer'),
+  computerPower: () => req<ComputerPower>('GET', '/api/computer/power'),
+  /** Restart (reboot) or shut down (poweroff) the computer; stop_recording: a running recording is stopped first. */
+  askComputerPower: (action: 'poweroff' | 'reboot', stop_recording: boolean) =>
+    req<{ action: string; name: string; stopped: number | null; board_off: boolean | null }>('POST', '/api/computer/power', { action, stop_recording }),
   analyzerStatus: () => req<{ stream: { running: boolean; rate: number; buffer_s: number; buffered_s: number; error: string | null; restarts: number } | null; devices: { driver: string; conn: string | null; description: string }[] }>('GET', '/api/modules/analyzer/status'),
   meterMetadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/meter/metadata'),
 

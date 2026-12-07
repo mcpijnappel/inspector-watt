@@ -1,0 +1,172 @@
+{
+  "mcu": "ESP32-S2",
+  "sources": [
+    {
+      "doc": "ESP32-S2 Series Datasheet",
+      "version": "v1.9",
+      "url": "https://documentation.espressif.com/esp32-s2_datasheet_en.pdf"
+    }
+  ],
+  "features": [
+    {
+      "kind": "pwm",
+      "name": "LED PWM (LEDC)",
+      "count": "8 channels, duty accuracy up to 18 bits",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Can keep running in Light-sleep, not in Deep-sleep.",
+      "source": "datasheet v1.9 §4.2.1.10, Table 2-9"
+    },
+    {
+      "kind": "pulse_counter",
+      "name": "Pulse counter (PCNT)",
+      "count": "4 units, each with 2 pulse inputs + 2 control inputs",
+      "pins": "any",
+      "sleep": false,
+      "notes": "The datasheet calls them 'four channels, each of which captures four signals'.",
+      "source": "datasheet v1.9 Features, §4.2.1.9"
+    },
+    {
+      "kind": "rmt",
+      "name": "Remote control peripheral (RMT)",
+      "count": "4 channels (each TX or RX)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.9 §4.2.1.8"
+    },
+    {
+      "kind": "uart",
+      "name": "UART",
+      "count": "2 (UART0, UART1)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "UART0 defaults to U0TXD GPIO43 / U0RXD GPIO44.",
+      "source": "datasheet v1.9 §4.2.1.4, Table 2-9 note 2"
+    },
+    {
+      "kind": "spi",
+      "name": "SPI2 / SPI3 (general-purpose SPI)",
+      "count": "2 (SPI0/SPI1 are used for flash/PSRAM)",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Master up to 80 MHz, slave up to 40 MHz. SPI2 also does SPI memory mode and serial LCD.",
+      "source": "datasheet v1.9 §4.2.1.2, Table 2-9 note 2"
+    },
+    {
+      "kind": "i2c",
+      "name": "I2C",
+      "count": "2",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Master or slave.",
+      "source": "datasheet v1.9 §4.2.1.5"
+    },
+    {
+      "kind": "i2c",
+      "name": "RTC I2C (for the ULP)",
+      "count": "1",
+      "pins": {
+        "SCL": ["GPIO0", "GPIO2"],
+        "SDA": ["GPIO1", "GPIO3"]
+      },
+      "sleep": true,
+      "notes": "Fixed RTC IO MUX pins: sar_i2c_scl_0 / sda_0 on GPIO0 / GPIO1, sar_i2c_scl_1 / sda_1 on GPIO2 / GPIO3. Used by the ULP in Deep-sleep.",
+      "source": "datasheet v1.9 §2.3.3 Tables 2-5, 2-6"
+    },
+    {
+      "kind": "i2s",
+      "name": "I2S",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Also drives the 8/16-bit DVP camera interface and the 8/16/24-bit parallel LCD interface.",
+      "source": "datasheet v1.9 Features, §4.2.1.6"
+    },
+    {
+      "kind": "can",
+      "name": "TWAI (CAN 2.0)",
+      "count": "1",
+      "pins": "any",
+      "sleep": false,
+      "notes": "Needs an external transceiver.",
+      "source": "datasheet v1.9 Features, §4.2.1.12"
+    },
+    {
+      "kind": "usb",
+      "name": "USB OTG (full speed)",
+      "count": "1, internal PHY",
+      "pins": {
+        "USB_D-": ["GPIO19"],
+        "USB_D+": ["GPIO20"]
+      },
+      "sleep": false,
+      "notes": "Device or host. Signals for an external PHY can go through the GPIO matrix (Table 2-9 note 2).",
+      "source": "datasheet v1.9 §4.2.1.11"
+    },
+    {
+      "kind": "adc",
+      "name": "SAR ADC (12-bit)",
+      "count": "2 ADCs, 20 channels",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "ADC1 on GPIO1-10, ADC2 on GPIO11-20.",
+      "source": "datasheet v1.9 Features"
+    },
+    {
+      "kind": "dac",
+      "name": "DAC (8-bit)",
+      "count": "2 channels",
+      "pins": "per-gpio",
+      "sleep": false,
+      "notes": "DAC1 GPIO17, DAC2 GPIO18.",
+      "source": "datasheet v1.9 Features"
+    },
+    {
+      "kind": "touch",
+      "name": "Capacitive touch",
+      "count": "14 pins",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "GPIO1-14. The datasheet notes the touch sensor hasn't passed the conducted-susceptibility test.",
+      "source": "datasheet v1.9 §4.2.2.4"
+    },
+    {
+      "kind": "timer",
+      "name": "Timer groups (TIMG0, TIMG1)",
+      "count": "4 × 64-bit general-purpose timer (16-bit prescaler)",
+      "pins": "none",
+      "sleep": false,
+      "notes": "Two per timer group; each group also holds one main system watchdog.",
+      "source": "datasheet v1.9 §4.1.3 (64-bit Timers)"
+    },
+    {
+      "kind": "timer",
+      "name": "System timer (SYSTIMER)",
+      "count": "1 × 64-bit",
+      "pins": "none",
+      "sleep": false,
+      "notes": "",
+      "source": "datasheet v1.9 Features, §4.1.3.2"
+    },
+    {
+      "kind": "other",
+      "name": "ULP coprocessors (ULP-RISC-V, ULP-FSM)",
+      "count": "2 (not at the same time)",
+      "pins": "none",
+      "sleep": true,
+      "notes": "Run in Deep-sleep on the RTC GPIOs and RTC I2C; started by the CPU, their own timer or an RTC GPIO.",
+      "source": "datasheet v1.9 §4.1.1.2"
+    },
+    {
+      "kind": "wake",
+      "name": "Deep-sleep wake (RTC GPIO)",
+      "count": "22 pins (RTC_GPIO0-21 = GPIO0-21)",
+      "pins": "per-gpio",
+      "sleep": true,
+      "notes": "Already stored per GPIO.",
+      "source": "datasheet v1.9 §2.3.3 Table 2-6"
+    }
+  ],
+  "gpio_options": {}
+}

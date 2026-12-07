@@ -122,6 +122,10 @@ are published for amd64 and arm64. (To change the code, see [Development](#devel
    - A **headless PC** (nobody logged in at a desktop): it gives access to the user who ran `sudo`, or
      `--headless=NAME`. On a desktop PC the one who is logged in gets it.
    - `--dry-run` only says what it would do; `sudo sh setup.sh remove` undoes it.
+   - **Restart and shut down from the app** (optional, its own command): `sudo sh setup.sh power`. It installs a small
+     helper with two systemd units: the app leaves a request in `/run/inspector-watt`, the helper takes it and runs
+     `systemctl poweroff` or `reboot`. The containers get no extra rights. A Raspberry Pi then never has to be
+     unplugged while it writes. `sudo sh setup.sh power remove` undoes it; `sh setup.sh print power` shows what it writes.
 
 4. **Start** it:
    ```
@@ -257,7 +261,13 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
   D8), by the pin's name, so every controller of the revision shares it; the GPIO behind a pin comes per board from
   the controller library. It's checked per board: a pin used twice, a strapping, flash or USB pin, a pin the board's
   own parts use, an analog input without ADC, a wake interrupt on a pin that can't wake, a pin the board lacks, I2C
-  parts but no SDA or SCL. A warning can be marked fine with a reason; it comes back when the pin changes. Against
+  parts but no SDA or SCL. Uses can be bus lines (I2C, SPI, UART, I2S, CAN), plain pins, PWM out or pulse in. An
+  I2C, SPI or UART use has a bus number (1 unless the board has two buses), and an I2C part picks its bus once there
+  are two; the checks go per bus (bus 2 has SDA but no SCL). From the chip's feature list: more PWM outputs or buses
+  than the chip has (only where the datasheet's count is clear), and on a chip where a peripheral goes on one of a few
+  pins (RP2040, STM32, SAMD21, RA4M1) a pin that can't do its use, one bus split over two blocks (I2C0 and I2C1) and
+  two PWM outputs on one slice; on the nRF54, clock lines off a clock pin. The editor's pin picker greys the pins that
+  can't. A warning can be marked fine with a reason; it comes back when the pin changes. Against
   the revision before, a use shows as moved, new or gone. A carrier PCB also lists its **outside points**:
   connector pins and test points (J1-3, TP1) and what each carries (a use, 3V3, GND or a name); one whose signal no
   pin carries is flagged. A dev board on its own has none: its pins are the points. A module or chip on a custom
@@ -306,7 +316,12 @@ The gear icon in the top bar:
 - **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
 - **Agents (MCP):** see below.
-- **System health:** services, PPK2 stream counters (lost samples, gaps, clock drift), UART, live buffer.
+- **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
+  counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
+  power supply, air, disk space) also shows as a chip in the top bar while it lasts, an urgent one as a banner, and a
+  recording it happened during keeps a mark. **Restart…** and **Shut down…** (also in the top bar's ⋯ menu) stop a
+  running recording (saved as it is) and switch the board's power off first; refused while firmware is flashing. They
+  need `sudo sh setup.sh power` once on the computer (until then they show that command). People only, never agents.
 
 ## Agents (MCP)
 
@@ -551,6 +566,7 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 | A CH340 or CP210x adapter doesn't show up at all | `brltty` (for braille displays) takes some of them: remove it if you don't use one. |
 | "bind source path does not exist: …/data" | Make the folder next to `compose.yaml`: `mkdir data`. |
 | Lost samples or gaps | Settings → System health. Plug the PPK2 straight into the computer (no hub, short cable) and keep heavy work off that machine. |
+| "Under-voltage" or "Power dropped" in the top bar (Raspberry Pi) | The Pi's supply dropped below 4.63 V: it can freeze or lose USB devices. Use a 5.1 V / 3 A supply and a short, thick cable; check HATs and USB devices that draw from the Pi. |
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
 | A recording stops writing raw files or bus messages | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
 | "I2C SDA and SCL look swapped" | The analyzer's two I2C clips are the other way round than its settings say. Press *Swap in the settings*, or swap the clips. What was recorded before stays as it was decoded. |
@@ -734,6 +750,7 @@ each project's log speed in its Hardware tab.
 | `MCP_TOKEN` | – | first start only; then Settings → Agents |
 | `IMAGE_TAG` | latest | published image version for `./dc pull` (`sim` in `sim.env`) |
 | `DB_PASSWORD`, `LOG_LEVEL`, `UID`, `GID` | tracker, INFO, 1000, 1000 | |
+| `HOST_REQUESTS_DIR` | `/run/inspector-watt` | where the api leaves a restart / shut down request for the helper (`setup.sh power`); the simulator uses a folder of its own |
 
 ### api (port 8000, on this machine; `/api/...` through the web port)
 
@@ -763,6 +780,7 @@ each project's log speed in its Hardware tab.
 | `GET /api/record/signals` | what a recording started now would store: `meter` (ready, offline, none), `signals`, `recorded` in words |
 | `GET /api/live/cycles` | the phases and cycles in the live buffer, from the main log and the bench project's rules |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
+| `GET /api/computer/power`, `POST` `{"action": "poweroff" \| "reboot", "stop_recording"}` | restart or shut down the computer: is the helper set up (`ready`, else the `setup` command), a running recording, a flash; the request stops the recording, switches the board's power off, then asks the helper. Not for agents |
 | `/api/device/...` | the capture API below |
 
 Example:

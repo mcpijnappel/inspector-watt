@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -20,9 +21,9 @@ OLD = DIR / "70-inspector-watt.rules.old"
 SHELL = os.environ.get("TEST_SH", "sh")
 
 
-@unittest.skipUnless(os.environ.get("THROWAWAY") == "1" and os.path.exists("/.dockerenv"),
-                     "only in a throwaway container (THROWAWAY=1): it writes to /etc/udev")
-class SetupTest(unittest.TestCase):
+class Harness(unittest.TestCase):
+    """Runs setup.sh with made-up udevadm and systemctl on the PATH."""
+
     def setUp(self):
         shutil.rmtree(DIR, ignore_errors=True)
         self.tmp = Path(tempfile.mkdtemp())
@@ -72,6 +73,11 @@ class SetupTest(unittest.TestCase):
                 sent = True
         return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), out.decode()
 
+
+
+@unittest.skipUnless(os.environ.get("THROWAWAY") == "1" and os.path.exists("/.dockerenv"),
+                     "only in a throwaway container (THROWAWAY=1): it writes to /etc/udev")
+class SetupTest(Harness):
     # what it does, and says -------------------------------------------------------------------------------
     def test_install_says_what_it_does_asks_and_does_it(self):
         code, out = self.asked("y")
@@ -281,6 +287,171 @@ class SetupTest(unittest.TestCase):
         self.assertRegex(out, r"Rules +installed, this version")
         self.assertRegex(out, r"My adapter \(added\) +ttyUSB1 +NO access: unplug it")
         self.assertRegex(self.sh("check", env=env), r"User id +root: run this without sudo")
+
+
+HELPER = Path("/usr/local/libexec/inspector-watt-power")
+UNITS = Path("/etc/systemd/system")
+TMPFILES = Path("/etc/tmpfiles.d/inspector-watt.conf")
+POWER_FILES = [HELPER, UNITS / "inspector-watt-power.path", UNITS / "inspector-watt-power.service", TMPFILES]
+
+
+@unittest.skipUnless(os.environ.get("THROWAWAY") == "1" and os.path.exists("/.dockerenv"),
+                     "only in a throwaway container (THROWAWAY=1): it writes to /etc/systemd and /usr/local")
+class PowerTest(Harness):
+    """setup.sh power: the helper that lets the app restart and shut down this PC. A made-up systemctl and
+    systemd-tmpfiles write down what they were asked, so nothing is ever switched off."""
+
+    def setUp(self):
+        super().setUp()
+        for f in POWER_FILES:
+            f.unlink(missing_ok=True)
+        self.enabled = self.tmp / "enabled"
+        self.stub("systemctl", f"""echo "$@" >> {self.calls}
+case "$1" in
+  get-default) echo graphical.target ;;
+  is-enabled) [ -e {self.enabled} ] ;;
+  enable) touch {self.enabled} ;;
+  disable) rm -f {self.enabled} ;;
+esac""")
+        self.stub("systemd-tmpfiles", f'echo "systemd-tmpfiles $@" >> {self.calls}')
+
+    def test_install_says_what_it_does_asks_and_does_it(self):
+        code, out = self.asked("y", "power")
+        self.assertEqual(code, 0, out)
+        for what in (str(HELPER), "inspector-watt-power.path", str(TMPFILES), "/run/inspector-watt",
+                     "Anyone who can open the app", "Nothing is downloaded", "Undo: sudo sh setup.sh power remove"):
+            self.assertLess(out.index(what), out.index("[y/N]"), what)
+        self.assertEqual(HELPER.stat().st_mode & 0o777, 0o755)
+        for f in POWER_FILES[1:]:
+            self.assertEqual(f.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.udev(), [f"systemd-tmpfiles --create {TMPFILES}", "daemon-reload",
+                                       "enable --now inspector-watt-power.path"])
+        self.assertEqual(sorted(p.name for p in UNITS.iterdir() if "inspector" in p.name),
+                         ["inspector-watt-power.path", "inspector-watt-power.service"])  # no temporary file left
+        self.assertFalse(Path("/etc/udev/rules.d").exists())  # the rules are their own command
+
+    def test_anything_but_yes_changes_nothing(self):
+        for answer in ("n", ""):
+            code, _ = self.asked(answer, "power")
+            self.assertEqual(code, 1)
+        self.assertFalse(any(f.exists() for f in POWER_FILES))
+        self.assertEqual(self.udev(), [])
+
+    def test_dry_run_and_without_root(self):
+        self.sh("power", "--dry-run")
+        self.assertIn("needs root", self.sh("power", "--yes", ok=False, user=1234))
+        self.assertFalse(any(f.exists() for f in POWER_FILES))
+
+    def test_no_systemd(self):
+        (self.bin / "systemd-tmpfiles").unlink()
+        self.assertIn("doesn't use systemd", self.sh("power", "--yes", ok=False))
+        self.assertFalse(any(f.exists() for f in POWER_FILES))
+
+    def test_again_does_nothing(self):
+        self.sh("power", "--yes")
+        before = [f.read_text() for f in POWER_FILES]
+        self.calls.unlink()
+        self.assertIn("nothing to do", self.sh("power"))  # it doesn't even ask
+        self.assertEqual([f.read_text() for f in POWER_FILES], before)
+        self.assertEqual(self.udev(), ["is-enabled --quiet inspector-watt-power.path"])
+        self.enabled.unlink()  # turned off by hand: it turns it on again
+        self.sh("power", "--yes")
+        self.assertTrue(self.enabled.exists())
+
+    def test_the_user_who_ran_sudo_may_leave_requests(self):
+        self.sh("power", "--yes", env={"SUDO_UID": "1001", "SUDO_GID": "1002"})
+        self.assertIn("d /run/inspector-watt 0755 1001 1002 -", TMPFILES.read_text())
+        self.sh("power", "--yes")  # another user: written again
+        self.assertIn("d /run/inspector-watt 0755 1000 1000 -", TMPFILES.read_text())
+        self.assertIn("f+ /run/inspector-watt/ready 0644 root root - power-helper 1", TMPFILES.read_text())
+        self.assertIn("not a user id", self.sh("power", "--yes", env={"SUDO_UID": "1; rm"}, ok=False))
+
+    def test_units_point_at_the_folder_compose_mounts(self):
+        self.sh("power", "--yes")
+        path = (UNITS / "inspector-watt-power.path").read_text()
+        self.assertIn("PathExists=/run/inspector-watt/request\n", path)
+        self.assertIn("Unit=inspector-watt-power.service\n", path)
+        service = (UNITS / "inspector-watt-power.service").read_text()
+        self.assertIn(f"ExecStart={HELPER} /run/inspector-watt\n", service)
+        self.assertIn("Type=oneshot\n", service)
+        compose = (HERE / "compose.standalone.yaml").read_text()
+        self.assertIn("${HOST_REQUESTS_DIR:-/run/inspector-watt}:/host-requests", compose)
+
+    def test_remove(self):
+        self.sh("power", "--yes")
+        run = Path("/run/inspector-watt")
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "ready").write_text("power-helper 1")
+        self.calls.unlink()
+        self.sh("power", "remove", "--yes")
+        self.assertFalse(any(f.exists() for f in POWER_FILES))
+        self.assertFalse((run / "ready").exists())  # the app shows the setup command again
+        self.assertEqual(self.udev(), ["disable --now inspector-watt-power.path", "daemon-reload"])
+        self.assertIn("nothing to do", self.sh("power", "remove"))
+
+    def test_a_file_of_yours_is_left_alone(self):
+        UNITS.mkdir(parents=True, exist_ok=True)
+        mine = UNITS / "inspector-watt-power.service"
+        mine.write_text("[Service]\n# mine\n")
+        self.assertIn("leaving it alone", self.sh("power", "--yes", ok=False))
+        self.assertIn("leaving it alone", self.sh("power", "remove", "--yes", ok=False))
+        self.assertEqual(mine.read_text(), "[Service]\n# mine\n")
+        self.assertFalse(HELPER.exists())
+
+    def test_check_and_print(self):
+        self.assertRegex(self.sh("check"), r"Power +the app can't restart or shut down this PC \(sudo sh setup.sh power\)")
+        self.sh("power", "--yes")
+        self.assertRegex(self.sh("check"), r"Power +the app can restart and shut down this PC")
+        out = self.sh("print", "power")
+        for f in POWER_FILES:
+            self.assertIn(f"==> {f}", out)
+        self.assertIn("exec systemctl --no-block", out)
+        for bad in (["power", "now"], ["print", "rules"], ["power", "remove", "x"]):
+            self.sh(*bad, ok=False)
+
+    # the helper itself, on a folder of its own -----------------------------------------------------------------
+    def helper(self, content=None, *, age=0.0, link_to=None):
+        """Put a request in a fresh folder and run the installed helper on it; returns (output, systemctl calls)."""
+        if not HELPER.exists():
+            self.sh("power", "--yes")
+        if self.calls.exists():
+            self.calls.unlink()
+        d = Path(tempfile.mkdtemp(dir=self.tmp))
+        req = d / "request"
+        if link_to is not None:
+            req.symlink_to(link_to)
+        elif content is not None:
+            req.write_text(content.replace("NOW", str(int(time.time() - age))))
+        r = subprocess.run([SHELL, str(HELPER), str(d)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env={"PATH": f"{self.bin}:{os.environ['PATH']}"}, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(p.name for p in d.iterdir()), [], "the request is gone, always")
+        return r.stdout, self.udev()
+
+    def test_helper_shuts_down_and_restarts(self):
+        out, calls = self.helper("poweroff NOW\n")
+        self.assertEqual(calls, ["--no-block poweroff"])
+        self.assertIn("asked to poweroff", out)
+        self.assertEqual(self.helper("reboot NOW")[1], ["--no-block reboot"])
+        self.assertEqual(self.helper("reboot NOW", age=50)[1], ["--no-block reboot"])
+
+    def test_helper_ignores_old_and_odd_requests(self):
+        for content, age in (("poweroff NOW", 120), ("poweroff NOW", -60), ("halt NOW", 0), ("poweroff", 0),
+                             ("poweroff soon", 0), ("poweroff 0123", 0), ("poweroff 99999999999999999999", 0),
+                             ("reboot; rm -rf / NOW", 0), ("rm -rf / NOW", 0), ("", 0), ("\x00\xff poweroff NOW", 0)):
+            out, calls = self.helper(content, age=age)
+            self.assertEqual(calls, [], (content, age, out))
+            self.assertIn("Ignored", out)
+
+    def test_helper_with_nothing_to_do(self):
+        self.assertEqual(self.helper(None), ("", []))
+
+    def test_helper_never_reads_through_a_link(self):
+        secret = self.tmp / "secret"
+        secret.write_text(f"poweroff {int(time.time())}\n")
+        out, calls = self.helper(link_to=secret)
+        self.assertEqual(calls, [])
+        self.assertEqual(secret.read_text()[:8], "poweroff")  # the link is gone, what it pointed at isn't
 
 
 if __name__ == "__main__":
