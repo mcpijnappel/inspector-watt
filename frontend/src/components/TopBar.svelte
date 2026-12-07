@@ -15,12 +15,15 @@
   import { usb } from '../lib/usb.svelte';
   import { computer } from '../lib/computer.svelte';
   import { warningDetail, warningTitle } from '../lib/computerwords';
+  import { hostPower } from '../lib/hostpower.svelte';
+  import { machineName, menuLabel, type PowerAction } from '../lib/powerwords';
 
   // The frame (docs/design.md, plan "project workspace"): logo (the landing page), the project switcher and the
   // project's five tabs on the left; the instruments, REC and the Agent chip, then Library, Settings and the theme on
   // the right. The bench chip holds the board, its power and the instruments; an instrument that needs you gets a chip
-  // of its own next to it (red only when offline or failing). On phones: the switcher, the bench chip and a ⋯ menu (Library, Settings, theme) on top, the tabs in a
-  // bar at the bottom.
+  // of its own next to it (red only when offline or failing). The ⋯ menu restarts or shuts down the computer the tracker
+  // runs on. On phones: the switcher, the bench chip and ⋯ (with Library, Settings, theme too) on top, the tabs in a bar at
+  // the bottom.
   let deviceOpen = $state(false);
   let moreOpen = $state(false);
   $effect(() => bench.ensure());
@@ -55,6 +58,11 @@
   const notHere = $derived(bench.loaded && pid != null && bench.projectId !== pid);
   const inLibrary = $derived(router.route.name === 'library');
   const inSettings = $derived(router.route.name === 'settings');
+  const pcName = $derived(machineName(computer.now?.machine.kind));
+  function power(a: PowerAction) {
+    moreOpen = false;
+    hostPower.open(a);
+  }
   const themeLabel = $derived(theme.mode === 'system' ? 'Theme: system' : theme.mode === 'dark' ? 'Theme: dark' : 'Theme: light');
 
   async function stop() {
@@ -147,16 +155,23 @@
     <button class="ib" type="button" aria-label={themeLabel} title={themeLabel} onclick={() => theme.cycle()}>{@render themeIcon()}</button>
   </div>
   <div class="anchor more">
-    <button class="ib" type="button" aria-label="More: Library, Settings, theme" aria-expanded={moreOpen} onclick={() => (moreOpen = !moreOpen)}>
+    <button class="ib" type="button" aria-label="More" title="More" aria-haspopup="menu" aria-expanded={moreOpen} onclick={() => (moreOpen = !moreOpen)}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg>
     </button>
     {#if moreOpen}
       <div class="popover moremenu" role="menu" aria-label="More" use:outside={() => (moreOpen = false)}>
-        <a class="mi" role="menuitem" href="#/library" onclick={() => (moreOpen = false)}>
+        <a class="mi phone" role="menuitem" href="#/library" onclick={() => (moreOpen = false)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"></path></svg>Library
         </a>
-        <a class="mi" role="menuitem" href="#/settings" onclick={() => (moreOpen = false)}>{@render gear()}Settings</a>
-        <button class="mi" role="menuitem" type="button" onclick={() => theme.cycle()}>{@render themeIcon()}{themeLabel}</button>
+        <a class="mi phone" role="menuitem" href="#/settings" onclick={() => (moreOpen = false)}>{@render gear()}Settings</a>
+        <button class="mi phone" role="menuitem" type="button" onclick={() => theme.cycle()}>{@render themeIcon()}{themeLabel}</button>
+        <span class="sep phone" role="separator"></span>
+        <button class="mi" role="menuitem" type="button" aria-haspopup="dialog" onclick={() => power('reboot')}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"></path><path d="M21 4v5h-5"></path></svg>{menuLabel('reboot', pcName)}
+        </button>
+        <button class="mi off" role="menuitem" type="button" aria-haspopup="dialog" onclick={() => power('poweroff')}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2v10"></path><path d="M18.4 6.6a9 9 0 1 1-12.8 0"></path></svg>{menuLabel('poweroff', pcName)}
+        </button>
       </div>
     {/if}
   </div>
@@ -217,7 +232,7 @@
   .wlevel.warn { background: var(--warn-bg); color: var(--warn); }
   .wwhat { font-weight: 600; }
   .wdetail { color: var(--muted); font-size: var(--fs-small); }
-  .wdo { border-left: 2px solid var(--warn); padding-left: 8px; font-size: var(--fs-small); }
+  .wdo { font-size: var(--fs-small); }
   .wdo b { font-weight: 600; }
   .wlink { color: var(--accent); text-decoration: none; font-size: var(--fs-small); align-self: flex-start; min-height: 24px; display: inline-flex; align-items: center; }
   .wlink:hover { text-decoration: underline; }
@@ -231,11 +246,15 @@
   .ib { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--panel); color: var(--text); text-decoration: none; cursor: pointer; }
   .ib:hover { border-color: var(--faint); }
   .ib.active { background: var(--raised); }
-  .more, .pwshort { display: none; }
+  .pwshort { display: none; }
   @media (pointer: coarse) { .ib { width: 44px; height: 44px; } }
-  .moremenu { right: 0; top: calc(100% + 6px); width: 220px; padding: 6px 0; display: flex; flex-direction: column; }
+  .moremenu { right: 0; top: calc(100% + 6px); width: max-content; min-width: 220px; max-width: calc(100vw - 24px); padding: 6px 0; display: flex; flex-direction: column; }
   .mi { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px; border: 0; background: transparent; color: var(--text); font: inherit; text-decoration: none; text-align: left; cursor: pointer; }
   .mi:hover { background: var(--raised); }
+  .mi.off { color: var(--rec); }
+  .sep { height: 1px; margin: 6px 0; background: var(--line); }
+  /* Library, Settings and the theme have their own icons on a wide screen */
+  .phone { display: none; }
   .bottom { display: none; }
   @media (max-width: 720px) {
     .bar { padding: 8px 12px; gap: 8px; }
@@ -251,7 +270,8 @@
     .wpop { left: 0; right: auto; }
     .error.full { order: 2; }
     .ib { width: 44px; height: 44px; }
-    .more { display: block; }
+    .moremenu .phone { display: flex; }
+    .moremenu .sep.phone { display: block; }
     .dname { flex: 0 1 auto; min-width: 0; max-width: 110px; }
     .pwshort { flex: none; }
     .bottom { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 4px 4px max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }

@@ -196,6 +196,12 @@ def core_stat(text: str) -> dict[str, tuple[int, int]]:
     return out
 
 
+def booted_at(proc: Path) -> float | None:
+    """When the computer started (unix time, /proc/stat's btime: the host's, also inside a container)."""
+    m = re.search(r"^btime\s+(\d+)$", _read(proc / "stat") or "", re.M)
+    return float(m.group(1)) if m else None
+
+
 def machine(proc: Path, sys_root: Path) -> dict:
     """{kind: pi | x86 | other, model}."""
     info = _read(proc / "cpuinfo") or ""
@@ -443,6 +449,7 @@ class Computer:
             "machine": {**self.machine, "cores": len([k for k in (self._stat or {}) if k != "cpu"]) or None,
                         "mem_total": mem[0] if mem else None},
             "watching_since": self.started,
+            "booted_at": booted_at(self.proc),  # None: not readable; a restart shows as a new value
             "power": power,  # None: no under-voltage reading on this computer (only a Raspberry Pi has one)
             "cpu": {"busy": self.cpu_busy, "busiest_core": self.busy, "clock": self.clock_info,
                     "throttle_count": self.throttle, "slowed": self.slowed_since is not None,

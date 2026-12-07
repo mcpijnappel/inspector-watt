@@ -842,6 +842,8 @@ export type ComputerWarning = {
 export type Computer = {
   machine: { kind: 'pi' | 'x86' | 'other'; model: string; cores: number | null; mem_total: number | null };
   watching_since: number;
+  /** When the computer started (unix s); null: not readable. A restart shows as a new value. */
+  booted_at: number | null;
   /** null: no under-voltage reading on this computer (only a Raspberry Pi has one). */
   power: { now: boolean; dips: number; last: { at: number; s: number } | null } | null;
   cpu: {
@@ -855,6 +857,23 @@ export type Computer = {
   disk: { free: number; total: number; min_free: number | null; hours_left: number | null; rate_bph: number; measured: boolean } | null;
   warnings: ComputerWarning[];
   pi: boolean;
+};
+
+/** Can the app restart or shut down the computer (GET /api/computer/power)? */
+export type ComputerPower = {
+  /** The helper is set up on the computer (sudo sh setup.sh power). */
+  ready: boolean;
+  /** Why not: not set up, or set up but the app may not write in its folder. */
+  why: 'missing' | 'no_write' | null;
+  kind: 'pi' | 'x86' | 'other';
+  /** "the Pi" or "this computer". */
+  name: string;
+  /** The one command that sets it up, and the one that undoes it. */
+  setup: string;
+  undo: string;
+  recording: { id: number; name: string; duration_s: number | null } | null;
+  /** A flash job's status while firmware is being flashed. */
+  flashing: string | null;
 };
 
 export class ApiError extends Error {}
@@ -1033,6 +1052,10 @@ export const api = {
   health: () => req<Health>('GET', '/api/health'),
   resources: (periodS: number) => req<Resources>('GET', `/api/health/resources?period=${periodS}`),
   computer: () => req<Computer>('GET', '/api/health/computer'),
+  computerPower: () => req<ComputerPower>('GET', '/api/computer/power'),
+  /** Restart (reboot) or shut down (poweroff) the computer; stop_recording: a running recording is stopped first. */
+  askComputerPower: (action: 'poweroff' | 'reboot', stop_recording: boolean) =>
+    req<{ action: string; name: string; stopped: number | null; board_off: boolean | null }>('POST', '/api/computer/power', { action, stop_recording }),
   analyzerStatus: () => req<{ stream: { running: boolean; rate: number; buffer_s: number; buffered_s: number; error: string | null; restarts: number } | null; devices: { driver: string; conn: string | null; description: string }[] }>('GET', '/api/modules/analyzer/status'),
   meterMetadata: () => req<{ raw: string; parsed: Record<string, unknown> }>('GET', '/api/device/meter/metadata'),
 
