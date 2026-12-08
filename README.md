@@ -215,6 +215,12 @@ name kinds of cycles.
 **Battery life** uses the real mix of wake-ups, with what-ifs: another sleep time, a phase left out, a
 type every N wakes, or another battery.
 
+**Export and import.** **Export** on a session's page (or the download icon in the Sessions list) downloads the whole
+recording as one `.zip`: its full-rate files, summaries, logs, bus messages, events, and the names of its project,
+revision and board. **Import…** in the Sessions list adds such a file to this tracker or another one, under a new
+number, with the project, revision and board of the same names (else under Scratch). Neither runs during a recording.
+The format is in [Recording bundle](docs/bundle.md).
+
 ### Compare
 
 **Compare** (or *Compare...* on a session page) puts two cycles on top of each other: A in orange, B in
@@ -543,6 +549,8 @@ rsync -a data/ /path/to/backup/data/                                       # ful
 
 ### Move to another machine, or restore a backup
 
+To move just a few recordings, export them and import them on the other tracker (see [Sessions](#sessions-phases-and-cycles)).
+
 1. On the new machine: [Install](#install) steps 1–3. Copy `.env` (it holds settings and the first MCP
    token) and the `data/` folder over.
 2. Start only the database (it starts empty) and restore into it:
@@ -758,6 +766,8 @@ each project's log speed in its Hardware tab.
 |---|---|
 | `GET /api/sessions`, `GET /api/sessions/{id}` | list / details (duration, charge, average current, data size) |
 | `PATCH`, `DELETE /api/sessions/{id}` | rename / notes, delete (at once from every list; its rows and files go in the background) |
+| `GET /api/sessions/{id}/export` | the recording as one zip ([format](docs/bundle.md)), streamed |
+| `POST /api/sessions/import` | a zip from export as the body: a new session, by its project, revision and board names (else Scratch) |
 | `POST /api/sessions`, `POST /api/sessions/stop` | start / stop recording (forwarded to capture) |
 | `GET /api/sessions/{id}/trace?start_s=&end_s=&points=` | min/max/mean; source picked automatically (full-rate files, live buffer, or summaries) |
 | `GET /api/sessions/{id}/stats?start_s=&end_s=` | mean current, charge, wake statistics |

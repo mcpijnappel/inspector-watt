@@ -1,5 +1,7 @@
 // Typed access to the api service (/api/...) and, through it, the capture service (/api/device/...).
 
+import type { ImportResult } from './bundlewords';
+
 /** A signal an instrument provides; power also says whether it can be switched and its voltage set. */
 export type Provided = { kind: 'serial' | 'bus' | 'pins' | 'current' | 'voltage' | 'power'; id: string; label: string; can_switch?: boolean; can_set?: boolean };
 
@@ -878,6 +880,30 @@ export type ComputerPower = {
 
 export class ApiError extends Error {}
 
+/** Upload a recording's zip (exported here or on another install); onSent follows the upload. */
+export function importSession(file: File, onSent: (sent: number, total: number) => void, signal?: AbortSignal): Promise<ImportResult> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/sessions/import');
+    x.setRequestHeader('content-type', 'application/zip');
+    x.upload.onprogress = (e) => onSent(e.loaded, e.lengthComputable ? e.total : file.size);
+    x.onload = () => {
+      let j: { detail?: unknown } | null = null;
+      try {
+        j = JSON.parse(x.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (x.status >= 200 && x.status < 300 && j) resolve(j as ImportResult);
+      else reject(new ApiError(typeof j?.detail === 'string' ? j.detail : `${x.status} ${x.statusText || 'the import failed'}`));
+    };
+    x.onerror = () => reject(new ApiError('the upload was cut off: is the tracker still reachable?'));
+    x.onabort = () => reject(new ApiError('cancelled'));
+    signal?.addEventListener('abort', () => x.abort());
+    x.send(file);
+  });
+}
+
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, {
     method,
@@ -928,6 +954,8 @@ export const api = {
   session: (id: number) => req<SessionDetail>('GET', `/api/sessions/${id}`),
   patchSession: (id: number, patch: { name?: string; notes?: string }) => req<SessionSummary>('PATCH', `/api/sessions/${id}`, patch),
   deleteSession: (id: number) => req<{ deleted: number }>('DELETE', `/api/sessions/${id}`),
+  /** The recording as one zip file (a plain link: the browser downloads it and shows the progress). */
+  exportHref: (id: number) => `/api/sessions/${id}/export`,
   trace: (id: number, start: number, end: number, points: number) =>
     req<Trace>('GET', `/api/sessions/${id}/trace?start_s=${start}&end_s=${end}&points=${points}`),
   sessionStats: (id: number, start?: number, end?: number) =>

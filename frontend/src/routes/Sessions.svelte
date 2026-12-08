@@ -1,6 +1,8 @@
 <script lang="ts">
+  import ImportSession from '../components/ImportSession.svelte';
   import Sparkline from '../components/Sparkline.svelte';
   import { api, moduleBadges, type SessionSummary } from '../lib/api';
+  import { WHILE_RECORDING } from '../lib/bundlewords';
   import { fwText, sessionFirmware } from '../lib/firmware';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
@@ -32,6 +34,7 @@
   $effect(() => { if (loaded && controller !== 'all' && !controllers.some((c) => c.id === controller)) controller = 'all'; });
   let picked = $state<number[]>([]);
   let confirmDelete = $state<number | null>(null);
+  let importing = $state(false);
 
   async function load() {
     try {
@@ -55,6 +58,8 @@
   );
   const totalRaw = $derived(mine.reduce((a, s) => a + (s.raw_bytes ?? 0), 0));
   const recordingId = $derived(live.status?.session?.active ? live.status.session.session?.id : undefined);
+  /** Export and import wait while any recording runs. */
+  const recordingNow = $derived(!!live.status?.session?.active);
 
   /** Ticked sessions, oldest first: with two, the older is A and the newer B (before / after). */
   const ticked = $derived(picked.map((id) => sessions.find((s) => s.id === id)).filter((s): s is SessionSummary => !!s)
@@ -104,7 +109,14 @@
         {#each controllers as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
       </select>
     {/if}
+    <span class="spacer"></span>
+    <button class="btn" type="button" aria-expanded={importing} onclick={() => (importing = !importing)}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"></path></svg>
+      Import…
+    </button>
   </div>
+
+  {#if importing}<ImportSession onclose={() => (importing = false)} ondone={() => void load()} />{/if}
 
   {#if error}<div class="banner bad">{error}</div>{/if}
 
@@ -162,6 +174,15 @@
                   <button class="btn small ghost" type="button" onclick={() => (confirmDelete = null)}>Cancel</button>
                 </span>
               {:else}
+                {#if recordingNow || s.status === 'running'}
+                  <button class="btn small ghost icon" type="button" disabled title={WHILE_RECORDING} aria-label="Export {s.name}">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
+                  </button>
+                {:else}
+                  <a class="btn small ghost icon" href={api.exportHref(s.id)} download title="Export: download it as one .zip file" aria-label="Export {s.name}">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
+                  </a>
+                {/if}
                 <button class="btn small ghost icon" type="button" disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop it first' : 'Delete'}
                   aria-label="Delete {s.name}" onclick={() => (confirmDelete = s.id)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"></path></svg>
@@ -220,6 +241,7 @@
   .badge.warn { color: var(--warn); background: var(--warn-bg); }
   .badge.mod { color: var(--muted); background: var(--raised); font-weight: 500; }
   .act { width: 1%; white-space: nowrap; text-align: right; padding-right: 16px; }
+  .act .btn + .btn { margin-left: 4px; }
   .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); }
   :global(.btn.danger) { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
   .empty { text-align: center; color: var(--faint); padding: 28px; }
