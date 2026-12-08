@@ -125,9 +125,11 @@ async def prepare(pool, data_dir: Path, sid: int, staging: Path) -> Export:
         raw = await (await conn.execute(
             "SELECT * FROM raw_segments WHERE session_id = %s ORDER BY start_idx, id", (sid,))).fetchall()
         app = await app_info(conn)
+        inst = await (await conn.execute("SELECT value FROM settings WHERE key = 'install'")).fetchone()
     for k in SESSION_LINKS:
         row.pop(k, None)
-    head = {"format": FORMAT, "version": VERSION, "app": app, "install": None,
+    head = {"format": FORMAT, "version": VERSION, "app": app,
+            "install": {"id": inst["value"].get("id"), "name": inst["value"].get("name")} if inst else None,
             "written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "session": row,
             "board": None if board["project"] is None else {

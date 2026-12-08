@@ -1478,7 +1478,7 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
+OWN_ENDPOINT = {"backup_target": "/api/backups/share", "install": "/api/backups/share", "bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
                 "streams": "/api/projects/{id} (streams)", "instruments": "/api/setup"}
 
 
@@ -2292,9 +2292,13 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import hostpower, modules, setup  # noqa: E402 (they need the helpers above)
+from . import backups, hostpower, modules, setup  # noqa: E402 (they need the helpers above)
 
 host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"]))
+backup_share = backups.setup(app, backups.Deps(lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),
+                                               lambda: computer.machine["kind"], DATA_DIR,
+                                               Path(os.environ.get("BACKUP_DIR", "/backup")), bundle.APP_VERSION,
+                                               os.environ.get("BACKUP_HOST_DIR")))
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),

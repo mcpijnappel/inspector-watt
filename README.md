@@ -126,6 +126,14 @@ are published for amd64 and arm64. (To change the code, see [Development](#devel
      helper with two systemd units: the app leaves a request in `/run/inspector-watt`, the helper takes it and runs
      `systemctl poweroff` or `reboot`. The containers get no extra rights. A Raspberry Pi then never has to be
      unplugged while it writes. `sudo sh setup.sh power remove` undoes it; `sh setup.sh print power` shows what it writes.
+   - **Backups to an NFS share or a USB disk** (optional; a network share over SMB is set up in the app instead, with
+     nothing to install): `sudo sh setup.sh share nfs SERVER:/PATH`, or `sudo sh setup.sh share usb LABEL=NAME` (or
+     `UUID=…`, as `lsblk -f` shows). It writes a systemd mount and automount with `nofail` and a 30 s timeout: the share
+     is mounted at `/mnt/inspector-watt/share` the first time the app looks in it (again after the NAS was away), and
+     the app gets `/mnt/inspector-watt` (`BACKUP_DIR`). The app writes as user id 1000 (`UID`): export the NFS folder
+     to this computer with `all_squash,anonuid=1000,anongid=1000` (or let a NAS user with that id own it). A FAT or
+     exFAT disk is mounted as that user; on ext4 it makes a folder `inspector-watt` of that user's.
+     `sudo sh setup.sh share remove` undoes it (the files stay); `sh setup.sh print share nfs …` shows what it writes.
 
 4. **Start** it:
    ```
@@ -321,6 +329,13 @@ The gear icon in the top bar:
 - **Firmware upload:** uploads, a token per board, the build setup.
 - **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
+- **Backups:** where backups and the archive go: a network share (SMB: server, share, folder, user, password) or a
+  folder on this computer (an NFS share or USB disk, `sudo sh setup.sh share`). **Test** writes, reads and deletes a
+  test file there and shows the SMB version, encryption, free space and speed. The app speaks SMB itself (SMB3 only,
+  encrypted when the NAS offers it), so nothing is mounted for it. Give it a NAS user that can only reach that folder.
+  The password is kept in `data/secrets/` (only the app's user may read it), never in the database, never shown again
+  and never logged. Every install writes only in its own folder `inspector-watt/<its name>/` on the share (with an
+  `install.json` that says whose it is), never in another install's; it may read any of them.
 - **Agents (MCP):** see below.
 - **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
   counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
@@ -543,8 +558,9 @@ Two things hold your data: the **database** (Docker volume `inspector-watt_pgdat
 
 ```
 ./dc exec -T db pg_dump -U tracker -Fc tracker > backup-$(date +%F).dump   # database, a few minutes at most
-rsync -a data/ /path/to/backup/data/                                       # full-rate files
+rsync -a --exclude secrets/ data/ /path/to/backup/data/                    # full-rate files
 ```
+`data/secrets/` holds the SMB password of Settings → Backups: leave it out, and type it again after a restore.
 `pg_dump` warns about "circular foreign-key constraints" in TimescaleDB's own tables; that's expected.
 
 ### Move to another machine, or restore a backup
@@ -759,6 +775,7 @@ each project's log speed in its Hardware tab.
 | `IMAGE_TAG` | latest | published image version for `./dc pull` (`sim` in `sim.env`) |
 | `DB_PASSWORD`, `LOG_LEVEL`, `UID`, `GID` | tracker, INFO, 1000, 1000 | |
 | `HOST_REQUESTS_DIR` | `/run/inspector-watt` | where the api leaves a restart / shut down request for the helper (`setup.sh power`); the simulator uses a folder of its own |
+| `BACKUP_DIR`, `BACKUP_SUBDIR` | `/mnt/inspector-watt`, `share` | backups to a folder on this computer: `BACKUP_DIR` is given to the api, the backups go in its `BACKUP_SUBDIR` (where `setup.sh share` mounts the share; empty: `BACKUP_DIR` itself). The folder is mounted rather than the share in it, so the app starts while the NAS is away |
 
 ### api (port 8000, on this machine; `/api/...` through the web port)
 
@@ -790,6 +807,7 @@ each project's log speed in its Hardware tab.
 | `GET /api/record/signals` | what a recording started now would store: `meter` (ready, offline, none), `signals`, `recorded` in words |
 | `GET /api/live/cycles` | the phases and cycles in the live buffer, from the main log and the bench project's rules |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
+| `GET`, `PUT /api/backups/share`, `DELETE …/password`, `POST …/test`, `GET /api/backups/installs` | Settings › Backups: the target (`kind`: none, smb, folder; the password is write-only), this install's name and id, Test, the install folders on the share. Not for agents |
 | `GET /api/computer/power`, `POST` `{"action": "poweroff" \| "reboot", "stop_recording"}` | restart or shut down the computer: is the helper set up (`ready`, else the `setup` command), a running recording, a flash; the request stops the recording, switches the board's power off, then asks the helper. Not for agents |
 | `/api/device/...` | the capture API below |
 
