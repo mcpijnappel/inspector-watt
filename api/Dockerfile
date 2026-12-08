@@ -11,5 +11,9 @@ CMD ["pytest", "-q"]
 
 FROM base AS runtime
 RUN pip install .
+# what this image is (CI sets them: the release, or latest, and the commit); an exported recording says so
+ARG APP_VERSION=dev
+ARG APP_GIT=
+ENV APP_VERSION=$APP_VERSION APP_GIT=$APP_GIT
 EXPOSE 8000
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

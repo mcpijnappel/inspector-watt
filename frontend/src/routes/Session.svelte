@@ -21,7 +21,8 @@
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
   import { gapSpans, withGaps } from '../lib/loggaps';
   import { markBanner } from '../lib/computerwords';
-  import { indexAt, type LiveLine, type Range } from '../lib/live.svelte';
+  import { indexAt, live, type LiveLine, type Range } from '../lib/live.svelte';
+  import { WHILE_RECORDING } from '../lib/bundlewords';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import { hasCurrent } from '../lib/signals';
   import type { ChartBand, ChartCursor, DraftRule, StripRow } from '../lib/types';
@@ -593,6 +594,13 @@
         <button class="btn ghost" type="button" onclick={() => { editName = s?.name ?? ''; editNotes = s?.notes ?? ''; editing = true; }}>Edit name / notes</button>
         <button class="btn ghost" type="button" aria-expanded={moving} disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop the recording first' : 'Move it to another project, revision or controller'}
           onclick={() => (moving = !moving)}>Move…</button>
+        {#if s.status === 'running' || live.status?.session?.active}
+          <button class="btn ghost" type="button" disabled title={WHILE_RECORDING}>Export</button>
+        {:else}
+          <a class="btn ghost" href={api.exportHref(s.id)} download title="Download it as one .zip file, to import on another tracker or keep">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
+            Export</a>
+        {/if}
         {#if confirmDelete}
           <span class="confirm">Delete for good? <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
         {:else}

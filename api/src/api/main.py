@@ -11,6 +11,7 @@ import os
 import secrets
 import shutil
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,11 +20,13 @@ import httpx
 import psycopg
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
+from . import bundle
 from . import chips as chip_library
 from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
@@ -61,6 +64,7 @@ capture = httpx.AsyncClient(base_url=CAPTURE_URL, timeout=10)
 async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=60)
     await migrate(pool)
+    shutil.rmtree(DATA_DIR / "bundles", ignore_errors=True)  # an export or import a restart cut off
     await seed_mcp()
     await setup_api.load()
     if (n := await chip_library.seed(q_one, Jsonb)):
@@ -429,6 +433,57 @@ async def remove_session(sid: int) -> None:
     """A session for good: no list shows it from here on; its rows (summaries, logs, events, bus messages) and its files
     are removed in the background (removal.py)."""
     await removal.remove(sid)
+
+
+# export and import of one recording as a bundle (bundle.py, docs/bundle.md) ---------------------------------
+RECORDING_RUNS = "a recording is running: export and import wait until it has stopped"
+import_lock = asyncio.Lock()  # exports and imports on their way are in DATA_DIR/bundles
+
+
+@app.get("/api/sessions/{sid}/export")
+async def export_session(sid: int):
+    """The recording as one zip file, streamed: its full-rate files straight from disk, then its rows."""
+    s = await get_session(sid)
+    if s["status"] == "running" or await recording():
+        raise HTTPException(409, RECORDING_RUNS)
+    ex = await bundle.prepare(pool, DATA_DIR, sid, DATA_DIR / "bundles" / f"export-{uuid.uuid4().hex}")
+    return StreamingResponse(bundle.zip_stream(pool, DATA_DIR, ex), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{bundle.file_name(s)}"'})
+
+
+@app.post("/api/sessions/import")
+async def import_session(request: Request):
+    """A recording exported from this or another install (the zip as the request body). It gets a new session id; its
+    project, revision and board are matched by name, else it goes under Scratch."""
+    if await recording():
+        raise HTTPException(409, RECORDING_RUNS)
+    if import_lock.locked():
+        raise HTTPException(409, "another import is running: try again when it's done")
+    size = int(request.headers.get("content-length") or 0)
+    cap = await capture_get("/settings")
+    keep_gb = (cap if isinstance(cap, dict) else {}).get("min_free_gb")
+    keep = int((10 if keep_gb is None else float(keep_gb)) * 2**30)
+    free = shutil.disk_usage(DATA_DIR).free
+    if free - size * 3 // 2 < keep:  # the upload, and the database rows it becomes
+        raise HTTPException(507, f"not enough free disk: {size / 2**30:.1f} GB to import, {max(0, free - keep) / 2**30:.1f} GB "
+                                 "free above what the app keeps free (Settings → Storage)")
+    async with import_lock:
+        work = DATA_DIR / "bundles" / f"import-{uuid.uuid4().hex}"
+        work.mkdir(parents=True)
+        try:
+            with open(work / "upload.zip", "wb") as f:
+                async for chunk in request.stream():
+                    await asyncio.to_thread(f.write, chunk)
+            try:
+                out = await bundle.import_zip(pool, DATA_DIR, work / "upload.zip", work)
+            except bundle.BundleError as e:
+                raise HTTPException(422, str(e))
+        finally:
+            await asyncio.to_thread(shutil.rmtree, work, True)
+    s = await get_session(out["id"])
+    log.info("session %d imported (%s, from session %s of app %s)", out["id"], out["placed"],
+             s["config"]["imported"].get("session"), (out.get("from_app") or {}).get("version"))
+    return {**out, **{k: s[k] for k in ("project_id", "project_name", "revision_name", "controller_name")}}
 
 
 # data -----------------------------------------------------------------------------------------------------
