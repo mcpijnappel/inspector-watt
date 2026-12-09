@@ -338,7 +338,7 @@ The gear icon in the top bar:
   `install.json` that says whose it is), never in another install's; it may read any of them.
   **Back up to the share** (a switch) writes a settings snapshot and one bundle per recording (`docs/bundle.md`),
   after each recording, on a schedule, before an update or a restart, and with **Back up now**. It waits while a
-  recording runs, never takes Scratch recordings, and moves a deleted recording's copy to the share's bin (30 days).
+  recording runs, never takes Scratch recordings, and keeps a deleted recording's copy in the share's bin for a day (to undo it).
   **Last runs** shows each run, and problems show as chips in the top bar. **Archive when the disk runs low** (its
   own switch, with or without backup) moves the oldest recordings' full-rate files to the share when free space drops
   below a set amount; their summaries, logs and phases stay, and zooming below 10 ms reads from the share. Also by
@@ -573,9 +573,33 @@ With **Settings → Backups** on, the settings and every recording (not Scratch)
 (`docs/backups.md`); the `pg_dump` above is still the one to make before an update that changes the database.
 `pg_dump` warns about "circular foreign-key constraints" in TimescaleDB's own tables; that's expected.
 
+### Restore from the backup share
+
+With **Settings → Backups** on, a new install (a fresh Pi, a new SD card) gets everything back from the share:
+
+1. [Install](#install) steps 1–3: Docker, the compose file and `setup.sh`, and `sudo sh setup.sh`.
+2. For an NFS share or a USB disk, connect it as before (an SMB share needs nothing here):
+   ```
+   sudo sh setup.sh share nfs SERVER:/PATH
+   ```
+3. Start it, and open **http://localhost:8080**:
+   ```
+   docker compose up -d
+   ```
+4. **Settings → Backups:** pick the same share, type its login, Save and Test. The install name doesn't matter: the
+   restore gives this install the old one's.
+5. **Restore and import → Read the share**, then **Restore…** next to the old install's folder → **Everything** →
+   **Restore**. Settings come first, then the recordings: whole ones from `recordings/`, archived ones as archived.
+   It goes on by itself after a restart; recordings can start again once it's done.
+6. Check Settings › Instruments (an adapter that's kept by its USB socket has to be picked again).
+
+It also rolls the settings back (**Settings only**), brings back what's missing, and imports single recordings from
+any install's folder, also one deleted today. See `docs/backups.md`, "Restore and import".
+
 ### Move to another machine, or restore a backup
 
 To move just a few recordings, export them and import them on the other tracker (see [Sessions](#sessions-phases-and-cycles)).
+With backups to a share, [Restore from the backup share](#restore-from-the-backup-share) does all of it. Without:
 
 1. On the new machine: [Install](#install) steps 1–3. Copy `.env` (it holds settings and the first MCP
    token) and the `data/` folder over.
@@ -819,6 +843,7 @@ each project's log speed in its Hardware tab.
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
 | `GET`, `PUT /api/backups/share`, `DELETE …/password`, `POST …/test`, `GET /api/backups/installs` | Settings › Backups: the target (`kind`: none, smb, folder; the password is write-only), this install's name and id, Test, the install folders on the share. Not for agents |
 | `GET /api/backups`, `PUT /api/backups/settings`, `POST /api/backups/run` | Settings › Backups: backing up (`phase` idle, waiting, running; `progress`; `next`; `pending`; the last `runs`; `warnings`), the switch and its ticks, Back up now. The warnings also come with `/api/health/computer`. Changing or starting them: not for agents |
+| `GET /api/restore`, `GET /api/restore/installs`, `GET …/installs/{folder}`, `POST /api/restore`, `POST /api/restore/import`, `POST …/stop`, `POST …/go-on` | Settings › Backups › Restore and import: the job (`result` null while it runs; `here`: what this install has), the install folders with counts and sizes, one folder's snapshots and recordings (`here`: one with that start time is here), Restore… (`mode` everything, settings, missing; `confirm`: the folder's name on an install that isn't empty), Import… (`items`: `where` and `name`), Stop after this one, Go on. Refused with `X-PST-Client: mcp` |
 | `GET /api/computer/power`, `POST` `{"action": "poweroff" \| "reboot", "stop_recording"}` | restart or shut down the computer: is the helper set up (`ready`, else the `setup` command), a running recording, a flash; the request stops the recording, switches the board's power off, then asks the helper. Not for agents |
 | `/api/device/...` | the capture API below |
 

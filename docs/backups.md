@@ -17,7 +17,7 @@ inspector-watt/
     settings/<time>-before-update/       one from before each update (all kept)
     recordings/<id>/                     a recording's bundle (a backup: this computer has it too)
     archive/<id>/                        an archived recording's bundle (the only copy of its full-rate files)
-    bin/<id>-<time>/                     a recording deleted on this computer, at <time>
+    bin/<id>-<time>/                     a recording deleted on this computer, at <time> (kept a day)
 ```
 
 `<time>` is UTC, `20261209T030000Z`. A folder that's still being written ends in `.part`; it's renamed when whole.
@@ -61,8 +61,10 @@ A run that failed (the share away, the login refused, full) is tried again every
 
 Deleting a recording on this computer moves its bundle from `recordings/` to `bin/`: a rename, so it's instant, also
 while recording. A recording moved into Scratch goes there too, and comes back out (by rename) when it's moved to a
-project again. After the bin's days (Settings → Backups, 30 by default; 0 = the share only mirrors this computer) it's
-deleted. The bin is the only thing the app ever empties.
+project again. It's there to undo a delete, for example one an agent made (Import… → Deleted, below), so it stays a
+day: **Keep a deleted recording on the share for a day** in Settings → Backups, on by default. Off, the share only
+mirrors this computer: a delete here deletes its copy there at the next backup. The bin is the only thing the app ever
+empties. (Before this, the bin kept them 30 days or a number of days you set; that setting is now 1 day or off.)
 
 ## Warnings
 
@@ -144,3 +146,74 @@ the files here.
 
 Its bundle moves to `bin/` like any other, also with backup off (the archive then empties the bin's old entries
 itself). An archived recording moved to Scratch keeps its bundle in `archive/`: it's the only copy of its files.
+
+# Restore and import
+
+**Settings → Backups → Restore and import** brings an install back from the share, for example onto a new SD card, or
+picks single recordings from any install's folder. The code is `api/src/api/restore.py`.
+
+**Read the share** lists every install folder under `inspector-watt/`: its version and last run, its newest settings
+snapshot, and how many recordings it has backed up, archived and deleted, with their size. It opens every recording's
+`manifest.json` once (and keeps it an hour), so on a big share the first read takes a minute.
+
+## Restore…
+
+Three ways, for one install folder:
+
+- **Everything:** the settings from a snapshot (the newest, or one picked from the list), then every recording.
+  - Bundles in `recordings/` come back **whole**: rows, summaries and full-rate files.
+  - Bundles in `archive/` come back **archived**: their rows and summaries only, as the archive leaves them. Zooming
+    below 10 ms reads the share and **Fetch back all** works. They come in first: they're small.
+  - Afterwards this install **takes over** the folder: it becomes that install (its id and name), and its backups go
+    on in the same folder. The next backup writes nothing again. The folder this install had before is deleted when
+    it held only its `install.json`.
+- **Settings only:** a snapshot's tables replace this install's: projects, revisions, boards, the library, profiles,
+  presets, settings and agent tokens. Recordings here stay, linked again to their project, revision and board by name;
+  one whose project isn't in the snapshot goes to Scratch. To roll the settings back to before an update, pick the
+  snapshot marked *before an update*.
+- **Missing recordings:** every recording in the folder that isn't here. Nothing here changes.
+
+"Here" means a recording here with the same start time, to the millisecond: the same recording, whatever its number.
+
+**An install that isn't empty.** Empty means no recordings, no project but Scratch and no library entries of its own
+(the built-in ones, the presets, profiles and settings come with every install). Everything on one that isn't empty
+is replaced: the dialog says what it has, and the button only works after the folder's name is typed. All its
+recordings, projects and settings are deleted first. Settings only and Missing recordings don't need that.
+
+**An archive-only install** (it used the archive without backups) has no snapshots: only its archived recordings come
+back, under Scratch.
+
+**What a restore never replaces:** who this install is (its id and name come with the take over, nothing else) and
+where its share is: the share it restores from is the one it carries on with. The SMB password stays in
+`data/secrets/`. The table of database migrations is this database's own; a snapshot from a newer version is refused.
+
+## Recording numbers
+
+A restore keeps every recording's own number (session id). On the share a recording is known by its number and its
+start time, and `archive/<id>` is where an archived recording's files are. With its own number back, the next backup
+finds every bundle where it is and writes nothing, and archived recordings read and fetch back from `archive/<id>` as
+before. New numbers would send every bundle to the bin and write it again.
+
+Recordings from this install's own folder keep their number too when it's free here; when it isn't (a recording
+here has it), they come in whole with a new one. Afterwards every sequence is set past the highest number, so a new
+recording never gets a restored one's number.
+
+## Import…
+
+Single recordings from any install's folder, in three tabs: **Backed up** (a copy of one that install still has),
+**Archived** (its full-rate files are only on the share) and **Deleted** (deleted there today, from `bin/`). Each comes
+in whole with a new number, as an exported bundle would (`docs/bundle.md`): under its project when there's one of that
+name here, else Scratch. One that's here already can't be picked. From this install's own `bin/` it keeps its number
+when that's free, so the next backup moves its bundle back out of the bin.
+
+## While it runs
+
+- The card shows how far it is, and **Stop after this one** finishes the recording it's on. **Go on** brings the
+  rest, also after one failed (a recording that can't be read is skipped and named; a share that's gone or a full disk
+  stops it).
+- It's a job in `data/restore-state.json`: after an api restart it goes on by itself. Each recording goes in as one
+  transaction, so one cut off half way starts again.
+- It needs room for the whole recordings above the free space to keep (Settings → Storage), and says so before it
+  starts.
+- It never starts while a recording runs, and no recording can start while it runs. Backups and the archive wait.
+- Agents (MCP) can't restore or import.

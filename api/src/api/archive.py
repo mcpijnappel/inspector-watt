@@ -250,6 +250,7 @@ class Archiver:
         self._reader: tuple[Any, OwnFolder, float] | None = None  # (target, own folder, last used)
         self._bin_at = 0.0
         self.r.archive_on = self.enabled
+        self.hold: Callable[[], bool] = lambda: False  # restore.py: while it restores, nothing is archived
 
     # helpers --------------------------------------------------------------------------------------------------
     async def io(self, fn, *a):
@@ -338,6 +339,8 @@ class Archiver:
             watcher.cancel()
 
     async def step(self) -> None:
+        if self.hold():
+            return
         while self.queue:
             op, sid = self.queue[0]
             try:

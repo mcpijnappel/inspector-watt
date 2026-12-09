@@ -90,7 +90,7 @@ export function statusLine(r: BackupReport): string | null {
   const p = r.progress;
   switch (p.step) {
     case 'snapshot': return 'Writing the settings';
-    case 'bin': return 'Emptying what is past its days from the bin';
+    case 'bin': return "Emptying what's over a day old from the bin";
     case 'small': return `Updating recording #${p.id}`;
     case 'recordings': return `Backing up recording ${p.n} of ${p.of} · ${size(p.done ?? 0)} of ${size(p.total ?? 0)}`;
     default: return 'Starting…';
@@ -122,7 +122,7 @@ export function pendingWords(r: BackupReport): string | null {
 export function binNote(b: Computer['backup'] | undefined, scratch: boolean, archived = false): string | null {
   if (!b || (!archived && (!b.enabled || scratch))) return null;
   const what = archived ? 'Its archived copy on the share' : 'Its copy on the backup share';
-  return b.bin_days > 0 ? `${what} goes to the bin for ${n(b.bin_days, 'day')}.` : `${what} is deleted too.`;
+  return b.bin_days > 0 ? `${what} stays a day, to undo the delete (Settings → Backups → Import… → Deleted).` : `${what} is deleted too.`;
 }
 
 /** The line in Settings → Health: {text, state}. */

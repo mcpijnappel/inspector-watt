@@ -1,14 +1,16 @@
 <script lang="ts">
   // Settings → Backups: where backups and the archive go (#29). This part is the share: a network share the app speaks
   // SMB to, or a folder on this computer (an NFS share or USB disk mounted by setup.sh share), this install's name
-  // (its folder there), and Test. Above it: how the last backup went and Back up now (BackupStatus); below it: the
-  // backup switch and its ticks, and the last runs (BackupPlan); then the archive (ArchivePlan).
+  // (its folder there), and Test. Above it: how the last backup went and Back up now (BackupStatus); below it: restore
+  // and import (RestoreSection), the backup switch and its ticks, and the last runs (BackupPlan); then the archive
+  // (ArchivePlan).
   import { api, type BackupShare, type ShareKind, type ShareTest, type SmbFields } from '../../lib/api';
   import { NAME_RE, otherInstalls, stepLines, testNotes, wherePreview } from '../../lib/sharewords';
   import Command from '../instruments/Command.svelte';
   import ArchivePlan from './ArchivePlan.svelte';
   import BackupPlan from './BackupPlan.svelte';
   import BackupStatus from './BackupStatus.svelte';
+  import RestoreSection from './RestoreSection.svelte';
   import SectionHead from './SectionHead.svelte';
 
   let saved = $state<BackupShare | null>(null);
@@ -230,6 +232,7 @@
         </details>
       {/if}
     </form>
+    <RestoreSection shareSet={saved.kind !== 'none'} />
     <BackupPlan shareSet={saved.kind !== 'none'} />
     <h3 class="s-sub">Archive</h3>
     <ArchivePlan shareSet={saved.kind !== 'none'} />

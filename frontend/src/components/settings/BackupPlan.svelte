@@ -29,11 +29,11 @@
   }
   const tick = (e: Event) => (e.target as HTMLInputElement).checked;
   const sched = (k: Partial<BackupSchedule>) => save({ schedule: { ...s!.schedule, ...k } });
-  function days(e: Event, key: 'bin_days' | 'overdue_days', min: number) {
+  function days(e: Event, key: 'overdue_days', min: number) {
     const el = e.target as HTMLInputElement;
     const v = Math.round(Number(el.value));
-    if (!Number.isFinite(v) || v < min || v > 3650) {
-      error = key === 'bin_days' ? 'The bin: 0 to 3650 days.' : 'Warn after: 1 to 365 days.';
+    if (!Number.isFinite(v) || v < min || v > 365) {
+      error = 'Warn after: 1 to 365 days.';
       el.value = String(s![key]);
       return;
     }
@@ -102,9 +102,9 @@
       <input id="bk-before" type="checkbox" checked={s.before_update} disabled={off} onchange={(e) => save({ before_update: tick(e) })} />
     </div>
     <div class="s-row">
-      <div class="txt"><label for="bk-bin">Deleted recordings stay in the share's bin</label>
-        <span class="hint">Then they're deleted there too. 0: the share only mirrors this computer. The bin is all the app ever empties.</span></div>
-      <span class="input-unit n"><input id="bk-bin" type="number" min="0" max="3650" value={s.bin_days} disabled={off} onchange={(e) => days(e, 'bin_days', 0)} />days</span>
+      <div class="txt"><label for="bk-bin">Keep a deleted recording on the share for a day</label>
+        <span class="hint">To undo a delete, for example one an agent made: Restore and import → Import… → Deleted. After a day it's gone there too. Off: a delete here deletes the share's copy at the next backup.</span></div>
+      <input id="bk-bin" type="checkbox" checked={s.bin_days > 0} disabled={off} onchange={(e) => save({ bin_days: tick(e) ? 1 : 0 })} />
     </div>
     <div class="s-row">
       <div class="txt"><label for="bk-late">Warn when the last good backup is older than</label>
