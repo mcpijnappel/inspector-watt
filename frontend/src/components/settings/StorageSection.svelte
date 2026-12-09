@@ -44,6 +44,7 @@
 
   const pct = (a: number, b: number) => (b > 0 ? (a / b) * 100 : 0);
   function kept(r: StorageRow): string {
+    if (r.archived) return r.only_1s ? 'archived, 1 s summary here' : 'archived, summaries here';
     if (!r.raw_bytes) return 'summaries only';
     if (r.raw_kinds.includes('detail')) return 'every sample';
     return 'around wakes';
@@ -60,6 +61,7 @@
       <div class="nums">
         <div><div class="label">Free</div><div class="big mono">{fmtBytes(d.free_bytes)}</div><div class="sub">of {fmtBytes(d.total_bytes)}</div></div>
         <div><div class="label">Raw data</div><div class="big mono">{fmtBytes(st.raw_bytes)}</div><div class="sub">Parquet files</div></div>
+        {#if st.archived.recordings || st.archived.on}<div><div class="label">Archived</div><div class="big mono">{fmtBytes(st.archived.bytes)}</div><div class="sub">on the share, {st.archived.recordings} {st.archived.recordings === 1 ? 'recording' : 'recordings'}{st.archived.only_1s ? ` (${st.archived.only_1s} with the 1 s summary only)` : ''}</div></div>{/if}
         <div><div class="label">Database</div><div class="big mono">{st.database_bytes != null ? fmtBytes(st.database_bytes) : '–'}</div><div class="sub">summaries, logs, events, bus messages</div></div>
       </div>
       <div class="bar" role="img" aria-label="Disk: {fmtBytes(d.used_bytes)} used of {fmtBytes(d.total_bytes)}">
@@ -91,7 +93,7 @@
                 <td class="name"><a href={sessionHref(r)}>#{r.id} {r.name}</a>{#if r.status === 'running'} <span class="rec small">recording</span>{/if}</td>
                 <td>{r.kind ?? 'no current'}</td>
                 <td class="num mono">{fmtDuration(r.duration_s)}</td>
-                <td class="muted">{kept(r)}{r.raw_bytes && !r.raw_kinds.includes('detail') ? ` (${fmtDuration(r.raw_seconds)})` : ''}</td>
+                <td class="muted">{kept(r)}{r.raw_bytes && !r.archived && !r.raw_kinds.includes('detail') ? ` (${fmtDuration(r.raw_seconds)})` : ''}</td>
                 <td class="num mono">{r.raw_bytes ? fmtBytes(r.raw_bytes) : '–'}</td>
               </tr>
             {/each}

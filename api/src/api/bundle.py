@@ -513,6 +513,8 @@ async def load(pool, data_dir: Path, folder: Path, m: dict) -> dict:
         ids, where = await place(conn, m.get("board"))
         sid = (await (await conn.execute("SELECT nextval('sessions_id_seq') AS id")).fetchone())["id"]
     config = dict(session.get("config") or {})
+    config.pop("archived", None)  # an archived one's bundle (archive.py) brings every file: here it's whole
+    config.pop("keep", None)  # Keep on this computer is this install's own mark
     config["imported"] = {"session": old_id, "install": m.get("install"), "app": m.get("app"), "board": m.get("board"),
                           "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **where}
     session["config"] = config

@@ -69,6 +69,8 @@ test('deleting says where the copy goes', () => {
   assert.equal(binNote(b, true), null);
   assert.equal(binNote({ ...b, enabled: false }, false), null);
   assert.equal(binNote(undefined, false), null);
+  assert.equal(binNote({ ...b, enabled: false }, false, true), 'Its archived copy on the share goes to the bin for 30 days.');
+  assert.equal(binNote(b, true, true), 'Its archived copy on the share goes to the bin for 30 days.');
 });
 
 test('the Health line', () => {

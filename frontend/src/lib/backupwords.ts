@@ -119,10 +119,10 @@ export function pendingWords(r: BackupReport): string | null {
 }
 
 /** For a delete: what happens to the recording's copy on the share (null: backups off, or a Scratch one). */
-export function binNote(b: Computer['backup'] | undefined, scratch: boolean): string | null {
-  if (!b?.enabled || scratch) return null;
-  return b.bin_days > 0 ? `Its copy on the backup share goes to the bin for ${n(b.bin_days, 'day')}.`
-    : 'Its copy on the backup share is deleted too.';
+export function binNote(b: Computer['backup'] | undefined, scratch: boolean, archived = false): string | null {
+  if (!b || (!archived && (!b.enabled || scratch))) return null;
+  const what = archived ? 'Its archived copy on the share' : 'Its copy on the backup share';
+  return b.bin_days > 0 ? `${what} goes to the bin for ${n(b.bin_days, 'day')}.` : `${what} is deleted too.`;
 }
 
 /** The line in Settings → Health: {text, state}. */

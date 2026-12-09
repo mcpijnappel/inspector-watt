@@ -160,6 +160,7 @@ class Local:
     raw_bytes: int
     hours: float
     small: str | None = None  # a digest of its small part: the row, its board's names, its events
+    archived: bool = False  # its full-rate files are only on the share (archive.py)
 
     @property
     def eligible(self) -> bool:
@@ -198,7 +199,8 @@ def make_plan(local: dict[int, Local], share: dict[str, list[str]], known: dict[
                 continue
             sid = int(name)
             s = local.get(sid)
-            if s is None or s.scratch:
+            # an archived one moved to Scratch afterwards keeps its bundle: it's the only copy of its full-rate files
+            if s is None or (s.scratch and not s.archived):
                 p.bin.append((folder, name))
                 continue
             k = known.get(name)
@@ -207,7 +209,8 @@ def make_plan(local: dict[int, Local], share: dict[str, list[str]], known: dict[
             elif s.eligible and s.small is not None and k.get("small") != s.small:
                 p.small.append(sid)
             present.add(sid)
-    p.write = sorted(sid for sid, s in local.items() if s.eligible and sid not in present)
+    # an archived one whose bundle is gone from the share can't be written again: its full-rate files aren't here
+    p.write = sorted(sid for sid, s in local.items() if s.eligible and not s.archived and sid not in present)
     p.parts = [n for n in share.get("recordings", []) if n.endswith(".part") and
                (not n[:-5].isdigit() or int(n[:-5]) not in p.write)]
     p.check.sort()
@@ -402,6 +405,8 @@ class Runner:
         self._wake: asyncio.Event | None = None
         self._busy = asyncio.Lock()
         self.waiting: list[Local] = []  # recordings without a bundle on the share (from the last look)
+        self.archive_on: Callable[[], Awaitable[bool]] | None = None  # archive.py: deletes go to the bin then too
+        self.touching: int | None = None  # the recording whose bundle a run is writing now (archive leaves it alone)
 
     # helpers --------------------------------------------------------------------------------------------------
     async def io(self, fn, *a):
@@ -423,13 +428,14 @@ class Runner:
         async with self.d.pool().connection() as conn:
             rows = await (await conn.execute(f"""
                 SELECT s.id, s.status, s.started_at, s.stopped_at, coalesce(pj.scratch, false) AS scratch,
+                       s.config ? 'archived' AS archived,
                        s.n_samples * s.sample_period_s / 3600.0 AS hours, {dig} AS small,
                        (SELECT coalesce(sum(r.bytes), 0) FROM raw_segments r WHERE r.session_id = s.id)::bigint AS raw_bytes
                 FROM sessions s LEFT JOIN projects pj ON pj.id = s.project_id
                 LEFT JOIN revisions rv ON rv.id = s.revision_id LEFT JOIN controllers ct ON ct.id = s.controller_id
                 ORDER BY s.id""")).fetchall()
         return {r["id"]: Local(r["id"], r["status"], r["started_at"], r["stopped_at"], r["scratch"], int(r["raw_bytes"]),
-                               float(r["hours"] or 0), r["small"]) for r in rows}
+                               float(r["hours"] or 0), r["small"], bool(r["archived"])) for r in rows}
 
     async def target_key(self) -> tuple[dict, str]:
         t, me = await self.d.share.saved_target(), await self.d.share.install()
@@ -449,7 +455,7 @@ class Runner:
         _, key = await self.target_key()
         known = self.known(key)
         local = await self.local()
-        self.waiting = [s for s in local.values() if s.eligible and not same_start(
+        self.waiting = [s for s in local.values() if s.eligible and not s.archived and not same_start(
             (known.get(str(s.id)) or {}).get("started"), s.started_at)]
 
     # the loop -------------------------------------------------------------------------------------------------
@@ -470,7 +476,7 @@ class Runner:
         cfg = await self.settings()
         if self.bin_soon:
             self.bin_soon = False
-            if cfg["enabled"]:
+            if cfg["enabled"] or (self.archive_on is not None and await self.archive_on()):
                 await self.bin_pass()
         t = (await self.d.share.saved_target())["kind"]
         if t == "none":
@@ -584,6 +590,7 @@ class Runner:
                 free = (await self.io(own.free)).free
             for sid in sorted(set(plan.small)):
                 self.progress = {"step": "small", "id": sid}
+                self.touching = sid
                 await self._free_of_recordings(run)
                 try:
                     run["bytes"] += await self._small(own, local[sid], known)
@@ -600,6 +607,7 @@ class Runner:
             for i, sid in enumerate(todo):
                 s = local[sid]
                 self.progress.update(n=i + 1, id=sid)
+                self.touching = sid
                 if free < s.size + FULL_MARGIN:
                     raise TargetError("full", f"The share has {free / 1e9:.1f} GB free, and the next recording "
                                               f"(#{sid}) needs about {s.size / 1e9:.1f} GB.")
@@ -633,6 +641,7 @@ class Runner:
             log.exception("backup run")
             run["result"], run["error"] = "failed", {"code": "other", "message": f"{type(e).__name__}: {e}"[:300]}
         finally:
+            self.touching = None
             watcher.cancel()
             if tg is not None:
                 with contextlib.suppress(Exception):
@@ -720,8 +729,13 @@ class Runner:
                 return 0
         return None
 
-    async def _write_bundle(self, own: OwnFolder, s: Local) -> dict:
-        dest, part = f"recordings/{s.id}", f"recordings/{s.id}.part"
+    async def _write_bundle(self, own: OwnFolder, s: Local, folder: str = "recordings", gate: Gate | None = None,
+                            progress: dict | None = None) -> dict:
+        """The bundle into <folder>/<id>.part, then renamed to <folder>/<id> (recordings/, or archive/ when archive.py
+        writes it with backup off). Resumes a .part cut off before; stops (Paused) within a chunk when `gate` says."""
+        gate = gate or self.gate
+        progress = self.progress if progress is None else progress
+        dest, part = f"{folder}/{s.id}", f"{folder}/{s.id}.part"
         staging = self.d.data_dir / "bundles" / f"backup-{uuid.uuid4().hex}"
         pool = self.d.pool()
         ex = await bundle.prepare(pool, self.d.data_dir, s.id, staging)
@@ -731,21 +745,21 @@ class Runner:
             made: set[str] = set()
             async with contextlib.aclosing(bundle.members(pool, self.d.data_dir, ex)) as files:
                 async for name, path in files:
-                    self.gate.check()
-                    folder = name.rpartition("/")[0]
+                    gate.check()
+                    sub = name.rpartition("/")[0]
                     if name in have and have[name] == path.stat().st_size:
-                        sha, size = await self.io(local_sha, path, self.gate)
-                        self.progress["done"] = self.progress.get("done", 0) + size
+                        sha, size = await self.io(local_sha, path, gate)
+                        progress["done"] = progress.get("done", 0) + size
                     else:
-                        if folder not in made:
-                            await self.io(own.makedirs, f"{part}/{folder}")
-                            made.add(folder)
-                        sha, size = await self.io(upload, own, path, f"{part}/{name}", self.gate, self.progress)
+                        if sub not in made:
+                            await self.io(own.makedirs, f"{part}/{sub}")
+                            made.add(sub)
+                        sha, size = await self.io(upload, own, path, f"{part}/{name}", gate, progress)
                     ex.files.append({"path": name, "bytes": size, "sha256": sha})
             m = bundle.manifest(ex)
             await self.io(own.write, f"{part}/manifest.json", m)
             await self.io(own.rename, part, dest)
-            log.info("backup: recording %d written (%.1f MB)", s.id, json.loads(m)["bytes"] / 1e6)
+            log.info("backup: recording %d written to %s/ (%.1f MB)", s.id, folder, json.loads(m)["bytes"] / 1e6)
             return json.loads(m)
         finally:
             await asyncio.to_thread(shutil.rmtree, staging, True)
@@ -792,7 +806,8 @@ class Runner:
                 self.known(key)
                 for folder in ("recordings", "archive"):
                     for name in await self.io(names_in, own, folder):
-                        if name.isdigit() and (int(name) not in local or local[int(name)].scratch):
+                        if name.isdigit() and (int(name) not in local or (local[int(name)].scratch and
+                                                                          not local[int(name)].archived)):
                             await self._bin(own, folder, name, None)
                 self.state.save()
             except TargetError as e:

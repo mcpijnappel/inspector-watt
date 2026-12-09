@@ -339,7 +339,11 @@ The gear icon in the top bar:
   **Back up to the share** (a switch) writes a settings snapshot and one bundle per recording (`docs/bundle.md`),
   after each recording, on a schedule, before an update or a restart, and with **Back up now**. It waits while a
   recording runs, never takes Scratch recordings, and moves a deleted recording's copy to the share's bin (30 days).
-  **Last runs** shows each run, and problems show as chips in the top bar. How it works: `docs/backups.md`.
+  **Last runs** shows each run, and problems show as chips in the top bar. **Archive when the disk runs low** (its
+  own switch, with or without backup) moves the oldest recordings' full-rate files to the share when free space drops
+  below a set amount; their summaries, logs and phases stay, and zooming below 10 ms reads from the share. Also by
+  hand (a recording's page, ticked rows in Sessions, next to the disk warning), and **Fetch back all**. Never the
+  running recording, Scratch, or one pinned to stay. How it works: `docs/backups.md`.
 - **Agents (MCP):** see below.
 - **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
   counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
