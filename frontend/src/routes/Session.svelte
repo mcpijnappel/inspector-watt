@@ -21,6 +21,9 @@
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
   import { gapSpans, withGaps } from '../lib/loggaps';
   import { markBanner } from '../lib/computerwords';
+  import { binNote } from '../lib/backupwords';
+  import { computer } from '../lib/computer.svelte';
+  import { scratchProject } from '../lib/scratch.svelte';
   import { indexAt, live, type LiveLine, type Range } from '../lib/live.svelte';
   import { WHILE_RECORDING } from '../lib/bundlewords';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
@@ -602,7 +605,8 @@
             Export</a>
         {/if}
         {#if confirmDelete}
-          <span class="confirm">Delete for good? <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
+          {@const bin = binNote(computer.now?.backup, s.project_id != null && s.project_id === scratchProject()?.id)}
+          <span class="confirm">Delete for good?{#if bin} <span class="binnote">{bin}</span>{/if} <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
         {:else}
           <button class="btn ghost" type="button" disabled={s.status === 'running'} onclick={() => (confirmDelete = true)}>Delete</button>
         {/if}
@@ -901,6 +905,7 @@
   .meta .board:hover { text-decoration: underline; }
   .edit { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .edit .input { width: auto; flex: 1 1 200px; }
+  .binnote { font-size: var(--fs-small); color: var(--muted); }
   .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-body); }
   .badge { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill); font-size: var(--fs-small); font-weight: 600; }
   .badge.detail { color: var(--cat-5); background: color-mix(in srgb, var(--cat-5) 12%, transparent); }

@@ -14,8 +14,26 @@ log = logging.getLogger("api.migrate")
 BASE = "000_schema.sql"
 
 
+def _files() -> list:
+    return sorted(f for f in resources.files("api.migrations").iterdir() if f.name.endswith(".sql"))
+
+
+async def pending(pool) -> list[str]:
+    """The migrations that would run on a database that already has the app's tables ([] on an empty one: there's
+    nothing to keep from before them). The backup runner writes a settings snapshot first when there are some."""
+    async with pool.connection() as conn:
+        if not (await (await conn.execute("SELECT to_regclass('public.sessions') AS t")).fetchone())["t"]:
+            return []
+        if not (await (await conn.execute("SELECT to_regclass('public.schema_migrations') AS t")).fetchone())["t"]:
+            done = {BASE}
+        else:
+            done = {r["version"] for r in await (await conn.execute("SELECT version FROM schema_migrations")).fetchall()}
+            done.add(BASE)
+    return [f.name for f in _files() if f.name not in done]
+
+
 async def migrate(pool) -> None:
-    files = sorted(f for f in resources.files("api.migrations").iterdir() if f.name.endswith(".sql"))
+    files = _files()
     async with pool.connection() as conn:
         await conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations "
                            "(version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")

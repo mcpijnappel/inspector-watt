@@ -336,6 +336,10 @@ The gear icon in the top bar:
   The password is kept in `data/secrets/` (only the app's user may read it), never in the database, never shown again
   and never logged. Every install writes only in its own folder `inspector-watt/<its name>/` on the share (with an
   `install.json` that says whose it is), never in another install's; it may read any of them.
+  **Back up to the share** (a switch) writes a settings snapshot and one bundle per recording (`docs/bundle.md`),
+  after each recording, on a schedule, before an update or a restart, and with **Back up now**. It waits while a
+  recording runs, never takes Scratch recordings, and moves a deleted recording's copy to the share's bin (30 days).
+  **Last runs** shows each run, and problems show as chips in the top bar. How it works: `docs/backups.md`.
 - **Agents (MCP):** see below.
 - **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
   counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
@@ -561,6 +565,8 @@ Two things hold your data: the **database** (Docker volume `inspector-watt_pgdat
 rsync -a --exclude secrets/ data/ /path/to/backup/data/                    # full-rate files
 ```
 `data/secrets/` holds the SMB password of Settings → Backups: leave it out, and type it again after a restore.
+With **Settings → Backups** on, the settings and every recording (not Scratch) are on the share already
+(`docs/backups.md`); the `pg_dump` above is still the one to make before an update that changes the database.
 `pg_dump` warns about "circular foreign-key constraints" in TimescaleDB's own tables; that's expected.
 
 ### Move to another machine, or restore a backup
@@ -808,6 +814,7 @@ each project's log speed in its Hardware tab.
 | `GET /api/live/cycles` | the phases and cycles in the live buffer, from the main log and the bench project's rules |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
 | `GET`, `PUT /api/backups/share`, `DELETE …/password`, `POST …/test`, `GET /api/backups/installs` | Settings › Backups: the target (`kind`: none, smb, folder; the password is write-only), this install's name and id, Test, the install folders on the share. Not for agents |
+| `GET /api/backups`, `PUT /api/backups/settings`, `POST /api/backups/run` | Settings › Backups: backing up (`phase` idle, waiting, running; `progress`; `next`; `pending`; the last `runs`; `warnings`), the switch and its ticks, Back up now. The warnings also come with `/api/health/computer`. Changing or starting them: not for agents |
 | `GET /api/computer/power`, `POST` `{"action": "poweroff" \| "reboot", "stop_recording"}` | restart or shut down the computer: is the helper set up (`ready`, else the `setup` command), a running recording, a flash; the request stops the recording, switches the board's power off, then asks the helper. Not for agents |
 | `/api/device/...` | the capture API below |
 

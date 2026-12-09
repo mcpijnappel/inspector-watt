@@ -2,7 +2,10 @@
   import ImportSession from '../components/ImportSession.svelte';
   import Sparkline from '../components/Sparkline.svelte';
   import { api, moduleBadges, type SessionSummary } from '../lib/api';
+  import { binNote } from '../lib/backupwords';
   import { WHILE_RECORDING } from '../lib/bundlewords';
+  import { computer } from '../lib/computer.svelte';
+  import { scratchProject } from '../lib/scratch.svelte';
   import { fwText, sessionFirmware } from '../lib/firmware';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
@@ -169,7 +172,8 @@
             <td class="spark">{#if hasCurrent(s)}<Sparkline id={s.id} duration={s.duration_s} label="Peak current over {s.name}" />{/if}</td>
             <td class="act">
               {#if confirmDelete === s.id}
-                <span class="confirm">Delete for good?
+                {@const bin = binNote(computer.now?.backup, s.project_id != null && s.project_id === scratchProject()?.id)}
+                <span class="confirm">Delete for good?{#if bin}<span class="binnote">{bin}</span>{/if}
                   <button class="btn small danger" type="button" onclick={() => remove(s.id)}>Delete</button>
                   <button class="btn small ghost" type="button" onclick={() => (confirmDelete = null)}>Cancel</button>
                 </span>
@@ -250,4 +254,5 @@
   .bar .muted { font-size: var(--fs-body); }
   /* phone: above the bottom tab bar */
   @media (max-width: 720px) { .bar { bottom: 72px; } }
+  .binnote { display: block; font-size: var(--fs-small); color: var(--muted); white-space: normal; max-width: 260px; }
 </style>

@@ -31,7 +31,7 @@ from . import chips as chip_library
 from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
 from .clocktimes import wall_of
-from .migrate import migrate
+from .migrate import migrate, pending as pending_migrations
 from .removal import Removal
 from .resources import Resources
 from .computer import Computer, Marker
@@ -63,8 +63,11 @@ capture = httpx.AsyncClient(base_url=CAPTURE_URL, timeout=10)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=60)
+    shutil.rmtree(DATA_DIR / "bundles", ignore_errors=True)  # an export, import or backup a restart cut off
+    if (todo := await pending_migrations(pool)):  # before an update: the settings to the share first (when ticked)
+        log.info("%d migration(s) to run: %s", len(todo), ", ".join(todo))
+        await backup_runner.before("before_update")
     await migrate(pool)
-    shutil.rmtree(DATA_DIR / "bundles", ignore_errors=True)  # an export or import a restart cut off
     await seed_mcp()
     await setup_api.load()
     if (n := await chip_library.seed(q_one, Jsonb)):
@@ -82,7 +85,9 @@ async def lifespan(app: FastAPI):
     watcher = asyncio.create_task(watch_computer())
     streams_push = asyncio.create_task(push_streams_when_up())
     remover = asyncio.create_task(removal.run())
+    backing_up = asyncio.create_task(backup_runner.run())
     yield
+    backing_up.cancel()
     sampler.cancel()
     watcher.cancel()
     remover.cancel()
@@ -204,7 +209,9 @@ async def watch_computer() -> None:
 async def health_computer():
     """The computer the tracker runs on: power (a Pi), CPU clock and heat throttling, temperature, memory, disk, and
     the warnings that need a person (a better supply, air, disk space), each with what to do."""
-    return computer.report()
+    rep = computer.report()
+    b = await backup_runner.health()  # the backup warnings ride along: the top bar shows them all as chips
+    return {**rep, "warnings": rep["warnings"] + b["warnings"], "backup": b}
 
 
 @app.get("/api/health")
@@ -431,8 +438,9 @@ async def delete_session(sid: int):
 
 async def remove_session(sid: int) -> None:
     """A session for good: no list shows it from here on; its rows (summaries, logs, events, bus messages) and its files
-    are removed in the background (removal.py)."""
+    are removed in the background (removal.py). Its bundle on the backup share moves to the bin."""
     await removal.remove(sid)
+    backup_runner.deleted(sid)
 
 
 # export and import of one recording as a bundle (bundle.py, docs/bundle.md) ---------------------------------
@@ -1478,7 +1486,7 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"backup_target": "/api/backups/share", "install": "/api/backups/share", "bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
+OWN_ENDPOINT = {"backup": "/api/backups/settings", "backup_target": "/api/backups/share", "install": "/api/backups/share", "bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
                 "streams": "/api/projects/{id} (streams)", "instruments": "/api/setup"}
 
 
@@ -2292,13 +2300,16 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import backups, hostpower, modules, setup  # noqa: E402 (they need the helpers above)
+from . import backuprun, backups, hostpower, modules, setup  # noqa: E402 (they need the helpers above)
 
-host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"]))
+host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"],
+                                                 before=lambda action: backup_runner.before(f"before_{action}")))
 backup_share = backups.setup(app, backups.Deps(lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),
                                                lambda: computer.machine["kind"], DATA_DIR,
                                                Path(os.environ.get("BACKUP_DIR", "/backup")), bundle.APP_VERSION,
                                                os.environ.get("BACKUP_HOST_DIR")))
+backup_runner = backuprun.setup(app, backuprun.Deps(lambda: pool, DATA_DIR, backup_share, lambda k: get_setting_value(k),
+                                                    lambda k, v: save_setting(k, v), lambda: recording()))
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),
