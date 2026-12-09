@@ -142,3 +142,46 @@ def prune(own, keep: int = KEEP) -> list[str]:
     for n in gone:
         own.delete_tree(f"{FOLDER}/{n}")
     return gone
+
+
+# -- reading one back (restore.py) ---------------------------------------------------------------------------------
+class SnapshotError(Exception):
+    """A snapshot on the share that can't be used, said for people."""
+
+
+def check(meta) -> dict:
+    if not isinstance(meta, dict) or meta.get("format") != FORMAT:
+        raise SnapshotError("this isn't a settings snapshot of Inspector Watt")
+    v = meta.get("version")
+    if not isinstance(v, int) or v < 1:
+        raise SnapshotError("this snapshot has no format version: it can't be read")
+    if v > VERSION:
+        raise SnapshotError(f"this snapshot was written by a newer Inspector Watt (format version {v}; this one reads up to "
+                            f"{VERSION}). Update this install first.")
+    if not isinstance(meta.get("files"), dict):
+        raise SnapshotError("this snapshot's snapshot.json has no file list: it's damaged")
+    for name in meta["files"]:
+        if "/" in name or not name.endswith(".jsonl"):
+            raise SnapshotError(f"this snapshot lists a file that isn't allowed: {name!r}")
+    return meta
+
+
+def read(folder, name: str) -> tuple[dict, dict[str, list[dict]]]:
+    """A finished snapshot from an install's folder (blocking): its snapshot.json and every table's rows, each file
+    checked against its size and sha256."""
+    if not NAME.match(name):
+        raise SnapshotError(f"no snapshot called {name!r}")
+    try:
+        meta = check(json.loads(folder.read(f"{FOLDER}/{name}/snapshot.json")))
+    except ValueError:
+        raise SnapshotError("this snapshot's snapshot.json can't be read: it's damaged") from None
+    tables: dict[str, list[dict]] = {}
+    for fname, f in meta["files"].items():
+        data = folder.read(f"{FOLDER}/{name}/{fname}")
+        if len(data) != f.get("bytes") or hashlib.sha256(data).hexdigest() != f.get("sha256"):
+            raise SnapshotError(f"{fname} of snapshot {name} doesn't match its checksum: it's damaged")
+        try:
+            tables[f.get("table") or fname[:-6]] = [json.loads(line) for line in data.decode().splitlines() if line]
+        except ValueError:
+            raise SnapshotError(f"{fname} of snapshot {name} can't be read") from None
+    return meta, tables

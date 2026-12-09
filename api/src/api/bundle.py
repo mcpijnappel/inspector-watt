@@ -502,26 +502,47 @@ async def place(conn, board: dict | None) -> tuple[dict, dict]:
             {"placed": "scratch", "missing": why})
 
 
-async def load(pool, data_dir: Path, folder: Path, m: dict) -> dict:
-    """Add a checked bundle folder as a new session. Its raw files are moved (not copied) out of the folder."""
+async def load(pool, data_dir: Path, folder: Path, m: dict, sid: int | None = None, archived: bool = False) -> dict:
+    """Add a checked bundle folder as a new session. Its raw files are moved (not copied) out of the folder.
+
+    An import gets a new id (sid None) and says where it came from (config.imported). A restore (restore.py) gives the
+    recording's own id back (sid): it's the same recording, so its config stays as it was, Keep on this computer too.
+    `archived`: its rows only, as archive.py leaves an archived recording (the full-rate files stay on the share, so the
+    folder has none: rows/ is enough)."""
     session = dict(m["session"])
     old_id = session.pop("id", None)
     if session.get("status") == "running":
         session["status"] = "interrupted"
+    restored = sid is not None
     async with pool.connection() as conn:
         target = [c for c, _ in await columns(conn, "sessions") if c != "id" and c not in SESSION_LINKS]
-        ids, where = await place(conn, m.get("board"))
-        sid = (await (await conn.execute("SELECT nextval('sessions_id_seq') AS id")).fetchone())["id"]
+        if restored and m.get("board") is None:  # a restore: one from before projects had none, and keeps none
+            ids, where = dict.fromkeys(SESSION_LINKS), {"placed": "as it was"}
+        else:
+            ids, where = await place(conn, m.get("board"))
+        if sid is None:
+            sid = (await (await conn.execute("SELECT nextval('sessions_id_seq') AS id")).fetchone())["id"]
+        elif await (await conn.execute("SELECT 1 FROM sessions WHERE id = %s", (sid,))).fetchone():
+            raise BundleError(f"there's a recording {sid} here already")
     config = dict(session.get("config") or {})
     config.pop("archived", None)  # an archived one's bundle (archive.py) brings every file: here it's whole
-    config.pop("keep", None)  # Keep on this computer is this install's own mark
-    config["imported"] = {"session": old_id, "install": m.get("install"), "app": m.get("app"), "board": m.get("board"),
-                          "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **where}
+    if restored:
+        if archived:
+            raw = sum(f["bytes"] for f in m["files"] if f["path"].startswith("raw/"))
+            config["archived"] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "bytes": raw,
+                                  "only_1s": False, "restored": True}
+    else:
+        config.pop("keep", None)  # Keep on this computer is this install's own mark
+        config["imported"] = {"session": old_id, "install": m.get("install"), "app": m.get("app"), "board": m.get("board"),
+                              "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **where}
     session["config"] = config
     keep = [c for c in target if c in session]
     raw_dir = data_dir / "sessions" / str(sid)
     try:
-        moved = await asyncio.to_thread(_move_raw, folder, raw_dir)
+        if archived:  # where its files were before they went to the share (archive.py keeps these paths)
+            moved = {p: f"sessions/{sid}/{p.removeprefix('raw/')}" for p in _raw_paths(folder, m)}
+        else:
+            moved = await asyncio.to_thread(_move_raw, folder, raw_dir)
         async with pool.connection() as conn, conn.transaction():
             cols = ", ".join(f'"{c}"' for c in keep)
             await conn.execute(
@@ -543,6 +564,14 @@ async def load(pool, data_dir: Path, folder: Path, m: dict) -> dict:
     await refresh_rollups(pool, a, b)
     log.info("session %d: its 1 s, 1 min and 1 h summaries made in %.1f s", sid, time.monotonic() - t)
     return {"id": sid, **where}
+
+
+def _raw_paths(folder: Path, m: dict) -> list[str]:
+    """The raw files' paths in the bundle, as rows/raw_segments.parquet lists them."""
+    t = m["tables"].get("raw_segments")
+    if not t:
+        return []
+    return [p for p in pq.read_table(folder / t["path"], columns=["path"]).column("path").to_pylist() if p]
 
 
 def _move_raw(folder: Path, raw_dir: Path) -> dict[str, str]:

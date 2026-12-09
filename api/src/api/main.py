@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import bisect
 import logging
 import math
@@ -87,7 +88,10 @@ async def lifespan(app: FastAPI):
     remover = asyncio.create_task(removal.run())
     backing_up = asyncio.create_task(backup_runner.run())
     archiving = asyncio.create_task(archiver.run())
+    await restorer.resume()
     yield
+    if restorer.task is not None:
+        restorer.task.cancel()
     archiving.cancel()
     backing_up.cancel()
     sampler.cancel()
@@ -494,6 +498,8 @@ async def import_session(request: Request):
     project, revision and board are matched by name, else it goes under Scratch."""
     if await recording():
         raise HTTPException(409, RECORDING_RUNS)
+    if restorer.busy():
+        raise HTTPException(409, "a restore or import from the share is running: try again when it's done")
     if import_lock.locked():
         raise HTTPException(409, "another import is running: try again when it's done")
     size = int(request.headers.get("content-length") or 0)
@@ -1836,6 +1842,7 @@ async def start_session(request: Request):
     """Start via the capture service, then link the board on the bench (project, revision, controller, and in
     config.bench what applied, in config.firmware what the tracker last flashed on it)."""
     body = await request.json()
+    no_restore_running()
     b = await need_bench()
     body["buses"] = await recorded_buses()
     try:
@@ -2023,6 +2030,7 @@ async def link_session(sid: int, b: dict) -> None:
 async def save_buffer(request: Request):
     """Keep a piece of the live buffer as a session (capture's save-buffer), linked to the board on the bench like a
     recording; refused with nothing on the bench."""
+    no_restore_running()
     b = await need_bench()
     try:
         r = await capture.post("/sessions/save-buffer", json=await request.json())
@@ -2345,7 +2353,7 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import archive, backuprun, backups, hostpower, modules, setup  # noqa: E402 (they need the helpers above)
+from . import archive, backuprun, backups, hostpower, modules, restore, setup  # noqa: E402 (they need the helpers above)
 
 host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"],
                                                  before=lambda action: backup_runner.before(f"before_{action}")))
@@ -2357,6 +2365,31 @@ backup_runner = backuprun.setup(app, backuprun.Deps(lambda: pool, DATA_DIR, back
                                                     lambda k, v: save_setting(k, v), lambda: recording()))
 archiver = archive.setup(app, archive.Deps(lambda: pool, DATA_DIR, backup_runner, lambda k: get_setting_value(k),
                                            lambda k, v: save_setting(k, v), lambda: recording(), lambda: min_free_bytes()))
+
+
+async def after_settings_restored() -> None:
+    """A restore put back the settings tables (restore.py): what the api keeps of them, and what capture and the bench
+    were told, again (as at the api's start)."""
+    await setup_api.load()
+    await seed_mcp()
+    await chip_library.seed(q_one, Jsonb)
+    await controller_library.seed(q_one, Jsonb)
+    cap = await get_setting_value("capture")
+    if isinstance(cap, dict) and cap:
+        with contextlib.suppress(Exception):
+            await apply_capture_settings(cap)
+    with contextlib.suppress(Exception):
+        await setup_api.push()
+        await push_bench(await active_bench())
+
+
+restorer = restore.setup(app, restore.Deps(lambda: pool, DATA_DIR, backup_share, backup_runner, archiver, removal,
+                                           lambda: recording(), lambda: min_free_bytes(), after_settings_restored))
+
+
+def no_restore_running() -> None:
+    if restorer.busy():
+        raise HTTPException(409, restore.RECORDING_WAITS)
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),

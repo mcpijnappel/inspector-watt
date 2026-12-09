@@ -106,6 +106,7 @@ SELECT ts, source, text FROM 'soak/rows/log_lines.parquet' ORDER BY ts LIMIT 20;
 ## Import
 
 - The recording always gets a **new session number**. Its original number is kept in `config.imported.session`.
+  (A restore from a backup share is the one exception: it keeps the number, `docs/backups.md`, "Recording numbers".)
 - **Where it goes:** to the project, revision and controller with the same names here (upper or lower case doesn't
   matter). When one of them isn't here, it goes under **Scratch** with no controller, and can be moved from its
   page. A recording from Scratch goes to Scratch.

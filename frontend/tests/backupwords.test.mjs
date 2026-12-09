@@ -62,15 +62,15 @@ test('when the next one is, and what waits', () => {
 });
 
 test('deleting says where the copy goes', () => {
-  const b = { enabled: true, phase: 'idle', last_good: null, failed: null, bin_days: 30 };
-  assert.equal(binNote(b, false), 'Its copy on the backup share goes to the bin for 30 days.');
-  assert.equal(binNote({ ...b, bin_days: 1 }, false), 'Its copy on the backup share goes to the bin for 1 day.');
+  const b = { enabled: true, phase: 'idle', last_good: null, failed: null, bin_days: 1 };
+  const stays = 'stays a day, to undo the delete (Settings → Backups → Import… → Deleted).';
+  assert.equal(binNote(b, false), `Its copy on the backup share ${stays}`);
   assert.equal(binNote({ ...b, bin_days: 0 }, false), 'Its copy on the backup share is deleted too.');
   assert.equal(binNote(b, true), null);
   assert.equal(binNote({ ...b, enabled: false }, false), null);
   assert.equal(binNote(undefined, false), null);
-  assert.equal(binNote({ ...b, enabled: false }, false, true), 'Its archived copy on the share goes to the bin for 30 days.');
-  assert.equal(binNote(b, true, true), 'Its archived copy on the share goes to the bin for 30 days.');
+  assert.equal(binNote({ ...b, enabled: false }, false, true), `Its archived copy on the share ${stays}`);
+  assert.equal(binNote(b, true, true), `Its archived copy on the share ${stays}`);
 });
 
 test('the Health line', () => {

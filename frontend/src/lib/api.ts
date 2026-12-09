@@ -1012,6 +1012,41 @@ export type ArchiveQueued = { queued: number[]; refused: { id: number; why: stri
 /** An archived recording's mark in its config (config.archived). */
 export type ArchivedMark = { at: string; bytes: number; only_1s: boolean | 'started' };
 
+/** Settings → Backups → Restore and import (restore.py). Sizes in bytes, times ISO (job times Unix seconds). */
+export type ShareWhere = 'recordings' | 'archive' | 'bin';
+export type ShareSnapshot = { name: string; at: string; before_update: boolean; why: string | null; app: string | null; schema: string | null; rows: number | null };
+export type ShareCount = { n: number; bytes: number; rows_bytes: number };
+/** An install folder on the share, as Restore and import lists it. */
+export type ShareFolder = ShareInstall & {
+  snapshots: number; newest: ShareSnapshot | null; archive_only: boolean;
+  recordings: ShareCount; archive: ShareCount; bin: ShareCount; unreadable: number;
+};
+export type ShareItem = {
+  where: ShareWhere; name: string; id: number | null; title: string; kind: string | null; started_at: string | null; hours: number;
+  bytes: number; raw_bytes: number; rows_bytes: number; board: import('./bundlewords').ImportBoard | null; deleted_at: string | null;
+  /** a recording with the same start time is on this install */
+  here?: boolean;
+};
+/** What this install has that a full restore would replace (empty: nothing but what every install comes with). */
+export type RestoreHere = {
+  empty: boolean; projects: number; recordings: number; library: number; removing: number; raw_bytes: number;
+  /** room above the space to keep (Settings → Storage) */ free: number; recording: boolean;
+};
+export type ShareFolders = { where: string; base: string; installs: ShareFolder[]; here: RestoreHere; me: { id: string; name: string } };
+export type ShareFolderDetail = ShareFolder & { snapshots_list: ShareSnapshot[]; items: ShareItem[]; unreadable_list: string[]; here: RestoreHere };
+export type RestoreMode = 'everything' | 'settings' | 'missing';
+export type RestoreItemNote = { name: string; where: ShareWhere; title: string; message: string | null };
+export type RestoreJob = {
+  id: string; kind: 'restore' | 'import'; mode: RestoreMode | 'import'; folder: string; snapshot: string | null; replace: boolean;
+  started: number; finished: number | null; result: null | 'ok' | 'partial' | 'stopped' | 'failed'; error: string | null; stop: boolean;
+  step: null | 'clearing' | 'settings' | 'recordings'; settings: { tables: Record<string, number>; to_scratch: number; app: string | null } | null;
+  taken_over: boolean; cleared: boolean; n: number; done: number; failed: RestoreItemNote[]; skipped: RestoreItemNote[];
+  total_bytes: number; done_bytes: number; archived: number;
+  progress: { step?: string; name?: string; where?: ShareWhere; done?: number; total?: number; waiting?: boolean };
+};
+export type RestoreState = { job: RestoreJob | null; running: boolean; here?: RestoreHere };
+export type RestoreIn = { folder: string; mode: RestoreMode; snapshot?: string | null; confirm?: string | null };
+
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, {
     method,
@@ -1154,6 +1189,13 @@ export const api = {
   archiveOldest: (n: number) => req<ArchiveQueued>('POST', '/api/archive/oldest', { n }),
   fetchBack: (id: number) => req<{ queued: number[] }>('POST', `/api/sessions/${id}/fetch-back`),
   keepSession: (id: number, keep: boolean) => req<{ id: number; keep: boolean }>('PUT', `/api/sessions/${id}/keep`, { keep }),
+  restoreState: () => req<RestoreState>('GET', '/api/restore'),
+  shareInstalls: () => req<ShareFolders>('GET', '/api/restore/installs'),
+  shareInstall: (folder: string) => req<ShareFolderDetail>('GET', `/api/restore/installs/${encodeURIComponent(folder)}`),
+  restore: (body: RestoreIn) => req<RestoreState>('POST', '/api/restore', body),
+  importFromShare: (folder: string, items: { where: ShareWhere; name: string }[]) => req<RestoreState>('POST', '/api/restore/import', { folder, items }),
+  stopRestore: () => req<RestoreState>('POST', '/api/restore/stop'),
+  goOnRestore: () => req<RestoreState>('POST', '/api/restore/go-on'),
   setup: () => req<Setup>('GET', '/api/setup'),
   setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
   setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),

@@ -4,7 +4,7 @@ What it writes, in this install's folder on the share (backups.py, docs/backups.
 
     settings/<time>/        a settings snapshot (snapshot.py), when the settings changed since the last one
     recordings/<id>/        a bundle per recording (bundle.py), written once
-    bin/<id>-<time>/        a recording deleted on the computer; emptied after `bin_days`
+    bin/<id>-<time>/        a recording deleted on the computer; kept a day (`bin_days`: 1, or 0: not kept)
 
 - **Scratch never goes to the share**, and neither does the running recording: it goes once it has stopped.
 - **When:** the ticks in Settings → Backups: after each recording (5 min after it stops), on a schedule (daily, weekly
@@ -19,7 +19,8 @@ What it writes, in this install's folder on the share (backups.py, docs/backups.
   manifest.json and rows/events and rows/event_counts. A recording's identity on the share is its id *and* its
   start time, so a new database that numbers recordings from 1 again never mixes them up.
 - **The bin.** A recording deleted on the computer (or moved to Scratch) has its bundle moved to bin/: a rename, also
-  while recording. After `bin_days` (0: at once) it's deleted: the bin is the only thing the app ever empties.
+  while recording. After a day (`bin_days` 1; 0: at once) it's deleted: the bin is the only thing the app ever
+  empties. It's there to undo a delete, say one an agent made; it's no history (a delete is a delete).
 - **Last runs**, the warnings (overdue, share unreachable or login refused, share nearly full, backup failed) for the
   top bar and Settings → Health, and the endpoints for Settings → Backups.
 """
@@ -74,13 +75,18 @@ SETTINGS_PAGE = {"href": "#/settings/backups", "label": "Settings → Backups"}
 DEFAULTS: dict = {
     "enabled": False, "enabled_at": None, "after_recording": True,
     "schedule": {"on": True, "every": "daily", "hours": 6, "weekday": 0, "at": "03:00", "tz": "UTC"},
-    "before_update": True, "bin_days": 30, "overdue_days": 2,
+    "before_update": True, "bin_days": 1, "overdue_days": 2,
 }
+
+
+BIN_DAYS_MAX = 1  # the bin keeps a deleted recording a day at most (settings saved with more read as 1)
 
 
 def settings_of(v) -> dict:
     v = v if isinstance(v, dict) else {}
-    return {**DEFAULTS, **v, "schedule": {**DEFAULTS["schedule"], **(v.get("schedule") or {})}}
+    out = {**DEFAULTS, **v, "schedule": {**DEFAULTS["schedule"], **(v.get("schedule") or {})}}
+    out["bin_days"] = min(BIN_DAYS_MAX, max(0, int(out["bin_days"] or 0)))
+    return out
 
 
 # -- the schedule ----------------------------------------------------------------------------------------------
@@ -407,6 +413,7 @@ class Runner:
         self.waiting: list[Local] = []  # recordings without a bundle on the share (from the last look)
         self.archive_on: Callable[[], Awaitable[bool]] | None = None  # archive.py: deletes go to the bin then too
         self.touching: int | None = None  # the recording whose bundle a run is writing now (archive leaves it alone)
+        self.hold: Callable[[], bool] = lambda: False  # restore.py: while it restores, nothing is backed up
 
     # helpers --------------------------------------------------------------------------------------------------
     async def io(self, fn, *a):
@@ -473,6 +480,8 @@ class Runner:
                 await asyncio.wait_for(self._wake.wait(), TICK_S)
 
     async def step(self) -> None:
+        if self.hold():
+            return
         cfg = await self.settings()
         if self.bin_soon:
             self.bin_soon = False
@@ -898,8 +907,8 @@ class Runner:
                          title="The share has less room than the next backup needs",
                          detail=f"{(share.get('free') or 0) / 1e9:.1f} GB free; the next backup needs about "
                                 f"{need / 1e9:.1f} GB.",
-                         todo="Make room on the share, or give the NAS a bigger disk. Recordings you delete here stay "
-                              f"in its bin for {cfg['bin_days']} days."))
+                         todo="Make room on the share, or give the NAS a bigger disk." + (
+                             " Recordings you delete here stay there for a day." if cfg["bin_days"] else "")))
         if failed and code not in REACH_CODES and code != "full":
             out.append(w(id="backup_failed", chip="Backup failed", title="The last backup failed",
                          detail=failed.get("message") or "",
@@ -974,7 +983,7 @@ class BackupIn(BaseModel):
     after_recording: bool = True
     schedule: ScheduleIn = ScheduleIn()
     before_update: bool = True
-    bin_days: int = Field(30, ge=0, le=3650)
+    bin_days: int = Field(1, ge=0, le=BIN_DAYS_MAX)  # keep a deleted recording's bundle a day (1) or not (0)
     overdue_days: int = Field(2, ge=1, le=365)
 
 
@@ -1014,6 +1023,8 @@ def setup(app: FastAPI, deps: Deps) -> Runner:
             raise HTTPException(409, "Pick a network share or a folder on this computer first, and Save it.")
         if r.phase != "idle":
             raise HTTPException(409, "A backup is running already.")
+        if r.hold():
+            raise HTTPException(409, "A restore is running: backups wait until it's done.")
         r.request()
         return {"requested": True}
 
