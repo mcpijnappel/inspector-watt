@@ -93,6 +93,10 @@ services:
       MCP_TOKEN: ${MCP_TOKEN:-}  # only the first time: LAN access for agents is then managed in Settings → Agents
       OTA_PUBLIC_PORT: ${OTA_PORT:-3232}  # shown in Settings → Firmware upload (inside, it's always 3232)
       CGROUP_PREFIX: ${CGROUP_PREFIX:-pst}
+      # the folder the backups go in, inside /backup (BACKUP_DIR): share/, where setup.sh mounts the share. A folder you
+      # mount yourself: BACKUP_DIR=the folder above it, BACKUP_SUBDIR=its name (empty: BACKUP_DIR itself)
+      BACKUP_DIR: /backup/${BACKUP_SUBDIR-share}
+      BACKUP_HOST_DIR: ${BACKUP_DIR:-/mnt/inspector-watt}/${BACKUP_SUBDIR-share}  # the same folder, as the computer sees it
     volumes:
       - ${DATA_DIR:-./data}:/data:z
       - /sys/fs/cgroup:/host-cgroup:ro  # each service's CPU and memory counters (read only)
@@ -100,6 +104,15 @@ services:
       # Restart and shut down from the app: the api leaves a request in this folder and a helper on the computer acts
       # on it (sudo sh setup.sh power). Until that's set up, the folder is empty and the app shows that command.
       - ${HOST_REQUESTS_DIR:-/run/inspector-watt}:/host-requests:z
+      # Backups to a folder on this computer (Settings → Backups): an NFS share or a USB disk mounted at share/ in
+      # this folder (sudo sh setup.sh share). The folder itself is mounted, not the share in it, so the api starts even
+      # when the NAS is away; rslave lets the share's mount, made later on first use, show up in here.
+      - type: bind
+        source: ${BACKUP_DIR:-/mnt/inspector-watt}
+        target: /backup
+        bind:
+          propagation: rslave
+          create_host_path: true
     depends_on:
       db:
         condition: service_healthy

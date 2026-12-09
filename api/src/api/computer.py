@@ -253,6 +253,7 @@ class Computer:
         self.disk: tuple[int, int] | None = None  # free, total
         self.min_free_bytes: int | None = None
         self.rate_bph: float | None = None
+        self.archivable_bytes: int | None = None  # with the archive on: what could still be archived (archive.py)
 
     # readings ---------------------------------------------------------------------------------------------------
     def tick(self) -> None:
@@ -352,14 +353,18 @@ class Computer:
         self.hot = level
 
     def disk_left(self) -> dict | None:
-        """{free, total, min_free, hours_left, rate_bph, measured}: hours of detail recording left above the margin."""
+        """{free, total, min_free, hours_left, rate_bph, measured, archivable, hours_free}: hours of detail recording left
+        above the margin. With the archive on, hours_left counts what can still be archived (it would make that room
+        before capture stops writing); hours_free is the free disk alone."""
         if not self.disk:
             return None
         free, total = self.disk
         rate = self.rate_bph or DETAIL_BYTES_PER_H
         hours = None if self.min_free_bytes is None else (free - self.min_free_bytes) / rate
-        return {"free": free, "total": total, "min_free": self.min_free_bytes, "hours_left": hours, "rate_bph": rate,
-                "measured": self.rate_bph is not None}
+        more = self.archivable_bytes or 0
+        return {"free": free, "total": total, "min_free": self.min_free_bytes,
+                "hours_left": None if hours is None else hours + more / rate, "hours_free": hours, "rate_bph": rate,
+                "measured": self.rate_bph is not None, "archivable": self.archivable_bytes}
 
     # what to tell ----------------------------------------------------------------------------------------------
     def warnings(self) -> list[dict]:
@@ -381,7 +386,7 @@ class Computer:
         h = self.disk_left()
         if h and h["hours_left"] is not None:
             margin = f"{h['min_free'] / 2**30:g} GB margin"
-            if h["hours_left"] <= 0:
+            if h["hours_free"] <= 0:
                 out.append({"id": "disk_full", "level": "urgent", "chip": "Disk full",
                             "title": f"Less than the {margin} is free: capture stops writing raw data",
                             "detail": f"{h['free'] / 1e9:.1f} GB free. Recordings keep their summaries but lose the detail.",
@@ -391,7 +396,9 @@ class Computer:
                 out.append({"id": "disk_low", "level": "warning", "chip": f"Disk: {left} left",
                             "title": f"About {left} of detail recording left before capture stops writing raw data ({margin})",
                             "detail": f"{h['free'] / 1e9:.1f} GB free, about {h['rate_bph'] / 1e9:.2g} GB per hour of detail recording"
-                                      f"{'' if h['measured'] else ' (estimated)'}.",
+                                      f"{'' if h['measured'] else ' (estimated)'}"
+                                      + (f"; counting the {h['archivable'] / 1e9:.1f} GB that can still be archived"
+                                         if h["archivable"] else "") + ".",
                             "todo": DISK_TODO, "banner": None, "since": None})
         if self.hot and self.temp:
             c = round(self.temp["c"])

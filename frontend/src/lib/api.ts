@@ -1,5 +1,7 @@
 // Typed access to the api service (/api/...) and, through it, the capture service (/api/device/...).
 
+import type { ImportResult } from './bundlewords';
+
 /** A signal an instrument provides; power also says whether it can be switched and its voltage set. */
 export type Provided = { kind: 'serial' | 'bus' | 'pins' | 'current' | 'voltage' | 'power'; id: string; label: string; can_switch?: boolean; can_set?: boolean };
 
@@ -519,8 +521,12 @@ export type SessionDetail = SessionSummary & {
 export type Trace = {
   tier: 'raw' | '10ms' | '1s' | '1m' | '1h' | 'none';
   bucket_s: number;
-  source: 'parquet' | 'live' | 'db' | 'none';
+  source: 'parquet' | 'live' | 'db' | 'none' | 'share';
   raw_available?: boolean;
+  /** An archived recording (archive.py): below 10 ms its minutes come from the share; "away" when it can't be read now. */
+  archived?: boolean;
+  share?: 'ok' | 'away';
+  share_message?: string;
   coverage?: number;
   start_s: number;
   end_s: number;
@@ -708,8 +714,11 @@ export type ModuleInfo = {
   } | null;
   values: Record<string, unknown>;
 };
-export type StorageRow = { id: number; name: string; kind: string; status: string; started_at: string; duration_s: number; raw_bytes: number; raw_files: number; raw_seconds: number; raw_kinds: string[] };
-export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null; raw_bytes: number; min_free_gb: number | null;
+export type StorageRow = { id: number; name: string; kind: string; status: string; started_at: string; duration_s: number; raw_bytes: number; raw_files: number; raw_seconds: number; raw_kinds: string[]; archived: boolean; only_1s: boolean };
+export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null;
+  /** Full-rate files on this computer (an archived recording's are on the share: `archived`). */
+  raw_bytes: number; min_free_gb: number | null;
+  archived: { recordings: number; bytes: number; only_1s: number; on: boolean };
   /** Deleted sessions whose data is still being removed. */
   removing: number; sessions: StorageRow[] };
 export type AgentRequest = {
@@ -830,7 +839,8 @@ export type Resources = {
 
 /** A problem with the computer the tracker runs on that a person has to fix (GET /api/health/computer). */
 export type ComputerWarning = {
-  id: 'undervoltage' | 'undervoltage_seen' | 'disk_full' | 'disk_low' | 'hot' | 'slowed';
+  id: 'undervoltage' | 'undervoltage_seen' | 'disk_full' | 'disk_low' | 'hot' | 'slowed'
+    | 'backup_overdue' | 'backup_share' | 'backup_full' | 'backup_failed';
   level: 'warning' | 'urgent';
   chip: string; title: string; detail: string; todo: string;
   /** Urgent ones: the bold start of the banner under the top bar. */
@@ -838,6 +848,10 @@ export type ComputerWarning = {
   /** Unix time that ends the title ("… since 14:02"). */
   since: number | null;
   last?: number;
+  /** Where its reason and the fix are (the backup warnings: Settings → Backups); none: Settings → Health. */
+  link?: { href: string; label: string };
+  /** The disk warnings: archiving the oldest n recordings would free `bytes` (on: is the archive switched on). */
+  archive?: { on: boolean; n: number; bytes: number } | null;
 };
 export type Computer = {
   machine: { kind: 'pi' | 'x86' | 'other'; model: string; cores: number | null; mem_total: number | null };
@@ -857,6 +871,10 @@ export type Computer = {
   disk: { free: number; total: number; min_free: number | null; hours_left: number | null; rate_bph: number; measured: boolean } | null;
   warnings: ComputerWarning[];
   pi: boolean;
+  /** Backing up to the share, for the Health line (its warnings are in `warnings`). */
+  backup?: { enabled: boolean; phase: BackupPhase; last_good: number | null; failed: { code: string; message: string } | null; bin_days: number;
+    /** The archive switch: a deleted archived recording's bundle goes to the bin too. */
+    archive?: boolean };
 };
 
 /** Can the app restart or shut down the computer (GET /api/computer/power)? */
@@ -877,6 +895,157 @@ export type ComputerPower = {
 };
 
 export class ApiError extends Error {}
+
+/** Upload a recording's zip (exported here or on another install); onSent follows the upload. */
+export function importSession(file: File, onSent: (sent: number, total: number) => void, signal?: AbortSignal): Promise<ImportResult> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/sessions/import');
+    x.setRequestHeader('content-type', 'application/zip');
+    x.upload.onprogress = (e) => onSent(e.loaded, e.lengthComputable ? e.total : file.size);
+    x.onload = () => {
+      let j: { detail?: unknown } | null = null;
+      try {
+        j = JSON.parse(x.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (x.status >= 200 && x.status < 300 && j) resolve(j as ImportResult);
+      else reject(new ApiError(typeof j?.detail === 'string' ? j.detail : `${x.status} ${x.statusText || 'the import failed'}`));
+    };
+    x.onerror = () => reject(new ApiError('the upload was cut off: is the tracker still reachable?'));
+    x.onabort = () => reject(new ApiError('cancelled'));
+    signal?.addEventListener('abort', () => x.abort());
+    x.send(file);
+  });
+}
+
+/** Settings → Backups, the share (GET /api/backups/share). The password itself never comes back. */
+export type ShareKind = 'none' | 'smb' | 'folder';
+export type SmbFields = { server: string; share: string; folder: string; user: string; port: number };
+export type BackupShare = {
+  kind: ShareKind;
+  smb: SmbFields & { password_saved: boolean };
+  /** path: in the api container; host_path: the same folder on the computer (BACKUP_DIR). */
+  folder: { path: string; host_path: string | null };
+  install: { id: string; name: string };
+  /** The saved target, for people: \\server\share\folder, or the folder's path. */
+  where: string | null;
+  /** The top folder on the share ("inspector-watt"), and the command that mounts a folder target. */
+  base: string;
+  setup: string;
+  /** After a save that changed the name: true when this install's folder on the share was renamed with it. */
+  renamed?: boolean | null;
+};
+export type ShareIn = { kind: ShareKind; smb?: SmbFields; password?: string | null; install_name?: string };
+export type ShareStep = { step: 'connect' | 'space' | 'folder' | 'write' | 'read' | 'delete'; ok: boolean; ms: number; code?: string };
+export type ShareInstall = { folder: string; id: string | null; name: string; version: string | null; last_run: string | null; mine: boolean };
+export type ShareTest = {
+  ok: boolean;
+  kind: ShareKind;
+  steps: ShareStep[];
+  where: string | null;
+  folder: string | null;
+  /** SMB: dialect ("3.1.1"), encrypted, signed. A folder: path, fstype, source, same_disk. */
+  info: { dialect?: string; encrypted?: boolean; signed?: boolean; path?: string; fstype?: string | null; source?: string | null; same_disk?: boolean | null } | null;
+  free_bytes: number | null;
+  total_bytes: number | null;
+  write_mb_s: number | null;
+  read_mb_s: number | null;
+  installs: ShareInstall[];
+  error: { code: string; message: string } | null;
+};
+
+/** Settings → Backups, backing up (GET /api/backups). Times are Unix seconds. */
+export type BackupPhase = 'idle' | 'waiting' | 'running';
+export type BackupSchedule = { on: boolean; every: 'daily' | 'weekly' | 'hours'; hours: number; weekday: number; at: string; tz: string };
+export type BackupSettings = {
+  enabled: boolean; enabled_at: number | null; after_recording: boolean; schedule: BackupSchedule; before_update: boolean;
+  bin_days: number; overdue_days: number;
+};
+export type BackupRun = {
+  id: string; started: number; finished: number | null;
+  trigger: 'manual' | 'after_recording' | 'schedule' | 'retry' | 'before_update' | 'before_reboot' | 'before_poweroff' | string;
+  result: 'ok' | 'partial' | 'failed' | null;
+  bytes: number; written: number; small: number; binned: number; expired: number;
+  /** The settings snapshot's folder, or null when the settings hadn't changed. */
+  snapshot: string | null;
+  waited_s: number;
+  errors: { id: number; message: string }[];
+  error: { code: string; message: string } | null;
+};
+export type BackupReport = {
+  settings: BackupSettings;
+  phase: BackupPhase;
+  trigger: string | null;
+  progress: { step?: 'snapshot' | 'bin' | 'small' | 'recordings'; n?: number; of?: number; id?: number; done?: number; total?: number };
+  recording: boolean;
+  next: { at: number; why: 'schedule' | 'after_recording' | 'retry' } | null;
+  last_good: number | null;
+  pending: { recordings: number; bytes: number };
+  share: { free: number; total: number; at: number } | null;
+  runs: BackupRun[];
+  warnings: ComputerWarning[];
+};
+export type BackupSettingsIn = Omit<BackupSettings, 'enabled_at'>;
+
+/** Settings → Backups, the archive (GET /api/archive, archive.py). Sizes in bytes, times Unix seconds. */
+export type ArchiveSettings = { enabled: boolean; enabled_at: number | null; below_gb: number | null; step_down: boolean };
+export type ArchiveSettingsIn = Omit<ArchiveSettings, 'enabled_at'>;
+export type ArchiveOp = 'archive' | 'fetch' | 'step_down';
+export type ArchiveBusy = { op: ArchiveOp; id: number; name: string; step: string; done: number; total: number };
+export type ArchiveLogEntry = { at: number; op: ArchiveOp; id: number; name: string | null; result: 'ok' | 'failed' | 'skipped'; message: string;
+  trigger: 'manual' | 'auto'; bytes: number };
+export type ArchiveReport = {
+  settings: ArchiveSettings;
+  /** Free disk it starts at, and that by default (the space to keep plus 2 GB). */
+  below: number; default_below: number; min_free: number; free: number;
+  busy: ArchiveBusy | null;
+  queue: { op: 'archive' | 'fetch'; id: number }[];
+  archived: { recordings: number; bytes: number; only_1s: number };
+  archivable: { recordings: number; bytes: number };
+  /** Is backup on (then archiving is a rename on the share). */
+  backup: boolean;
+  log: ArchiveLogEntry[];
+};
+export type ArchiveQueued = { queued: number[]; refused: { id: number; why: string }[]; bytes: number };
+/** An archived recording's mark in its config (config.archived). */
+export type ArchivedMark = { at: string; bytes: number; only_1s: boolean | 'started' };
+
+/** Settings → Backups → Restore and import (restore.py). Sizes in bytes, times ISO (job times Unix seconds). */
+export type ShareWhere = 'recordings' | 'archive' | 'bin';
+export type ShareSnapshot = { name: string; at: string; before_update: boolean; why: string | null; app: string | null; schema: string | null; rows: number | null };
+export type ShareCount = { n: number; bytes: number; rows_bytes: number };
+/** An install folder on the share, as Restore and import lists it. */
+export type ShareFolder = ShareInstall & {
+  snapshots: number; newest: ShareSnapshot | null; archive_only: boolean;
+  recordings: ShareCount; archive: ShareCount; bin: ShareCount; unreadable: number;
+};
+export type ShareItem = {
+  where: ShareWhere; name: string; id: number | null; title: string; kind: string | null; started_at: string | null; hours: number;
+  bytes: number; raw_bytes: number; rows_bytes: number; board: import('./bundlewords').ImportBoard | null; deleted_at: string | null;
+  /** a recording with the same start time is on this install */
+  here?: boolean;
+};
+/** What this install has that a full restore would replace (empty: nothing but what every install comes with). */
+export type RestoreHere = {
+  empty: boolean; projects: number; recordings: number; library: number; removing: number; raw_bytes: number;
+  /** room above the space to keep (Settings → Storage) */ free: number; recording: boolean;
+};
+export type ShareFolders = { where: string; base: string; installs: ShareFolder[]; here: RestoreHere; me: { id: string; name: string } };
+export type ShareFolderDetail = ShareFolder & { snapshots_list: ShareSnapshot[]; items: ShareItem[]; unreadable_list: string[]; here: RestoreHere };
+export type RestoreMode = 'everything' | 'settings' | 'missing';
+export type RestoreItemNote = { name: string; where: ShareWhere; title: string; message: string | null };
+export type RestoreJob = {
+  id: string; kind: 'restore' | 'import'; mode: RestoreMode | 'import'; folder: string; snapshot: string | null; replace: boolean;
+  started: number; finished: number | null; result: null | 'ok' | 'partial' | 'stopped' | 'failed'; error: string | null; stop: boolean;
+  step: null | 'clearing' | 'settings' | 'recordings'; settings: { tables: Record<string, number>; to_scratch: number; app: string | null } | null;
+  taken_over: boolean; cleared: boolean; n: number; done: number; failed: RestoreItemNote[]; skipped: RestoreItemNote[];
+  total_bytes: number; done_bytes: number; archived: number;
+  progress: { step?: string; name?: string; where?: ShareWhere; done?: number; total?: number; waiting?: boolean };
+};
+export type RestoreState = { job: RestoreJob | null; running: boolean; here?: RestoreHere };
+export type RestoreIn = { folder: string; mode: RestoreMode; snapshot?: string | null; confirm?: string | null };
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, {
@@ -928,6 +1097,8 @@ export const api = {
   session: (id: number) => req<SessionDetail>('GET', `/api/sessions/${id}`),
   patchSession: (id: number, patch: { name?: string; notes?: string }) => req<SessionSummary>('PATCH', `/api/sessions/${id}`, patch),
   deleteSession: (id: number) => req<{ deleted: number }>('DELETE', `/api/sessions/${id}`),
+  /** The recording as one zip file (a plain link: the browser downloads it and shows the progress). */
+  exportHref: (id: number) => `/api/sessions/${id}/export`,
   trace: (id: number, start: number, end: number, points: number) =>
     req<Trace>('GET', `/api/sessions/${id}/trace?start_s=${start}&end_s=${end}&points=${points}`),
   sessionStats: (id: number, start?: number, end?: number) =>
@@ -1004,6 +1175,27 @@ export const api = {
   /** The tracker's voltage limit: the UI asks for a confirmation first; the api refuses it to agents. */
   setMaxVoltage: (mv: number) => req<Measurement>('PUT', '/api/measurement/max-voltage', { max_voltage_mv: mv }),
   storage: () => req<Storage>('GET', '/api/storage'),
+  backupShare: () => req<BackupShare>('GET', '/api/backups/share'),
+  saveBackupShare: (body: ShareIn) => req<BackupShare>('PUT', '/api/backups/share', body),
+  forgetSharePassword: () => req<BackupShare>('DELETE', '/api/backups/share/password'),
+  /** Test the form as it is (not saved), or the saved target without a body. */
+  testBackupShare: (body?: ShareIn) => req<ShareTest>('POST', '/api/backups/share/test', body),
+  backups: () => req<BackupReport>('GET', '/api/backups'),
+  saveBackupSettings: (body: BackupSettingsIn) => req<BackupReport>('PUT', '/api/backups/settings', body),
+  backUpNow: () => req<{ requested: boolean }>('POST', '/api/backups/run'),
+  archive: () => req<ArchiveReport>('GET', '/api/archive'),
+  saveArchiveSettings: (body: ArchiveSettingsIn) => req<ArchiveReport>('PUT', '/api/archive/settings', body),
+  archiveSessions: (ids: number[]) => req<ArchiveQueued>('POST', '/api/archive/sessions', { ids }),
+  archiveOldest: (n: number) => req<ArchiveQueued>('POST', '/api/archive/oldest', { n }),
+  fetchBack: (id: number) => req<{ queued: number[] }>('POST', `/api/sessions/${id}/fetch-back`),
+  keepSession: (id: number, keep: boolean) => req<{ id: number; keep: boolean }>('PUT', `/api/sessions/${id}/keep`, { keep }),
+  restoreState: () => req<RestoreState>('GET', '/api/restore'),
+  shareInstalls: () => req<ShareFolders>('GET', '/api/restore/installs'),
+  shareInstall: (folder: string) => req<ShareFolderDetail>('GET', `/api/restore/installs/${encodeURIComponent(folder)}`),
+  restore: (body: RestoreIn) => req<RestoreState>('POST', '/api/restore', body),
+  importFromShare: (folder: string, items: { where: ShareWhere; name: string }[]) => req<RestoreState>('POST', '/api/restore/import', { folder, items }),
+  stopRestore: () => req<RestoreState>('POST', '/api/restore/stop'),
+  goOnRestore: () => req<RestoreState>('POST', '/api/restore/go-on'),
   setup: () => req<Setup>('GET', '/api/setup'),
   setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
   setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),

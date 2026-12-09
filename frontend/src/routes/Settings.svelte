@@ -2,6 +2,7 @@
   // Settings: the bench and the system, one section at a time (#/settings/<section>), picked from the list on the left
   // (a dropdown on phones). It opens on Measurement & safety. What projects pick from is in the Library.
   import AgentsSection from '../components/settings/AgentsSection.svelte';
+  import BackupsSection from '../components/settings/BackupsSection.svelte';
   import FirmwareSection from '../components/settings/FirmwareSection.svelte';
   import InstrumentsSection from '../components/settings/InstrumentsSection.svelte';
   import HealthSection from '../components/settings/HealthSection.svelte';
@@ -21,6 +22,7 @@
     ] },
     { label: 'System', sections: [
       { id: 'storage', label: 'Storage', hint: 'Disk space and data per session' },
+      { id: 'backups', label: 'Backups', hint: 'Where backups and the archive go' },
       { id: 'agents', label: 'Agents (MCP)', hint: 'Connect AI agents, hardware control' },
       { id: 'health', label: 'System health', hint: 'Services, instruments, live buffer' },
     ] },
@@ -54,6 +56,7 @@
       {:else if current === 'instruments'}<InstrumentsSection {item} />
       {:else if current === 'modules'}<ModulesSection />
       {:else if current === 'storage'}<StorageSection />
+      {:else if current === 'backups'}<BackupsSection />
       {:else if current === 'agents'}<AgentsSection />
       {:else if current === 'health'}<HealthSection />
       {:else}<MeasurementSection />{/if}

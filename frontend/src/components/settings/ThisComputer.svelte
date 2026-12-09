@@ -3,6 +3,7 @@
   // CPU, temperature, memory and disk, with what to do where something needs you. Rows it can't read say so.
   import { computer } from '../../lib/computer.svelte';
   import { hhmm, hhmmss, roughly } from '../../lib/computerwords';
+  import { healthLine } from '../../lib/backupwords';
   import { hostPower } from '../../lib/hostpower.svelte';
 
   $effect(() => computer.ensure());
@@ -80,6 +81,11 @@
       out.push({ k: 'Disk', v: NOT, state: 'off' });
     }
     if (!c.pi) out.push(...(power.length ? power : [{ k: 'Power', v: NOT, state: 'off' as State }]));
+    // the one Health line for backups: the warnings themselves are chips in the top bar
+    const b = healthLine(c.backup);
+    const bw = c.warnings.find((w) => w.id.startsWith('backup_'));
+    out.push({ k: 'Backups', v: bw ? `${bw.title.toLowerCase()}` : b.text, state: bw ? 'warn' : b.state,
+               hint: bw ? `${bw.todo}` : b.state === 'off' ? 'switch them on in Settings → Backups' : undefined });
     return out;
   });
 </script>

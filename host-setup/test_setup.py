@@ -454,5 +454,183 @@ esac""")
         self.assertEqual(secret.read_text()[:8], "poweroff")  # the link is gone, what it pointed at isn't
 
 
+SHARE_UNIT = "mnt-inspector\\x2dwatt-share"
+
+
+@unittest.skipUnless(os.environ.get("THROWAWAY") == "1" and os.path.exists("/.dockerenv"),
+                     "only in a throwaway container (THROWAWAY=1): Harness clears /etc/udev")
+class ShareTest(Harness):
+    """setup.sh share: the systemd units that mount an NFS share or a USB disk for the app's backups. Against a temp
+    root (IW_ROOT), with a made-up systemctl, systemd-tmpfiles and blkid, so nothing is ever mounted."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "root"
+        self.root.mkdir()
+        self.units = self.root / "etc/systemd/system"
+        self.enabled = self.tmp / "enabled"
+        self.stub("systemctl", f"""echo "$@" >> {self.calls}
+case "$1" in
+  get-default) echo graphical.target ;;
+  is-enabled) [ -e {self.enabled} ] ;;
+  enable) touch {self.enabled} ;;
+  disable) rm -f {self.enabled} ;;
+esac""")
+        self.stub("systemd-tmpfiles", "true")
+        self.fstype = self.tmp / "fstype"  # what blkid says the disk is; no file: no such disk
+        self.stub("blkid", f'[ -f {self.fstype} ] || exit 2; cat {self.fstype}')
+        self.env = {"IW_ROOT": str(self.root), "IW_SELINUX": "0"}
+
+    def run_sh(self, *args, ok=True, env=None, **kw):
+        return self.sh(*args, ok=ok, env={**self.env, **(env or {})}, **kw)
+
+    def mount_unit(self):
+        return (self.units / f"{SHARE_UNIT}.mount").read_text()
+
+    def automount_unit(self):
+        return (self.units / f"{SHARE_UNIT}.automount").read_text()
+
+    def asked_env(self, answer, *args):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(shutil.which(SHELL), [SHELL, SCRIPT, *args],
+                      {"PATH": f"{self.bin}:{os.environ['PATH']}", **self.env})
+        out = b""
+        sent = False
+        while True:
+            try:
+                got = os.read(fd, 4096)
+            except OSError:
+                break
+            if not got:
+                break
+            out += got
+            if not sent and b"[y/N]" in out:
+                os.write(fd, answer.encode() + b"\n")
+                sent = True
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), out.decode()
+
+    def test_nfs_says_what_it_does_asks_and_does_it(self):
+        code, out = self.asked_env("y", "share", "nfs", "nas.local:/export/backups")
+        self.assertEqual(code, 0, out)
+        for what in (f"{SHARE_UNIT}.mount", "nas.local:/export/backups", "/mnt/inspector-watt/share", "nofail",
+                     "30 s timeout", "all_squash,anonuid=1000,anongid=1000", "BACKUP_DIR", "Nothing is downloaded",
+                     "Undo: sudo sh setup.sh share remove"):
+            self.assertIn(what, out)
+        self.assertLess(out.index("This will:"), out.index("[y/N]"))
+        m = self.mount_unit()
+        self.assertIn("What=nas.local:/export/backups\nWhere=/mnt/inspector-watt/share\nType=nfs\n", m)
+        self.assertIn("Options=nofail,noatime,_netdev,soft,timeo=150,retrans=3\n", m)
+        self.assertIn("TimeoutSec=30\n", m)
+        self.assertIn("After=network-online.target", m)
+        a = self.automount_unit()
+        self.assertIn("[Automount]\nWhere=/mnt/inspector-watt/share\nTimeoutIdleSec=300\n", a)
+        self.assertIn("WantedBy=remote-fs.target", a)
+        self.assertEqual(self.udev(), ["daemon-reload", f"enable --now {SHARE_UNIT}.automount"])
+        self.assertTrue((self.root / "mnt/inspector-watt/share").is_dir())
+        self.assertEqual(oct((self.root / "mnt/inspector-watt").stat().st_mode & 0o777), "0o755")
+        self.assertEqual(sorted(p.name for p in self.units.iterdir()),
+                         [f"{SHARE_UNIT}.automount", f"{SHARE_UNIT}.mount"])  # no temporary file left
+
+    def test_anything_but_yes_changes_nothing(self):
+        for answer in ("", "n", "nee"):
+            code, _ = self.asked_env(answer, "share", "nfs", "nas.local:/export/backups")
+            self.assertEqual(code, 1)
+            self.assertFalse(self.units.exists())
+
+    def test_dry_run_and_without_root(self):
+        self.assertIn("This will:", self.run_sh("share", "nfs", "nas:/x", "--dry-run"))
+        self.assertFalse(self.units.exists())
+        self.assertIn("needs root", self.run_sh("share", "nfs", "nas:/x", "--yes", ok=False, user=1234))
+
+    def test_bad_nfs_shares(self):
+        for src in ("nas", "nas:", ":/x", "nas:/x;rm -rf /", "nas:/a b", "nas:x", "$(id):/x", "nas://x"):
+            self.assertIn("not an NFS share", self.run_sh("share", "nfs", src, "--yes", ok=False), src)
+        self.assertIn("what to mount", self.run_sh("share", "--yes", ok=False))
+        self.assertIn("which one", self.run_sh("share", "nfs", "--yes", ok=False))
+        self.assertIn("not smb", self.run_sh("share", "smb", "x", "--yes", ok=False))
+        self.assertIn("too many words", self.run_sh("share", "nfs", "nas:/x", "more", ok=False))
+        self.assertIn("too many words", self.run_sh("share", "remove", "x", ok=False))
+        self.assertFalse(self.units.exists())
+
+    def test_usb_exfat_belongs_to_the_apps_user(self):
+        self.fstype.write_text("exfat\n")
+        out = self.run_sh("share", "usb", "LABEL=BACKUP", "--yes", env={"SUDO_UID": "1001", "SUDO_GID": "1002"})
+        self.assertIn("USB disk LABEL=BACKUP (exfat)", out)
+        self.assertIn("mind the supply", out)
+        m = self.mount_unit()
+        self.assertIn("What=/dev/disk/by-label/BACKUP\n", m)
+        self.assertIn("Type=exfat\n", m)
+        self.assertIn("Options=nofail,noatime,uid=1001,gid=1002,umask=0077,x-systemd.device-timeout=10s\n", m)
+        self.assertIn("WantedBy=local-fs.target", self.automount_unit())
+        self.assertIn("put UID=1001 and GID=1002 in .env", out)
+
+    def test_usb_ext4_gets_a_folder_of_the_apps_own(self):
+        self.fstype.write_text("ext4\n")
+        out = self.run_sh("share", "usb", "UUID=0a1b-2c3d", "--yes")
+        self.assertIn("make the folder inspector-watt on the disk", out)
+        m = self.mount_unit()
+        self.assertIn("What=/dev/disk/by-uuid/0a1b-2c3d\n", m)
+        self.assertIn("Options=nofail,noatime,x-systemd.device-timeout=10s\n", m)  # no uid= on ext4: it would fail
+        d = self.root / "mnt/inspector-watt/share/inspector-watt"
+        self.assertTrue(d.is_dir())
+        self.assertEqual((d.stat().st_uid, d.stat().st_gid), (1000, 1000))
+
+    def test_usb_that_isnt_there_or_cant_be_used(self):
+        self.assertIn("plug it in first", self.run_sh("share", "usb", "LABEL=BACKUP", "--yes", ok=False))
+        self.fstype.write_text("iso9660\n")
+        self.assertIn("use a disk with", self.run_sh("share", "usb", "LABEL=BACKUP", "--yes", ok=False))
+        for src in ("BACKUP", "LABEL=", "LABEL=a b", "LABEL=../x", "UUID=$(id)"):
+            self.run_sh("share", "usb", src, "--yes", ok=False)
+        self.assertFalse(self.units.exists())
+
+    def test_selinux_lets_the_container_in(self):
+        out = self.run_sh("share", "nfs", "nas:/x", "--yes", env={"IW_SELINUX": "1"})
+        self.assertIn("SELinux", out)
+        self.assertIn(",context=system_u:object_r:container_file_t:s0\n", self.mount_unit())
+
+    def test_again_does_nothing_and_another_replaces(self):
+        self.run_sh("share", "nfs", "nas:/x", "--yes")
+        self.calls.unlink()
+        self.assertIn("nothing to do", self.run_sh("share", "nfs", "nas:/x"))  # it doesn't even ask
+        self.assertEqual(self.udev(), [f"is-enabled --quiet {SHARE_UNIT}.automount"])
+        out = self.run_sh("share", "nfs", "nas:/y", "--yes")
+        self.assertIn("replaces the share set up before: nfs nas:/x", out)
+        self.assertIn("What=nas:/y\n", self.mount_unit())
+        self.assertIn(f"stop {SHARE_UNIT}.automount {SHARE_UNIT}.mount", self.udev())
+
+    def test_it_never_overwrites_a_unit_of_yours(self):
+        self.units.mkdir(parents=True)
+        (self.units / f"{SHARE_UNIT}.mount").write_text("[Mount]\nWhat=mine\n")
+        self.assertIn("wasn't written by setup.sh", self.run_sh("share", "nfs", "nas:/x", "--yes", ok=False))
+        self.assertIn("wasn't written by setup.sh", self.run_sh("share", "remove", "--yes", ok=False))
+        self.assertEqual((self.units / f"{SHARE_UNIT}.mount").read_text(), "[Mount]\nWhat=mine\n")
+
+    def test_remove(self):
+        self.assertIn("nothing to do", self.run_sh("share", "remove"))
+        self.run_sh("share", "nfs", "nas:/x", "--yes")
+        self.calls.unlink()
+        out = self.run_sh("share", "remove", "--yes")
+        self.assertIn("The files on the share or disk stay", out)
+        self.assertEqual(self.udev(), [f"disable --now {SHARE_UNIT}.automount", f"stop {SHARE_UNIT}.mount",
+                                       "daemon-reload"])
+        self.assertEqual(list(self.units.iterdir()), [])
+        self.assertFalse((self.root / "mnt/inspector-watt/share").exists())
+
+    def test_print_share_changes_nothing(self):
+        self.assertIn("nothing set up yet", self.run_sh("print", "share", ok=False))
+        out = self.run_sh("print", "share", "nfs", "nas:/x")
+        self.assertIn(f"==> /etc/systemd/system/{SHARE_UNIT}.mount", out)
+        self.assertIn("What=nas:/x", out)
+        self.assertFalse(self.units.exists())
+        self.run_sh("share", "nfs", "nas:/x", "--yes")
+        self.assertIn("What=nas:/x", self.run_sh("print", "share"))
+
+    def test_check_says_whats_mounted(self):
+        self.assertIn("no backup share mounted here", self.run_sh("check"))
+        self.run_sh("share", "nfs", "nas:/x", "--yes")
+        self.assertIn("nfs nas:/x at /mnt/inspector-watt/share", self.run_sh("check"))
+
+
 if __name__ == "__main__":
     unittest.main()

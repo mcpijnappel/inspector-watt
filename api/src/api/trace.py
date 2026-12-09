@@ -2,7 +2,8 @@
 
 Sources, finest first: raw Parquet (10 us) -> rollup_10ms -> rollup_1s -> rollup_1m -> rollup_1h.
 For a running session, the newest minutes come from the capture service's RAM buffer instead
-(the current raw segment isn't written to disk yet).
+(the current raw segment isn't written to disk yet). For an archived one (archive.py) the raw Parquet is read from its
+bundle on the share, one minute file at a time; one that dropped its 10 ms summary starts at 1 s.
 """
 
 from __future__ import annotations
@@ -26,14 +27,21 @@ TIERS = [  # (name, bucket seconds, table, time column)
 MAX_RAW_SAMPLES = 5_000_000  # 50 s; beyond that the 10 ms tier is used anyway
 
 
-def pick_tier(span_s: float, points: int):
-    """Coarsest DB tier whose bucket is still <= the wanted bucket width (None = raw is needed)."""
+def pick_tier(span_s: float, points: int, finest: float = 0.0):
+    """Coarsest DB tier whose bucket is still <= the wanted bucket width (None = raw is needed). `finest`: no tier with
+    a smaller bucket (1.0 for an archived recording that kept only its 1 s summary)."""
     want = span_s / points
     best = None
     for tier in TIERS:
-        if tier[1] <= want:
+        if tier[1] <= want and tier[1] >= finest:
             best = tier
     return best
+
+
+def finest_tier(session: dict):
+    """The finest summary a recording has: 1 s for an archived one that dropped its 10 ms summary (archive.py)."""
+    a = (session.get("config") or {}).get("archived")
+    return TIERS[1] if a and a.get("only_1s") else TIERS[0]
 
 
 @functools.lru_cache(maxsize=64)
@@ -113,21 +121,25 @@ async def raw_from_files(conn, data_dir: Path, session_id: int, i0: int, i1: int
         path = data_dir / seg["path"]
         if not path.exists():
             continue
-        f = _parquet(path)
-        groups, offsets = [], []
-        first = seg["start_idx"]
-        for g in range(f.metadata.num_row_groups):
-            n = f.metadata.row_group(g).num_rows
-            if first < i1 and first + n > i0:
-                groups.append(g)
-                offsets.append(first)
-            first += n
-        if not groups:
-            continue
-        t = f.read_row_groups(groups, columns=["current_a"])
-        cur = t.column("current_a").to_numpy()
-        start = offsets[0]  # the groups are contiguous
-        a, b = max(i0, start), min(i1, start + len(cur))
-        out[a - i0:b - i0] = cur[a - start:b - start]
-        covered[a - i0:b - i0] = True
+        read_range(_parquet(path), seg["start_idx"], i0, i1, out, covered)
     return out, float(covered.mean()) if len(covered) else 0.0
+
+
+def read_range(f: pq.ParquetFile, first: int, i0: int, i1: int, out: np.ndarray, covered: np.ndarray) -> None:
+    """The samples of one full-rate file (its first sample is `first`) that fall in [i0, i1), into out/covered. Only
+    the row groups (1 s each) that overlap are read and decompressed: from a share (archive.py) too."""
+    groups, offsets = [], []
+    for g in range(f.metadata.num_row_groups):
+        n = f.metadata.row_group(g).num_rows
+        if first < i1 and first + n > i0:
+            groups.append(g)
+            offsets.append(first)
+        first += n
+    if not groups:
+        return
+    t = f.read_row_groups(groups, columns=["current_a"])
+    cur = t.column("current_a").to_numpy()
+    start = offsets[0]  # the groups are contiguous
+    a, b = max(i0, start), min(i1, start + len(cur))
+    out[a - i0:b - i0] = cur[a - start:b - start]
+    covered[a - i0:b - i0] = True

@@ -52,6 +52,7 @@ class Deps:
     machine_kind: Callable[[], str]  # "pi" | "x86" | "other"
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    before: Callable[[str], Awaitable[Any]] | None = None  # e.g. a settings snapshot to the backup share (never raises)
 
 
 def machine_name(kind: str) -> str:
@@ -162,6 +163,8 @@ class HostPower:
                 out["board_off"] = False
             if not out["board_off"]:
                 log.warning("%s: couldn't switch the board's power off; going on", body.action)
+        if self.d.before is not None:
+            await self.d.before(body.action)
         self._write(body.action)
         if not await self._taken():
             raise HTTPException(503, f"{name[0].upper()}{name[1:]} didn't take the request: is the helper running? "

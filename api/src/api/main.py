@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import bisect
 import logging
 import math
@@ -11,6 +12,7 @@ import os
 import secrets
 import shutil
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,19 +21,21 @@ import httpx
 import psycopg
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
+from . import bundle
 from . import chips as chip_library
 from . import controllers as controller_library
 from .busnames import fold_repeats, name_session_bus
 from .clocktimes import wall_of
-from .migrate import migrate
+from .migrate import migrate, pending as pending_migrations
 from .removal import Removal
 from .resources import Resources
-from .computer import Computer, Marker
+from .computer import DISK_WARN_H, Computer, Marker
 from . import ota
 from . import pins as pin_map
 from . import projects
@@ -41,7 +45,7 @@ from .agents import AgentAccess
 from .phases import (SWITCHED, compile_wake, cycle_json, find_cycles, log_coverage, mark_switched, match_counts, mix_current, mix_parts,
                      phase_rows, phase_stats, sleep_rule, snap_time, type_instances, type_kind, type_summary, type_views)
 from .signals import CURRENT as CURRENT_SIGNAL, has_current, words
-from .trace import MAX_RAW_SAMPLES, SAMPLE_PERIOD_S, TIERS, bin_samples, db_trace, pick_tier, raw_from_files
+from .trace import MAX_RAW_SAMPLES, SAMPLE_PERIOD_S, TIERS, bin_samples, db_trace, finest_tier, pick_tier, raw_from_files
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@db/tracker")
 CAPTURE_URL = os.environ.get("CAPTURE_URL", "http://capture:8100")
@@ -60,6 +64,10 @@ capture = httpx.AsyncClient(base_url=CAPTURE_URL, timeout=10)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=60)
+    shutil.rmtree(DATA_DIR / "bundles", ignore_errors=True)  # an export, import or backup a restart cut off
+    if (todo := await pending_migrations(pool)):  # before an update: the settings to the share first (when ticked)
+        log.info("%d migration(s) to run: %s", len(todo), ", ".join(todo))
+        await backup_runner.before("before_update")
     await migrate(pool)
     await seed_mcp()
     await setup_api.load()
@@ -78,7 +86,14 @@ async def lifespan(app: FastAPI):
     watcher = asyncio.create_task(watch_computer())
     streams_push = asyncio.create_task(push_streams_when_up())
     remover = asyncio.create_task(removal.run())
+    backing_up = asyncio.create_task(backup_runner.run())
+    archiving = asyncio.create_task(archiver.run())
+    await restorer.resume()
     yield
+    if restorer.task is not None:
+        restorer.task.cancel()
+    archiving.cancel()
+    backing_up.cancel()
     sampler.cancel()
     watcher.cancel()
     remover.cancel()
@@ -162,13 +177,20 @@ computer = Computer(data_dir=str(DATA_DIR))
 computer_marks = Marker(lambda sql, params=None: q_one(sql, params), Jsonb)
 
 
-async def computer_disk_inputs() -> None:
-    """Capture's disk margin, and how fast recent recordings wrote detail data (bytes per hour of recording)."""
+async def min_free_bytes() -> int:
+    """Capture's disk margin: the free space it keeps (Settings → Storage), in bytes."""
     cap = await capture_get("/settings")
     gb = (cap or {}).get("min_free_gb")
     if gb is None:
         gb = (await get_setting_value("capture") or {}).get("min_free_gb", 10.0)
-    computer.min_free_bytes = int(float(gb) * 2**30)
+    return int(float(gb) * 2**30)
+
+
+async def computer_disk_inputs() -> None:
+    """Capture's disk margin, how fast recent recordings wrote detail data (bytes per hour of recording), and with the
+    archive on, how much could still be archived (it counts in the hours left)."""
+    computer.min_free_bytes = await min_free_bytes()
+    computer.archivable_bytes = (await archiver.archivable())[1] if await archiver.enabled() else None
     r = await q_one("""SELECT sum(bytes)::float8 AS b, sum(n_samples)::float8 AS n FROM (
                          SELECT bytes, n_samples FROM raw_segments WHERE kind = 'detail' ORDER BY id DESC LIMIT 500) r""")
     if r and r["n"] and r["n"] * SAMPLE_PERIOD_S >= 300:
@@ -200,7 +222,27 @@ async def watch_computer() -> None:
 async def health_computer():
     """The computer the tracker runs on: power (a Pi), CPU clock and heat throttling, temperature, memory, disk, and
     the warnings that need a person (a better supply, air, disk space), each with what to do."""
-    return computer.report()
+    rep = computer.report()
+    b = await backup_runner.health()  # the backup warnings ride along: the top bar shows them all as chips
+    warnings = rep["warnings"]
+    if any(w["id"] in ("disk_low", "disk_full") for w in warnings):
+        act = await disk_action(rep["disk"])
+        warnings = [{**w, "archive": act} if w["id"] in ("disk_low", "disk_full") else w for w in warnings]
+    on = await archiver.enabled()
+    return {**rep, "warnings": warnings + b["warnings"], "backup": {**b, "archive": on}}
+
+
+async def disk_action(disk: dict | None) -> dict | None:
+    """Next to the disk warning: "Archive the oldest N recordings (frees about X GB)", N enough to clear it (or all
+    that can go). With the archive off it says so (the page links to Settings → Backups)."""
+    if not disk:
+        return None
+    can = archive.oldest(await archiver.recs())
+    if not can:
+        return None
+    need = disk["min_free"] + DISK_WARN_H * disk["rate_bph"] - disk["free"] if disk.get("min_free") is not None else 0
+    pick = archive.oldest(can, need=max(1, int(need)))
+    return {"on": await archiver.enabled(), "n": len(pick), "bytes": sum(r.raw_bytes for r in pick)}
 
 
 @app.get("/api/health")
@@ -427,8 +469,64 @@ async def delete_session(sid: int):
 
 async def remove_session(sid: int) -> None:
     """A session for good: no list shows it from here on; its rows (summaries, logs, events, bus messages) and its files
-    are removed in the background (removal.py)."""
+    are removed in the background (removal.py). Its bundle on the backup share moves to the bin."""
     await removal.remove(sid)
+    backup_runner.deleted(sid)
+
+
+# export and import of one recording as a bundle (bundle.py, docs/bundle.md) ---------------------------------
+RECORDING_RUNS = "a recording is running: export and import wait until it has stopped"
+import_lock = asyncio.Lock()  # exports and imports on their way are in DATA_DIR/bundles
+
+
+@app.get("/api/sessions/{sid}/export")
+async def export_session(sid: int):
+    """The recording as one zip file, streamed: its full-rate files straight from disk, then its rows."""
+    s = await get_session(sid)
+    if s["status"] == "running" or await recording():
+        raise HTTPException(409, RECORDING_RUNS)
+    if (s.get("config") or {}).get("archived"):
+        raise HTTPException(409, "Its full-rate files are on the share: Fetch back all first.")
+    ex = await bundle.prepare(pool, DATA_DIR, sid, DATA_DIR / "bundles" / f"export-{uuid.uuid4().hex}")
+    return StreamingResponse(bundle.zip_stream(pool, DATA_DIR, ex), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{bundle.file_name(s)}"'})
+
+
+@app.post("/api/sessions/import")
+async def import_session(request: Request):
+    """A recording exported from this or another install (the zip as the request body). It gets a new session id; its
+    project, revision and board are matched by name, else it goes under Scratch."""
+    if await recording():
+        raise HTTPException(409, RECORDING_RUNS)
+    if restorer.busy():
+        raise HTTPException(409, "a restore or import from the share is running: try again when it's done")
+    if import_lock.locked():
+        raise HTTPException(409, "another import is running: try again when it's done")
+    size = int(request.headers.get("content-length") or 0)
+    cap = await capture_get("/settings")
+    keep_gb = (cap if isinstance(cap, dict) else {}).get("min_free_gb")
+    keep = int((10 if keep_gb is None else float(keep_gb)) * 2**30)
+    free = shutil.disk_usage(DATA_DIR).free
+    if free - size * 3 // 2 < keep:  # the upload, and the database rows it becomes
+        raise HTTPException(507, f"not enough free disk: {size / 2**30:.1f} GB to import, {max(0, free - keep) / 2**30:.1f} GB "
+                                 "free above what the app keeps free (Settings → Storage)")
+    async with import_lock:
+        work = DATA_DIR / "bundles" / f"import-{uuid.uuid4().hex}"
+        work.mkdir(parents=True)
+        try:
+            with open(work / "upload.zip", "wb") as f:
+                async for chunk in request.stream():
+                    await asyncio.to_thread(f.write, chunk)
+            try:
+                out = await bundle.import_zip(pool, DATA_DIR, work / "upload.zip", work)
+            except bundle.BundleError as e:
+                raise HTTPException(422, str(e))
+        finally:
+            await asyncio.to_thread(shutil.rmtree, work, True)
+    s = await get_session(out["id"])
+    log.info("session %d imported (%s, from session %s of app %s)", out["id"], out["placed"],
+             s["config"]["imported"].get("session"), (out.get("from_app") or {}).get("version"))
+    return {**out, **{k: s[k] for k in ("project_id", "project_name", "revision_name", "controller_name")}}
 
 
 # data -----------------------------------------------------------------------------------------------------
@@ -464,25 +562,36 @@ async def trace(sid: int, start_s: float | None = None, end_s: float | None = No
     if not has_current(s):
         return {"tier": "none", "bucket_s": (b - a) / points, "x": [], "min": [], "max": [], "mean": [], "source": "none",
                 "start_s": a, "end_s": b}
-    tier = pick_tier(b - a, points)
-    if tier is None:  # finer than 10 ms per bucket: raw data
+    finest = finest_tier(s)
+    tier = pick_tier(b - a, points, finest[1])
+    archived = (s.get("config") or {}).get("archived")
+    extra: dict = {"archived": True, "share": "ok"} if archived else {}
+    if tier is None:  # finer than the finest summary per bucket: raw data
         i0, i1 = math.floor(a / SAMPLE_PERIOD_S), math.ceil(b / SAMPLE_PERIOD_S)
         live = await live_window(s, i0, i1, points)
         if live:
             return {**live, "start_s": a, "end_s": b}
         if i1 - i0 <= MAX_RAW_SAMPLES:
-            async with pool.connection() as conn:
-                cur, coverage = await raw_from_files(conn, DATA_DIR, sid, i0, i1)
+            cur, coverage, source = None, 0.0, "parquet"
+            if archived:  # the minutes in view, straight from the share (archive.py): nothing is kept here
+                try:
+                    cur, coverage = await archiver.read_raw(s, i0, i1)
+                    source = "share"
+                except archive.ShareAway as e:
+                    extra = {**extra, "share": "away", "share_message": e.message}
+            else:
+                async with pool.connection() as conn:
+                    cur, coverage = await raw_from_files(conn, DATA_DIR, sid, i0, i1)
             if coverage > 0.5:
-                return {**bin_samples(i0, cur, points), "source": "parquet", "coverage": coverage,
-                        "start_s": a, "end_s": b}
-        tier = TIERS[0]  # no raw stored here (e.g. deep sleep in a soak session): best summary we have
+                return {**bin_samples(i0, cur, points), "source": source, "coverage": coverage,
+                        "start_s": a, "end_s": b, **extra}
+        tier = finest  # no raw stored here (e.g. deep sleep in a soak session): best summary we have
         async with pool.connection() as conn:
             out = await db_trace(conn, s, tier, a, b, points)
-        return {**out, "source": "db", "raw_available": False, "start_s": a, "end_s": b}
+        return {**out, "source": "db", "raw_available": False, "start_s": a, "end_s": b, **extra}
     async with pool.connection() as conn:
         out = await db_trace(conn, s, tier, a, b, points)
-    return {**out, "source": "db", "start_s": a, "end_s": b}
+    return {**out, "source": "db", "start_s": a, "end_s": b, **extra}
 
 
 async def live_s0(s: dict) -> tuple[int, dict] | None:
@@ -1423,7 +1532,7 @@ async def get_setting(key: str):
 
 
 # Settings with their own endpoints (validated, pushed to capture / the MCP server).
-OWN_ENDPOINT = {"bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
+OWN_ENDPOINT = {"backup": "/api/backups/settings", "backup_target": "/api/backups/share", "install": "/api/backups/share", "bench": "/api/bench", "clips": "/api/bench/wiring/moved", "capture": "/api/measurement", "mcp": "/api/mcp", "flash": "/api/flash/boards/{id}/token",
                 "streams": "/api/projects/{id} (streams)", "instruments": "/api/setup"}
 
 
@@ -1506,15 +1615,20 @@ async def storage():
     rows = await q_all("""
         SELECT s.id, s.name, s.kind, s.status, s.started_at, s.n_samples * s.sample_period_s AS duration_s,
                coalesce(sum(r.bytes), 0)::bigint AS raw_bytes, count(r.session_id) AS raw_files,
+               s.config ? 'archived' AS archived, coalesce(s.config -> 'archived' -> 'only_1s' = 'true'::jsonb, false) AS only_1s,
                coalesce(sum(r.n_samples), 0)::bigint * s.sample_period_s AS raw_seconds,
                array_remove(array_agg(DISTINCT r.kind), NULL) AS raw_kinds
         FROM sessions s LEFT JOIN raw_segments r ON r.session_id = s.id
         GROUP BY s.id ORDER BY raw_bytes DESC, s.id DESC""")
+    here = [r for r in rows if not r["archived"]]
+    gone = [r for r in rows if r["archived"]]
     cap = await capture_get("/settings")
     return {
         "disk": {"total_bytes": du.total, "free_bytes": du.free, "used_bytes": du.used},
         "database_bytes": db["bytes"] if db else None,
-        "raw_bytes": sum(r["raw_bytes"] for r in rows),
+        "raw_bytes": sum(r["raw_bytes"] for r in here),  # on this computer: an archived one's are on the share
+        "archived": {"recordings": len(gone), "bytes": sum(r["raw_bytes"] for r in gone),
+                     "only_1s": sum(1 for r in gone if r["only_1s"]), "on": await archiver.enabled()},
         "min_free_gb": (cap or {}).get("min_free_gb"),
         "removing": await removal.waiting(),  # deleted sessions whose data isn't all gone yet
         "sessions": rows,
@@ -1728,6 +1842,7 @@ async def start_session(request: Request):
     """Start via the capture service, then link the board on the bench (project, revision, controller, and in
     config.bench what applied, in config.firmware what the tracker last flashed on it)."""
     body = await request.json()
+    no_restore_running()
     b = await need_bench()
     body["buses"] = await recorded_buses()
     try:
@@ -1915,6 +2030,7 @@ async def link_session(sid: int, b: dict) -> None:
 async def save_buffer(request: Request):
     """Keep a piece of the live buffer as a session (capture's save-buffer), linked to the board on the bench like a
     recording; refused with nothing on the bench."""
+    no_restore_running()
     b = await need_bench()
     try:
         r = await capture.post("/sessions/save-buffer", json=await request.json())
@@ -2237,9 +2353,43 @@ async def forward(request: Request, path: str) -> Response:
 
 
 # modules (modules/<name>/: the logic analyzer, …) -----------------------------------------------------------
-from . import hostpower, modules, setup  # noqa: E402 (they need the helpers above)
+from . import archive, backuprun, backups, hostpower, modules, restore, setup  # noqa: E402 (they need the helpers above)
 
-host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"]))
+host_power = hostpower.setup(app, hostpower.Deps(capture, lambda: computer.machine["kind"],
+                                                 before=lambda action: backup_runner.before(f"before_{action}")))
+backup_share = backups.setup(app, backups.Deps(lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),
+                                               lambda: computer.machine["kind"], DATA_DIR,
+                                               Path(os.environ.get("BACKUP_DIR", "/backup")), bundle.APP_VERSION,
+                                               os.environ.get("BACKUP_HOST_DIR")))
+backup_runner = backuprun.setup(app, backuprun.Deps(lambda: pool, DATA_DIR, backup_share, lambda k: get_setting_value(k),
+                                                    lambda k, v: save_setting(k, v), lambda: recording()))
+archiver = archive.setup(app, archive.Deps(lambda: pool, DATA_DIR, backup_runner, lambda k: get_setting_value(k),
+                                           lambda k, v: save_setting(k, v), lambda: recording(), lambda: min_free_bytes()))
+
+
+async def after_settings_restored() -> None:
+    """A restore put back the settings tables (restore.py): what the api keeps of them, and what capture and the bench
+    were told, again (as at the api's start)."""
+    await setup_api.load()
+    await seed_mcp()
+    await chip_library.seed(q_one, Jsonb)
+    await controller_library.seed(q_one, Jsonb)
+    cap = await get_setting_value("capture")
+    if isinstance(cap, dict) and cap:
+        with contextlib.suppress(Exception):
+            await apply_capture_settings(cap)
+    with contextlib.suppress(Exception):
+        await setup_api.push()
+        await push_bench(await active_bench())
+
+
+restorer = restore.setup(app, restore.Deps(lambda: pool, DATA_DIR, backup_share, backup_runner, archiver, removal,
+                                           lambda: recording(), lambda: min_free_bytes(), after_settings_restored))
+
+
+def no_restore_running() -> None:
+    if restorer.busy():
+        raise HTTPException(409, restore.RECORDING_WAITS)
 
 module_api = modules.setup(app, capture, get_setting_value, save_setting, streams=lambda: resolved_streams())
 setup_api = setup.Setup(app, setup.Deps(capture, lambda k: get_setting_value(k), lambda k, v: save_setting(k, v),

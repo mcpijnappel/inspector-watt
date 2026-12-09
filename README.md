@@ -126,6 +126,14 @@ are published for amd64 and arm64. (To change the code, see [Development](#devel
      helper with two systemd units: the app leaves a request in `/run/inspector-watt`, the helper takes it and runs
      `systemctl poweroff` or `reboot`. The containers get no extra rights. A Raspberry Pi then never has to be
      unplugged while it writes. `sudo sh setup.sh power remove` undoes it; `sh setup.sh print power` shows what it writes.
+   - **Backups to an NFS share or a USB disk** (optional; a network share over SMB is set up in the app instead, with
+     nothing to install): `sudo sh setup.sh share nfs SERVER:/PATH`, or `sudo sh setup.sh share usb LABEL=NAME` (or
+     `UUID=…`, as `lsblk -f` shows). It writes a systemd mount and automount with `nofail` and a 30 s timeout: the share
+     is mounted at `/mnt/inspector-watt/share` the first time the app looks in it (again after the NAS was away), and
+     the app gets `/mnt/inspector-watt` (`BACKUP_DIR`). The app writes as user id 1000 (`UID`): export the NFS folder
+     to this computer with `all_squash,anonuid=1000,anongid=1000` (or let a NAS user with that id own it). A FAT or
+     exFAT disk is mounted as that user; on ext4 it makes a folder `inspector-watt` of that user's.
+     `sudo sh setup.sh share remove` undoes it (the files stay); `sh setup.sh print share nfs …` shows what it writes.
 
 4. **Start** it:
    ```
@@ -214,6 +222,12 @@ name kinds of cycles.
 
 **Battery life** uses the real mix of wake-ups, with what-ifs: another sleep time, a phase left out, a
 type every N wakes, or another battery.
+
+**Export and import.** **Export** on a session's page (or the download icon in the Sessions list) downloads the whole
+recording as one `.zip`: its full-rate files, summaries, logs, bus messages, events, and the names of its project,
+revision and board. **Import…** in the Sessions list adds such a file to this tracker or another one, under a new
+number, with the project, revision and board of the same names (else under Scratch). Neither runs during a recording.
+The format is in [Recording bundle](docs/bundle.md).
 
 ### Compare
 
@@ -315,6 +329,21 @@ The gear icon in the top bar:
 - **Firmware upload:** uploads, a token per board, the build setup.
 - **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
+- **Backups:** where backups and the archive go: a network share (SMB: server, share, folder, user, password) or a
+  folder on this computer (an NFS share or USB disk, `sudo sh setup.sh share`). **Test** writes, reads and deletes a
+  test file there and shows the SMB version, encryption, free space and speed. The app speaks SMB itself (SMB3 only,
+  encrypted when the NAS offers it), so nothing is mounted for it. Give it a NAS user that can only reach that folder.
+  The password is kept in `data/secrets/` (only the app's user may read it), never in the database, never shown again
+  and never logged. Every install writes only in its own folder `inspector-watt/<its name>/` on the share (with an
+  `install.json` that says whose it is), never in another install's; it may read any of them.
+  **Back up to the share** (a switch) writes a settings snapshot and one bundle per recording (`docs/bundle.md`),
+  after each recording, on a schedule, before an update or a restart, and with **Back up now**. It waits while a
+  recording runs, never takes Scratch recordings, and keeps a deleted recording's copy in the share's bin for a day (to undo it).
+  **Last runs** shows each run, and problems show as chips in the top bar. **Archive when the disk runs low** (its
+  own switch, with or without backup) moves the oldest recordings' full-rate files to the share when free space drops
+  below a set amount; their summaries, logs and phases stay, and zooming below 10 ms reads from the share. Also by
+  hand (a recording's page, ticked rows in Sessions, next to the disk warning), and **Fetch back all**. Never the
+  running recording, Scratch, or one pinned to stay. How it works: `docs/backups.md`.
 - **Agents (MCP):** see below.
 - **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
   counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
@@ -537,11 +566,40 @@ Two things hold your data: the **database** (Docker volume `inspector-watt_pgdat
 
 ```
 ./dc exec -T db pg_dump -U tracker -Fc tracker > backup-$(date +%F).dump   # database, a few minutes at most
-rsync -a data/ /path/to/backup/data/                                       # full-rate files
+rsync -a --exclude secrets/ data/ /path/to/backup/data/                    # full-rate files
 ```
+`data/secrets/` holds the SMB password of Settings → Backups: leave it out, and type it again after a restore.
+With **Settings → Backups** on, the settings and every recording (not Scratch) are on the share already
+(`docs/backups.md`); the `pg_dump` above is still the one to make before an update that changes the database.
 `pg_dump` warns about "circular foreign-key constraints" in TimescaleDB's own tables; that's expected.
 
+### Restore from the backup share
+
+With **Settings → Backups** on, a new install (a fresh Pi, a new SD card) gets everything back from the share:
+
+1. [Install](#install) steps 1–3: Docker, the compose file and `setup.sh`, and `sudo sh setup.sh`.
+2. For an NFS share or a USB disk, connect it as before (an SMB share needs nothing here):
+   ```
+   sudo sh setup.sh share nfs SERVER:/PATH
+   ```
+3. Start it, and open **http://localhost:8080**:
+   ```
+   docker compose up -d
+   ```
+4. **Settings → Backups:** pick the same share, type its login, Save and Test. The install name doesn't matter: the
+   restore gives this install the old one's.
+5. **Restore and import → Read the share**, then **Restore…** next to the old install's folder → **Everything** →
+   **Restore**. Settings come first, then the recordings: whole ones from `recordings/`, archived ones as archived.
+   It goes on by itself after a restart; recordings can start again once it's done.
+6. Check Settings › Instruments (an adapter that's kept by its USB socket has to be picked again).
+
+It also rolls the settings back (**Settings only**), brings back what's missing, and imports single recordings from
+any install's folder, also one deleted today. See `docs/backups.md`, "Restore and import".
+
 ### Move to another machine, or restore a backup
+
+To move just a few recordings, export them and import them on the other tracker (see [Sessions](#sessions-phases-and-cycles)).
+With backups to a share, [Restore from the backup share](#restore-from-the-backup-share) does all of it. Without:
 
 1. On the new machine: [Install](#install) steps 1–3. Copy `.env` (it holds settings and the first MCP
    token) and the `data/` folder over.
@@ -751,6 +809,7 @@ each project's log speed in its Hardware tab.
 | `IMAGE_TAG` | latest | published image version for `./dc pull` (`sim` in `sim.env`) |
 | `DB_PASSWORD`, `LOG_LEVEL`, `UID`, `GID` | tracker, INFO, 1000, 1000 | |
 | `HOST_REQUESTS_DIR` | `/run/inspector-watt` | where the api leaves a restart / shut down request for the helper (`setup.sh power`); the simulator uses a folder of its own |
+| `BACKUP_DIR`, `BACKUP_SUBDIR` | `/mnt/inspector-watt`, `share` | backups to a folder on this computer: `BACKUP_DIR` is given to the api, the backups go in its `BACKUP_SUBDIR` (where `setup.sh share` mounts the share; empty: `BACKUP_DIR` itself). The folder is mounted rather than the share in it, so the app starts while the NAS is away |
 
 ### api (port 8000, on this machine; `/api/...` through the web port)
 
@@ -758,6 +817,8 @@ each project's log speed in its Hardware tab.
 |---|---|
 | `GET /api/sessions`, `GET /api/sessions/{id}` | list / details (duration, charge, average current, data size) |
 | `PATCH`, `DELETE /api/sessions/{id}` | rename / notes, delete (at once from every list; its rows and files go in the background) |
+| `GET /api/sessions/{id}/export` | the recording as one zip ([format](docs/bundle.md)), streamed |
+| `POST /api/sessions/import` | a zip from export as the body: a new session, by its project, revision and board names (else Scratch) |
 | `POST /api/sessions`, `POST /api/sessions/stop` | start / stop recording (forwarded to capture) |
 | `GET /api/sessions/{id}/trace?start_s=&end_s=&points=` | min/max/mean; source picked automatically (full-rate files, live buffer, or summaries) |
 | `GET /api/sessions/{id}/stats?start_s=&end_s=` | mean current, charge, wake statistics |
@@ -780,6 +841,9 @@ each project's log speed in its Hardware tab.
 | `GET /api/record/signals` | what a recording started now would store: `meter` (ready, offline, none), `signals`, `recorded` in words |
 | `GET /api/live/cycles` | the phases and cycles in the live buffer, from the main log and the bench project's rules |
 | `/api/measurement`, `/api/storage`, `/api/mcp`, `/api/health` | the Settings pages |
+| `GET`, `PUT /api/backups/share`, `DELETE …/password`, `POST …/test`, `GET /api/backups/installs` | Settings › Backups: the target (`kind`: none, smb, folder; the password is write-only), this install's name and id, Test, the install folders on the share. Not for agents |
+| `GET /api/backups`, `PUT /api/backups/settings`, `POST /api/backups/run` | Settings › Backups: backing up (`phase` idle, waiting, running; `progress`; `next`; `pending`; the last `runs`; `warnings`), the switch and its ticks, Back up now. The warnings also come with `/api/health/computer`. Changing or starting them: not for agents |
+| `GET /api/restore`, `GET /api/restore/installs`, `GET …/installs/{folder}`, `POST /api/restore`, `POST /api/restore/import`, `POST …/stop`, `POST …/go-on` | Settings › Backups › Restore and import: the job (`result` null while it runs; `here`: what this install has), the install folders with counts and sizes, one folder's snapshots and recordings (`here`: one with that start time is here), Restore… (`mode` everything, settings, missing; `confirm`: the folder's name on an install that isn't empty), Import… (`items`: `where` and `name`), Stop after this one, Go on. Refused with `X-PST-Client: mcp` |
 | `GET /api/computer/power`, `POST` `{"action": "poweroff" \| "reboot", "stop_recording"}` | restart or shut down the computer: is the helper set up (`ready`, else the `setup` command), a running recording, a flash; the request stops the recording, switches the board's power off, then asks the helper. Not for agents |
 | `/api/device/...` | the capture API below |
 
