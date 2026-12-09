@@ -36,7 +36,7 @@ Through the browser the folder travels as **one zip file**:
  "format": "inspector-watt-recording",
  "version": 1,
  "app": {"version": "1.2.3", "git": "5514de5...", "schema": "025_pins"},
- "install": null,
+ "install": {"id": "3f0c…", "name": "pi"},
  "written_at": "2026-12-07T21:04:11+00:00",
  "session": {"id": 12, "name": "Soak 24 h", "started_at": "2026-12-03T14:02:00.5+00:00", "...": "..."},
  "board": {"project": "Weather node", "scratch": false, "revision": "Rev B", "controller": "XIAO 1"},
@@ -52,7 +52,7 @@ Through the browser the folder travels as **one zip file**:
 | `format` | Always `inspector-watt-recording`. |
 | `version` | The format version, an integer. This document is version 1. |
 | `app` | The Inspector Watt that wrote it: its version and commit (set when CI builds the image; `dev` and `null` for local builds) and its newest database migration. |
-| `install` | The install that wrote it. `null` until installs have an id (the backups to a share add one). |
+| `install` | The install that wrote it: its id and name (its folder on a backup share, Settings → Backups). `null` when that install never opened Settings → Backups, and in bundles from before it. |
 | `session` | The recording's row of `sessions`, as Postgres turns it into JSON (`to_jsonb`). `id` is its number there. `project_id`, `revision_id` and `controller_id` are left out: ids mean nothing on another install. |
 | `board` | The names of its project, revision and controller, or `null` when it has none. `scratch` is true for the built-in Scratch project, whatever it's called. A name is `null` when the recording has no revision or controller. |
 | `tables` | For each table: its file and how many rows it has. |

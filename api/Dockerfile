@@ -5,6 +5,8 @@ COPY pyproject.toml ./
 COPY src ./src
 
 FROM base AS test
+# a throwaway Samba server: test_share.py starts it on a high port to test the SMB target for real (test image only)
+RUN apt-get update && apt-get install -y --no-install-recommends samba && rm -rf /var/lib/apt/lists/*
 RUN pip install ".[test]"
 COPY tests ./tests
 CMD ["pytest", "-q"]

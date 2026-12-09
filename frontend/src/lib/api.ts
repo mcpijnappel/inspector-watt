@@ -904,6 +904,42 @@ export function importSession(file: File, onSent: (sent: number, total: number) 
   });
 }
 
+/** Settings → Backups, the share (GET /api/backups/share). The password itself never comes back. */
+export type ShareKind = 'none' | 'smb' | 'folder';
+export type SmbFields = { server: string; share: string; folder: string; user: string; port: number };
+export type BackupShare = {
+  kind: ShareKind;
+  smb: SmbFields & { password_saved: boolean };
+  /** path: in the api container; host_path: the same folder on the computer (BACKUP_DIR). */
+  folder: { path: string; host_path: string | null };
+  install: { id: string; name: string };
+  /** The saved target, for people: \\server\share\folder, or the folder's path. */
+  where: string | null;
+  /** The top folder on the share ("inspector-watt"), and the command that mounts a folder target. */
+  base: string;
+  setup: string;
+  /** After a save that changed the name: true when this install's folder on the share was renamed with it. */
+  renamed?: boolean | null;
+};
+export type ShareIn = { kind: ShareKind; smb?: SmbFields; password?: string | null; install_name?: string };
+export type ShareStep = { step: 'connect' | 'space' | 'folder' | 'write' | 'read' | 'delete'; ok: boolean; ms: number; code?: string };
+export type ShareInstall = { folder: string; id: string | null; name: string; version: string | null; last_run: string | null; mine: boolean };
+export type ShareTest = {
+  ok: boolean;
+  kind: ShareKind;
+  steps: ShareStep[];
+  where: string | null;
+  folder: string | null;
+  /** SMB: dialect ("3.1.1"), encrypted, signed. A folder: path, fstype, source, same_disk. */
+  info: { dialect?: string; encrypted?: boolean; signed?: boolean; path?: string; fstype?: string | null; source?: string | null; same_disk?: boolean | null } | null;
+  free_bytes: number | null;
+  total_bytes: number | null;
+  write_mb_s: number | null;
+  read_mb_s: number | null;
+  installs: ShareInstall[];
+  error: { code: string; message: string } | null;
+};
+
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, {
     method,
@@ -1032,6 +1068,11 @@ export const api = {
   /** The tracker's voltage limit: the UI asks for a confirmation first; the api refuses it to agents. */
   setMaxVoltage: (mv: number) => req<Measurement>('PUT', '/api/measurement/max-voltage', { max_voltage_mv: mv }),
   storage: () => req<Storage>('GET', '/api/storage'),
+  backupShare: () => req<BackupShare>('GET', '/api/backups/share'),
+  saveBackupShare: (body: ShareIn) => req<BackupShare>('PUT', '/api/backups/share', body),
+  forgetSharePassword: () => req<BackupShare>('DELETE', '/api/backups/share/password'),
+  /** Test the form as it is (not saved), or the saved target without a body. */
+  testBackupShare: (body?: ShareIn) => req<ShareTest>('POST', '/api/backups/share/test', body),
   setup: () => req<Setup>('GET', '/api/setup'),
   setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
   setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),
