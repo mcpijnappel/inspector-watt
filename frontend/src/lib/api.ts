@@ -832,7 +832,8 @@ export type Resources = {
 
 /** A problem with the computer the tracker runs on that a person has to fix (GET /api/health/computer). */
 export type ComputerWarning = {
-  id: 'undervoltage' | 'undervoltage_seen' | 'disk_full' | 'disk_low' | 'hot' | 'slowed';
+  id: 'undervoltage' | 'undervoltage_seen' | 'disk_full' | 'disk_low' | 'hot' | 'slowed'
+    | 'backup_overdue' | 'backup_share' | 'backup_full' | 'backup_failed';
   level: 'warning' | 'urgent';
   chip: string; title: string; detail: string; todo: string;
   /** Urgent ones: the bold start of the banner under the top bar. */
@@ -840,6 +841,8 @@ export type ComputerWarning = {
   /** Unix time that ends the title ("… since 14:02"). */
   since: number | null;
   last?: number;
+  /** Where its reason and the fix are (the backup warnings: Settings → Backups); none: Settings → Health. */
+  link?: { href: string; label: string };
 };
 export type Computer = {
   machine: { kind: 'pi' | 'x86' | 'other'; model: string; cores: number | null; mem_total: number | null };
@@ -859,6 +862,8 @@ export type Computer = {
   disk: { free: number; total: number; min_free: number | null; hours_left: number | null; rate_bph: number; measured: boolean } | null;
   warnings: ComputerWarning[];
   pi: boolean;
+  /** Backing up to the share, for the Health line (its warnings are in `warnings`). */
+  backup?: { enabled: boolean; phase: BackupPhase; last_good: number | null; failed: { code: string; message: string } | null; bin_days: number };
 };
 
 /** Can the app restart or shut down the computer (GET /api/computer/power)? */
@@ -939,6 +944,39 @@ export type ShareTest = {
   installs: ShareInstall[];
   error: { code: string; message: string } | null;
 };
+
+/** Settings → Backups, backing up (GET /api/backups). Times are Unix seconds. */
+export type BackupPhase = 'idle' | 'waiting' | 'running';
+export type BackupSchedule = { on: boolean; every: 'daily' | 'weekly' | 'hours'; hours: number; weekday: number; at: string; tz: string };
+export type BackupSettings = {
+  enabled: boolean; enabled_at: number | null; after_recording: boolean; schedule: BackupSchedule; before_update: boolean;
+  bin_days: number; overdue_days: number;
+};
+export type BackupRun = {
+  id: string; started: number; finished: number | null;
+  trigger: 'manual' | 'after_recording' | 'schedule' | 'retry' | 'before_update' | 'before_reboot' | 'before_poweroff' | string;
+  result: 'ok' | 'partial' | 'failed' | null;
+  bytes: number; written: number; small: number; binned: number; expired: number;
+  /** The settings snapshot's folder, or null when the settings hadn't changed. */
+  snapshot: string | null;
+  waited_s: number;
+  errors: { id: number; message: string }[];
+  error: { code: string; message: string } | null;
+};
+export type BackupReport = {
+  settings: BackupSettings;
+  phase: BackupPhase;
+  trigger: string | null;
+  progress: { step?: 'snapshot' | 'bin' | 'small' | 'recordings'; n?: number; of?: number; id?: number; done?: number; total?: number };
+  recording: boolean;
+  next: { at: number; why: 'schedule' | 'after_recording' | 'retry' } | null;
+  last_good: number | null;
+  pending: { recordings: number; bytes: number };
+  share: { free: number; total: number; at: number } | null;
+  runs: BackupRun[];
+  warnings: ComputerWarning[];
+};
+export type BackupSettingsIn = Omit<BackupSettings, 'enabled_at'>;
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, {
@@ -1073,6 +1111,9 @@ export const api = {
   forgetSharePassword: () => req<BackupShare>('DELETE', '/api/backups/share/password'),
   /** Test the form as it is (not saved), or the saved target without a body. */
   testBackupShare: (body?: ShareIn) => req<ShareTest>('POST', '/api/backups/share/test', body),
+  backups: () => req<BackupReport>('GET', '/api/backups'),
+  saveBackupSettings: (body: BackupSettingsIn) => req<BackupReport>('PUT', '/api/backups/settings', body),
+  backUpNow: () => req<{ requested: boolean }>('POST', '/api/backups/run'),
   setup: () => req<Setup>('GET', '/api/setup'),
   setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
   setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),

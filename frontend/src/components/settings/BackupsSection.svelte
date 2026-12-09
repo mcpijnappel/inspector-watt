@@ -1,10 +1,13 @@
 <script lang="ts">
   // Settings → Backups: where backups and the archive go (#29). This part is the share: a network share the app speaks
   // SMB to, or a folder on this computer (an NFS share or USB disk mounted by setup.sh share), this install's name
-  // (its folder there), and Test. Backing up and archiving themselves come later, as cards below this one.
+  // (its folder there), and Test. Above it: how the last backup went and Back up now (BackupStatus); below it: the
+  // backup switch and its ticks, and the last runs (BackupPlan). Archive comes later, as a card of its own.
   import { api, type BackupShare, type ShareKind, type ShareTest, type SmbFields } from '../../lib/api';
   import { NAME_RE, otherInstalls, stepLines, testNotes, wherePreview } from '../../lib/sharewords';
   import Command from '../instruments/Command.svelte';
+  import BackupPlan from './BackupPlan.svelte';
+  import BackupStatus from './BackupStatus.svelte';
   import SectionHead from './SectionHead.svelte';
 
   let saved = $state<BackupShare | null>(null);
@@ -122,9 +125,10 @@
 </script>
 
 <div class="s-section">
-  <SectionHead title="Backups" intro="Where backups and the archive go: a network share, or a folder on this computer." />
+  <SectionHead title="Backups" intro="Where backups and the archive go, a network share or a folder on this computer, and when backups run." />
   {#if error}<div class="s-banner" role="alert">{error}</div>{/if}
   {#if saved}
+    <BackupStatus shareSet={saved.kind !== 'none'} />
     <form class="panel s-card" onsubmit={save}>
       <h3 class="s-label">Share</h3>
       <div class="seg" role="group" aria-label="Where backups go">
@@ -225,6 +229,7 @@
         </details>
       {/if}
     </form>
+    <BackupPlan shareSet={saved.kind !== 'none'} />
   {:else if !error}<p class="faint">Loading…</p>{/if}
 </div>
 

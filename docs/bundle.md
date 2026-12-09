@@ -6,7 +6,7 @@ its rows from the database, and the names of the project, revision and board it 
 - **Export** (Session page, or the download icon in the Sessions list) downloads it as one `.zip` file.
 - **Import** (Sessions list header) uploads such a file into this install as a new recording.
 
-Backups to a network share will store each recording as the same bundle, as a folder. The code is
+Backups to a share store each recording as the same bundle, as a folder (`docs/backups.md`). The code is
 `api/src/api/bundle.py`.
 
 ## Layout
@@ -59,6 +59,7 @@ Through the browser the folder travels as **one zip file**:
 | `raw_missing` | Full-rate files the recording lists but that weren't on the disk when it was exported. They are left out, with their rows. |
 | `bytes` | The total size of `files`. |
 | `files` | Every file of the bundle except `manifest.json`: path, size in bytes, SHA-256 in hex. |
+| `updated_at` | Only in a backup on a share whose small part was written again (the recording was renamed or moved, or got new events): when. `written_at` stays when the bundle was first written. |
 
 ## rows/
 

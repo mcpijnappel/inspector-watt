@@ -131,7 +131,7 @@
           <span class="wwhat">{warningTitle(w)}</span>
           <span class="wdetail">{warningDetail(w)}</span>
           <span class="wdo"><b>What to do:</b> {w.todo}</span>
-          <a class="wlink" href="#/settings/health" onclick={() => (warnOpen = null)}>Settings → Health → This computer</a>
+          <a class="wlink" href={w.link?.href ?? '#/settings/health'} onclick={() => (warnOpen = null)}>{w.link?.label ?? 'Settings → Health → This computer'}</a>
         </div>
       {/if}
     </div>
@@ -191,6 +191,7 @@
     {#if id.startsWith('undervoltage')}<path d="M13 2 4 14h7l-1 8 9-12h-7z"></path>
     {:else if id === 'hot'}<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path>
     {:else if id === 'slowed'}<path d="M12 14l4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path>
+    {:else if id.startsWith('backup')}<path d="M7 18a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4 4 0 0 1 0 8z"></path><path d="M12 11v5M10 14l2 2 2-2"></path>
     {:else if id.startsWith('disk')}<path d="M22 12H2"></path><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><path d="M6 16h.01M10 16h.01"></path>
     {:else}<path d="M12 9v4M12 17h.01"></path><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path>{/if}
   </svg>
