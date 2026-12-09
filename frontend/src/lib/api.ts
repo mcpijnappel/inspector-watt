@@ -521,8 +521,12 @@ export type SessionDetail = SessionSummary & {
 export type Trace = {
   tier: 'raw' | '10ms' | '1s' | '1m' | '1h' | 'none';
   bucket_s: number;
-  source: 'parquet' | 'live' | 'db' | 'none';
+  source: 'parquet' | 'live' | 'db' | 'none' | 'share';
   raw_available?: boolean;
+  /** An archived recording (archive.py): below 10 ms its minutes come from the share; "away" when it can't be read now. */
+  archived?: boolean;
+  share?: 'ok' | 'away';
+  share_message?: string;
   coverage?: number;
   start_s: number;
   end_s: number;
@@ -710,8 +714,11 @@ export type ModuleInfo = {
   } | null;
   values: Record<string, unknown>;
 };
-export type StorageRow = { id: number; name: string; kind: string; status: string; started_at: string; duration_s: number; raw_bytes: number; raw_files: number; raw_seconds: number; raw_kinds: string[] };
-export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null; raw_bytes: number; min_free_gb: number | null;
+export type StorageRow = { id: number; name: string; kind: string; status: string; started_at: string; duration_s: number; raw_bytes: number; raw_files: number; raw_seconds: number; raw_kinds: string[]; archived: boolean; only_1s: boolean };
+export type Storage = { disk: { total_bytes: number; free_bytes: number; used_bytes: number }; database_bytes: number | null;
+  /** Full-rate files on this computer (an archived recording's are on the share: `archived`). */
+  raw_bytes: number; min_free_gb: number | null;
+  archived: { recordings: number; bytes: number; only_1s: number; on: boolean };
   /** Deleted sessions whose data is still being removed. */
   removing: number; sessions: StorageRow[] };
 export type AgentRequest = {
@@ -843,6 +850,8 @@ export type ComputerWarning = {
   last?: number;
   /** Where its reason and the fix are (the backup warnings: Settings → Backups); none: Settings → Health. */
   link?: { href: string; label: string };
+  /** The disk warnings: archiving the oldest n recordings would free `bytes` (on: is the archive switched on). */
+  archive?: { on: boolean; n: number; bytes: number } | null;
 };
 export type Computer = {
   machine: { kind: 'pi' | 'x86' | 'other'; model: string; cores: number | null; mem_total: number | null };
@@ -863,7 +872,9 @@ export type Computer = {
   warnings: ComputerWarning[];
   pi: boolean;
   /** Backing up to the share, for the Health line (its warnings are in `warnings`). */
-  backup?: { enabled: boolean; phase: BackupPhase; last_good: number | null; failed: { code: string; message: string } | null; bin_days: number };
+  backup?: { enabled: boolean; phase: BackupPhase; last_good: number | null; failed: { code: string; message: string } | null; bin_days: number;
+    /** The archive switch: a deleted archived recording's bundle goes to the bin too. */
+    archive?: boolean };
 };
 
 /** Can the app restart or shut down the computer (GET /api/computer/power)? */
@@ -977,6 +988,29 @@ export type BackupReport = {
   warnings: ComputerWarning[];
 };
 export type BackupSettingsIn = Omit<BackupSettings, 'enabled_at'>;
+
+/** Settings → Backups, the archive (GET /api/archive, archive.py). Sizes in bytes, times Unix seconds. */
+export type ArchiveSettings = { enabled: boolean; enabled_at: number | null; below_gb: number | null; step_down: boolean };
+export type ArchiveSettingsIn = Omit<ArchiveSettings, 'enabled_at'>;
+export type ArchiveOp = 'archive' | 'fetch' | 'step_down';
+export type ArchiveBusy = { op: ArchiveOp; id: number; name: string; step: string; done: number; total: number };
+export type ArchiveLogEntry = { at: number; op: ArchiveOp; id: number; name: string | null; result: 'ok' | 'failed' | 'skipped'; message: string;
+  trigger: 'manual' | 'auto'; bytes: number };
+export type ArchiveReport = {
+  settings: ArchiveSettings;
+  /** Free disk it starts at, and that by default (the space to keep plus 2 GB). */
+  below: number; default_below: number; min_free: number; free: number;
+  busy: ArchiveBusy | null;
+  queue: { op: 'archive' | 'fetch'; id: number }[];
+  archived: { recordings: number; bytes: number; only_1s: number };
+  archivable: { recordings: number; bytes: number };
+  /** Is backup on (then archiving is a rename on the share). */
+  backup: boolean;
+  log: ArchiveLogEntry[];
+};
+export type ArchiveQueued = { queued: number[]; refused: { id: number; why: string }[]; bytes: number };
+/** An archived recording's mark in its config (config.archived). */
+export type ArchivedMark = { at: string; bytes: number; only_1s: boolean | 'started' };
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, {
@@ -1114,6 +1148,12 @@ export const api = {
   backups: () => req<BackupReport>('GET', '/api/backups'),
   saveBackupSettings: (body: BackupSettingsIn) => req<BackupReport>('PUT', '/api/backups/settings', body),
   backUpNow: () => req<{ requested: boolean }>('POST', '/api/backups/run'),
+  archive: () => req<ArchiveReport>('GET', '/api/archive'),
+  saveArchiveSettings: (body: ArchiveSettingsIn) => req<ArchiveReport>('PUT', '/api/archive/settings', body),
+  archiveSessions: (ids: number[]) => req<ArchiveQueued>('POST', '/api/archive/sessions', { ids }),
+  archiveOldest: (n: number) => req<ArchiveQueued>('POST', '/api/archive/oldest', { n }),
+  fetchBack: (id: number) => req<{ queued: number[] }>('POST', `/api/sessions/${id}/fetch-back`),
+  keepSession: (id: number, keep: boolean) => req<{ id: number; keep: boolean }>('PUT', `/api/sessions/${id}/keep`, { keep }),
   setup: () => req<Setup>('GET', '/api/setup'),
   setInstrument: (id: string, change: { on_bench?: boolean; port?: string | null }) => req<Setup>('PUT', `/api/setup/${id}`, change),
   setSetupSteps: (id: string, done: string[]) => req<Setup>('PUT', `/api/setup/${id}/steps`, { done }),

@@ -15,7 +15,8 @@ inspector-watt/
     install.json                         id, name, version, last run
     settings/<time>/                     a settings snapshot (the last 10)
     settings/<time>-before-update/       one from before each update (all kept)
-    recordings/<id>/                     a recording's bundle
+    recordings/<id>/                     a recording's bundle (a backup: this computer has it too)
+    archive/<id>/                        an archived recording's bundle (the only copy of its full-rate files)
     bin/<id>-<time>/                     a recording deleted on this computer, at <time>
 ```
 
@@ -80,3 +81,66 @@ Chips in the top bar, and the Backups line in Settings → Health:
 next run checks the share's own listing: bundles that are there are kept (their small part is written again).
 
 The manual `pg_dump` before a database change (README, Backup) stays as it is.
+
+# The archive
+
+The archive makes room on this computer: a recording's full-rate files leave it, and the share keeps them. It's its
+own switch in Settings → Backups, and works with backup on or off. The code is `api/src/api/archive.py`.
+
+## What stays on this computer
+
+The recording's row, its events, phases, logs, bus messages and its 10 ms, 1 s, 1 min and 1 h summaries. So the
+overview, zooming to 10 ms, finding phases again and Compare keep working. Only the full-rate files go (about 99 % of a
+detail recording).
+
+- **Zooming below 10 ms** reads the minutes in view straight from the share (a bundle's files are a minute each, and
+  only their 1 s row groups in view are read): a second or two per view, nothing kept here. While the share is away
+  the chart says so and shows the 10 ms summary; the rest of the page works as ever.
+- Phase edges that snap to the current use the full-rate files: on an archived recording they stay where the log put
+  them. Exact statistics over a short range use the summaries.
+- **Export** waits until it's fetched back.
+
+## When
+
+- **By itself,** only when the free disk drops below a set amount (default: the free space to keep in Settings →
+  Storage, plus 2 GB). The oldest recordings go first, until the disk is 1 GB above that amount again.
+- **By hand:** Archive on a recording's page, Archive for the recordings ticked in the Sessions list, and "Archive the
+  oldest N recordings" next to the disk warning. With the switch off these say so and point to Settings → Backups.
+- **Never** the running recording, Scratch (it never goes to the share), or one marked **Keep on this computer** (the
+  pin in the Sessions list).
+
+The disk warning's hours left count what can still be archived.
+
+## How
+
+- **Backup on,** recording backed up: its bundle moves from `recordings/` to `archive/` (a rename), after a check that
+  every file is there at its size.
+- **Otherwise** its bundle is written into `archive/`, then every file is read back and checked against its SHA-256,
+  and only then are the files here deleted.
+- An archived recording carries `archived` in its session's `config` (when, how much, and whether it kept only its
+  1 s summary). Its `raw_segments` rows stay: they say which files it had.
+- **Never slows a recording:** a rename on the share and deleting files here may run while one records. Writing a
+  bundle waits until it has ended (the automatic pass leaves those for then), and so does Fetch back.
+
+## Still low with everything archived
+
+With the tick on (default), the oldest archived recordings that ended more than a day ago drop their 10 ms summary and
+keep the 1 s one (about 4.3 MB an hour less each). Their 10 ms rows are replaced an hour at a time by one row a second
+holding the same minimum, maximum, sum, count and logic: exactly what the 1 s summary is made of. So whenever the 1 s
+summary is refreshed (TimescaleDB's policy covers only the last 6 hours, but an import or a refresh by hand covers
+more), it comes out the same, and so do the 1 min and 1 h ones. Such a recording's chart starts at 1 s buckets.
+
+The database keeps the room it freed for its own new rows instead of giving it back to the disk, so after a step-down
+the next one waits until the free disk has dropped further.
+
+## Fetch back all
+
+Copies the recording's full-rate files back from the share, checking each against its SHA-256, and its 10 ms summary
+when it had dropped it. It needs that much free above the space to keep, and waits while a recording runs. With backup
+on its bundle moves back to `recordings/`; with backup off it stays in `archive/`, so archiving it again only deletes
+the files here.
+
+## Deleting an archived recording
+
+Its bundle moves to `bin/` like any other, also with backup off (the archive then empties the bin's old entries
+itself). An archived recording moved to Scratch keeps its bundle in `archive/`: it's the only copy of its files.

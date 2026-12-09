@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArchiveOldest from './ArchiveOldest.svelte';
   import { api } from '../lib/api';
   import { fmtDuration } from '../lib/format';
   import { live } from '../lib/live.svelte';
@@ -131,6 +132,7 @@
           <span class="wwhat">{warningTitle(w)}</span>
           <span class="wdetail">{warningDetail(w)}</span>
           <span class="wdo"><b>What to do:</b> {w.todo}</span>
+          {#if w.archive}<ArchiveOldest offer={w.archive} />{/if}
           <a class="wlink" href={w.link?.href ?? '#/settings/health'} onclick={() => (warnOpen = null)}>{w.link?.label ?? 'Settings → Health → This computer'}</a>
         </div>
       {/if}

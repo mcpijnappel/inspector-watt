@@ -22,6 +22,8 @@
   import { gapSpans, withGaps } from '../lib/loggaps';
   import { markBanner } from '../lib/computerwords';
   import { binNote } from '../lib/backupwords';
+  import { archive } from '../lib/archive.svelte';
+  import { archivedOf, gb, whyNot } from '../lib/archivewords';
   import { computer } from '../lib/computer.svelte';
   import { scratchProject } from '../lib/scratch.svelte';
   import { indexAt, live, type LiveLine, type Range } from '../lib/live.svelte';
@@ -532,9 +534,29 @@
   const sourceText = $derived.by(() => {
     if (!trace) return '';
     const res = trace.tier === 'raw' ? (trace.bucket_s <= 1.01e-5 ? 'raw 10 µs samples' : `raw data, ${fmtSpan(trace.bucket_s)} per point`) : `${trace.tier} summaries, ${fmtSpan(trace.bucket_s)} per point`;
-    const from = trace.source === 'live' ? ' (live buffer)' : trace.source === 'parquet' ? ' (stored raw)' : '';
+    const from = trace.source === 'live' ? ' (live buffer)' : trace.source === 'parquet' ? ' (stored raw)'
+      : trace.source === 'share' ? ' (read from the share)' : '';
     return res + from;
   });
+
+  // the archive (archive.py): one button, Archive or Fetch back all; the page follows the step and reloads after it
+  $effect(() => archive.watch(() => { void loadSession(); void loadView(); }));
+  const archived = $derived(s ? archivedOf(s.config) : null);
+  const archiving = $derived(s ? archive.pending(s.id) : null);
+  const rawBytes = $derived(Object.values(s?.raw ?? {}).reduce((a, r) => a + (r.bytes ?? 0), 0));
+  const cantArchive = $derived(s && !archived ? whyNot({ ...s, raw_bytes: rawBytes }, scratchProject()?.id) : null);
+  let archiveMsg = $state('');
+  async function archiveOrFetch() {
+    if (!s) return;
+    archiveMsg = '';
+    try {
+      if (archived) await api.fetchBack(s.id);
+      else await api.archiveSessions([s.id]);
+      await archive.poke();
+    } catch (e) {
+      archiveMsg = (e as Error).message;
+    }
+  }
 
   async function saveEdit(e: SubmitEvent) {
     e.preventDefault();
@@ -586,6 +608,8 @@
           <h1>{s.name} {#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{:else}<span class="badge mod">without current</span>{/if}
             {#if s.status === 'running'}<span class="badge rec">recording</span>{/if}
             {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
+            {#if archived}<span class="badge arch" title="Its full-rate files are on the share">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"></rect><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"></path></svg>archived</span>{/if}
             {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
           </h1>
           <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name && s.revision_name !== s.project_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{voltage ? ` · ${voltage}` : ''}{s.notes ? ` · ${s.notes}` : ''}</div>
@@ -597,15 +621,25 @@
         <button class="btn ghost" type="button" onclick={() => { editName = s?.name ?? ''; editNotes = s?.notes ?? ''; editing = true; }}>Edit name / notes</button>
         <button class="btn ghost" type="button" aria-expanded={moving} disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop the recording first' : 'Move it to another project, revision or controller'}
           onclick={() => (moving = !moving)}>Move…</button>
-        {#if s.status === 'running' || live.status?.session?.active}
-          <button class="btn ghost" type="button" disabled title={WHILE_RECORDING}>Export</button>
+        {#if archiving}
+          <button class="btn ghost" type="button" disabled>{archiving === 'fetch' ? 'Fetching back…' : archiving === 'step_down' ? 'Dropping 10 ms…' : 'Archiving…'}</button>
+        {:else if archived}
+          <button class="btn ghost" type="button" onclick={archiveOrFetch}
+            title="Copy its full-rate files{archived.only_1s === true ? ' and 10 ms summary' : ''} back from the share ({gb(archived.bytes)})">Fetch back all</button>
+        {:else}
+          <button class="btn ghost" type="button" disabled={!!cantArchive || (archive.now != null && !archive.now.settings.enabled)}
+            title={cantArchive ?? (archive.now && !archive.now.settings.enabled ? 'The archive is off: switch it on in Settings → Backups' : `Move its full-rate files to the share: frees ${gb(rawBytes)}. Summaries, logs and phases stay.`)}
+            onclick={archiveOrFetch}>Archive</button>
+        {/if}
+        {#if s.status === 'running' || live.status?.session?.active || archived}
+          <button class="btn ghost" type="button" disabled title={archived ? 'Its full-rate files are on the share: Fetch back all first' : WHILE_RECORDING}>Export</button>
         {:else}
           <a class="btn ghost" href={api.exportHref(s.id)} download title="Download it as one .zip file, to import on another tracker or keep">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
             Export</a>
         {/if}
         {#if confirmDelete}
-          {@const bin = binNote(computer.now?.backup, s.project_id != null && s.project_id === scratchProject()?.id)}
+          {@const bin = binNote(computer.now?.backup, s.project_id != null && s.project_id === scratchProject()?.id, !!archived)}
           <span class="confirm">Delete for good?{#if bin} <span class="binnote">{bin}</span>{/if} <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
         {:else}
           <button class="btn ghost" type="button" disabled={s.status === 'running'} onclick={() => (confirmDelete = true)}>Delete</button>
@@ -614,6 +648,13 @@
     </div>
 
     {#if moving}<MoveSession session={s} onclose={() => (moving = false)} />{/if}
+    {#if !archived && !archiving && archive.now && !archive.now.settings.enabled && !cantArchive}
+      <p class="archnote small muted">Archive is off: switch it on in <a href="#/settings/backups">Settings → Backups</a>.</p>
+    {/if}
+    {#if archiving && archive.now?.busy?.id === s.id && archive.now.busy.step === 'waiting'}
+      <p class="archnote small muted" role="status">{archiving === 'fetch' ? 'Fetch back' : 'Archive'} waits until the recording has ended.</p>
+    {/if}
+    {#if archiveMsg}<div class="banner warn" role="alert">{archiveMsg}</div>{/if}
 
     {#if missed.n}
       <div class="banner warn" role="status"><strong>Current missing:</strong> {fmtSpan(missed.s)} in {missed.n} {missed.n === 1 ? 'gap' : 'gaps'}. The PPK2 dropped
@@ -789,7 +830,9 @@
           {#if hasBus}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
           {#if cur && viewStats}<span class="mono">on screen: {fmtAmps(viewStats.mean_a)} · {fmtCharge(viewStats.charge_c)} · peak {fmtAmps(viewStats.max_a)}</span>{/if}
           <span class="faint">{cur ? sourceText : ''}{loading ? ' · loading…' : ''}</span>
-          {#if trace?.raw_available === false}<span class="warn">no raw data stored here (soak keeps raw only around wakes)</span>{/if}
+          {#if trace?.share === 'away'}<span class="warn" title={trace.share_message}>the share can't be read now: the {archived?.only_1s === true ? '1 s' : '10 ms'} summary is shown</span>
+          {:else if trace?.raw_available === false}<span class="warn">no raw data stored here (soak keeps raw only around wakes)</span>{/if}
+          {#if archived?.only_1s === true}<span class="faint">· archived with its 1 s summary only</span>{/if}
           <span class="faint">· drag to select · click a log line for the cursor · right-click it to start a phase</span>
         </div>
       </section>
@@ -913,6 +956,9 @@
   .badge.rec { color: var(--rec); background: var(--rec-bg); }
   .badge.warn { color: var(--warn); background: var(--warn-bg); }
   .badge.mod { color: var(--muted); background: var(--raised); font-weight: 500; }
+  .badge.arch { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; color: var(--muted); background: var(--raised); font-weight: 500; }
+  .archnote { margin: 0; }
+  .archnote a { color: var(--accent); }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .overview { padding: 8px 12px 6px 4px; }
   .ovhead { display: flex; align-items: center; gap: 10px; padding: 4px 10px 2px; }

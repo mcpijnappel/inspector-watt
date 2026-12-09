@@ -607,6 +607,18 @@ class _Guard(io.RawIOBase):
         b[:len(data)] = data
         return len(data)
 
+    def seek(self, pos, whence=0):  # Parquet reads its footer, then only the row groups asked for (archive)
+        try:
+            return self.f.seek(pos, whence)
+        except Exception as e:
+            raise self.t._err(e, self.path) from None
+
+    def tell(self):
+        return self.f.tell()
+
+    def seekable(self):
+        return self.f.seekable()
+
     def readable(self):
         return self.f.readable()
 
