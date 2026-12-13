@@ -4,8 +4,8 @@
   // onboard parts. MCUs and modules get their GPIO or pad table; an MCU also its features (peripherals: how many,
   // where they go) and per GPIO its options on a pick-a-few chip. Form | JSON switches to the raw entry, as agents
   // write it (MCP controller_save). A board's own pin layout (`layout`) has no form fields: it is kept as it is and
-  // edited in JSON.
-  import { api, CTL_BUSES, CTL_CAN, CTL_DEFAULTS, CTL_FEATURE_KINDS, type Ctl, type CtlBody, type CtlBus, type CtlDefault, type CtlFeature, type CtlFeatureKind, type CtlGpio, type CtlLayout, type CtlSummary } from '../../lib/api';
+  // edited in JSON. So are an MCU's I/O voltages (`io`) and a board's 3V3 outputs (`rails`), used by the voltage checks.
+  import { api, CTL_BUSES, CTL_CAN, CTL_DEFAULTS, CTL_FEATURE_KINDS, type Ctl, type CtlBody, type CtlBus, type CtlDefault, type CtlFeature, type CtlFeatureKind, type CtlGpio, type CtlLayout, type CtlSummary, type IoVoltage, type Rail } from '../../lib/api';
   import { CAN_NAMES, DEFAULT_NAMES, FEATURE_KIND_NAMES, KIND_NAMES, copyOf, fromJson, toJson } from '../../lib/controllers';
 
   let { id = null, start, json: asJson = false, copyFrom = false, list, chipLibrary = false, onclose, onsaved }: {
@@ -32,6 +32,7 @@
     family: string; flash_family: string; core: string; vmin: string; vmax: string; gpios: DGpio[]; features: DFeature[];
     based_on: string; memory: string; footprint: string; pins: DPin[]; power: DPower[]; usb: DUsb[]; board_flash: string; default_power: string; onboard: DPart[];
     layout: CtlLayout | null; // kept as it is (no form fields)
+    io: IoVoltage | null; rails: Rail[]; // kept as they are (no form fields)
   };
 
   const v = (mv: number | null | undefined) => (mv == null ? '' : String(mv / 1000));
@@ -52,6 +53,8 @@
       onboard: (b.onboard ?? []).map((o) => ({ name: o.name, gpio: (o.gpio ?? []).join(' '), chip: o.chip ?? '', bus: o.bus ?? '',
         address: o.address == null ? '' : `0x${o.address.toString(16).toUpperCase()}`, notes: o.notes ?? '' })),
       layout: b.layout ? (JSON.parse(JSON.stringify(b.layout)) as CtlLayout) : null,
+      io: b.io ? (JSON.parse(JSON.stringify(b.io)) as IoVoltage) : null,
+      rails: JSON.parse(JSON.stringify(b.rails ?? [])) as Rail[],
     };
   }
 
@@ -98,7 +101,7 @@
         }
         return { kind: f.kind as CtlFeatureKind, name: s(f.name), count: s(f.count), pins, sleep: f.sleep, notes: s(f.notes), source: s(f.source) };
       });
-      return { body: { ...common, family: s(d.family), flash_family: (d.flash_family || null) as CtlBody['flash_family'], core: s(d.core), voltage, gpios, features }, errors };
+      return { body: { ...common, family: s(d.family), flash_family: (d.flash_family || null) as CtlBody['flash_family'], core: s(d.core), voltage, gpios, features, ...(d.io ? { io: d.io } : {}) }, errors };
     }
     if (!d.based_on) errors.push(d.kind === 'module' ? 'Pick its MCU' : 'Pick the module or MCU it is built on');
     if (d.kind === 'module') return { body: { ...common, based_on: d.based_on, voltage, memory: s(d.memory), pins }, errors };
@@ -114,7 +117,7 @@
       }
       return { name: s(o.name), gpio: o.gpio.split(/[\s,]+/).filter(Boolean), chip: s(o.chip), bus: o.bus as CtlBus | '', address, notes: s(o.notes) };
     });
-    return { body: { ...common, based_on: d.based_on, footprint: s(d.footprint), ...(d.layout ? { layout: d.layout } : {}), pins, power_inputs, usb,
+    return { body: { ...common, based_on: d.based_on, footprint: s(d.footprint), ...(d.layout ? { layout: d.layout } : {}), pins, power_inputs, usb, ...(d.rails.length ? { rails: d.rails } : {}),
       flash: { family: (d.board_flash || null) as 'esp32' | 'rp2' | 'none' | null, default_power: (d.default_power || null) as 'ppk2' | 'usb' | null }, onboard }, errors };
   }
 

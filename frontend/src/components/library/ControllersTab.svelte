@@ -8,6 +8,7 @@
   // what any GPIO can do is said once, above the table.
   import { api, type Ctl, type CtlBody, type CtlGpio, type CtlPin, type CtlSummary } from '../../lib/api';
   import { FEATURE_KIND_NAMES, KIND_NAMES, anyGpio, chipInfo, copyOf, flashText, litPins, optionIs, pinCan, powerText, provenance, range, toJson, usbText, type FeaturePick } from '../../lib/controllers';
+  import { ioText, railText } from '../../lib/volts';
   import FeaturePanel from '../FeaturePanel.svelte';
   import { bus } from '../../lib/bus.svelte';
   import { pinView } from '../../lib/pinview.svelte';
@@ -268,6 +269,8 @@
             {#if b.footprint}<dt>Footprint</dt><dd>{b.footprint} · {b.pins?.length ?? 0} pins</dd>{/if}
             <dt>USB</dt><dd>{#each b.usb ?? [] as u, i (i)}<span class="line">{usbText(u)}</span>{:else}<span class="faint">–</span>{/each}</dd>
             <dt>Power inputs</dt><dd>{#each b.power_inputs ?? [] as p, i (i)}<span class="line" title={p.notes ?? ''}>{powerText(p)}</span>{:else}<span class="faint">–</span>{/each}</dd>
+            <dt>3V3 out</dt><dd>{#each b.rails ?? [] as r, i (i)}<span class="line">{railText(r)}</span>{#if r.notes}<span class="line faint small">{r.notes}</span>{/if}{#if r.source}<span class="line faint small">From: {r.source}</span>{/if}{:else}<span class="faint">not in the library yet</span>{/each}</dd>
+            {#if shown?.io}<dt>GPIOs</dt><dd>{ioText(shown.io)}{' '}<span class="faint small">· from its chip, {current.mcu}</span></dd>{/if}
             <dt>Flash</dt><dd class:faint={!current.flash_family}>{flashText(current.flash_family, b.flash?.default_power)}{#if current.flash_from === 'board'}<span class="faint"> · set on this board (the chip: {current.mcu_flash_family ?? 'no flash yet'})</span>{/if}</dd>
           </dl>
           {#if b.notes}<p class="small muted notes">{b.notes}</p>{/if}
@@ -309,6 +312,7 @@
           <dl class="kv">
             <dt>Chip</dt><dd><button class="linkbtn" type="button" onclick={() => goto(current.mcu)}>{current.mcu}</button> <span class="faint">({current.mcu_flash_family ? `flash family ${current.mcu_flash_family}` : 'no flash yet'})</span></dd>
             {#if b.voltage}<dt>Supply</dt><dd>{range(b.voltage)}</dd>{/if}
+            {#if shown?.io}<dt>GPIOs</dt><dd>{ioText(shown.io)}{' '}<span class="faint small">· from its chip, {current.mcu}</span></dd>{/if}
             {#if b.memory}<dt>Memory</dt><dd>{b.memory}</dd>{/if}
             <dt>Dev boards</dt><dd>{#each current.used_by as n (n)}<button class="linkbtn chipbtn" type="button" onclick={() => goto(n)}>{n}</button>{:else}<span class="faint">–</span>{/each}</dd>
           </dl>
@@ -328,6 +332,7 @@
           <dl class="kv">
             {#if b.core}<dt>Core</dt><dd>{b.core}</dd>{/if}
             {#if b.voltage}<dt>Supply</dt><dd>{range(b.voltage)}</dd>{/if}
+            {#if b.io}<dt>GPIOs</dt><dd>{ioText(b.io)}{#if b.io.source}<span class="line faint small">From: {b.io.source}</span>{/if}</dd>{/if}
             <dt>Flash</dt><dd class:faint={!b.flash_family}>{flashText(b.flash_family)}</dd>
             <dt>Built on it</dt><dd>{#each current.used_by as n (n)}<button class="linkbtn chipbtn" type="button" onclick={() => goto(n)}>{n}</button>{:else}<span class="faint">–</span>{/each}</dd>
           </dl>

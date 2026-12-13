@@ -598,6 +598,19 @@ def test_sensor_library_tools(calls):
     assert run(server.chips_list())["chips"][0]["buses"] == [{"bus": "i2c", "addresses": ["0x44"], "style": "commands", "registers": 0, "commands": 0}]
     sent = json.loads(next(c for c in calls if c[0] == "POST" and c[1] == "/api/chips")[3])
     assert sent["tags"] == ["acceleration"]
+    # voltages go along, without empty defaults; a regulator has no bus
+    volt = server.ChipVoltage(supply=server.VRange(min_mv=1710, max_mv=3600), io_supply=server.VRange(min_mv=1710, max_mv=1950),
+                              pins_max=server.PinsMax(kind="supply_plus", mv=500, of_supply=True),
+                              high_from=server.HighFrom(kind="ratio", ratio=0.7), source="DS-000189 rev. 1.3")
+    run(server.chip_save(server.ChipTable(name="ICM-X", buses=[server.ChipBus(bus="i2c", addresses=[0x68])], voltage=volt), ctx))
+    vs = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/chips"][-1][3])
+    assert vs["voltage"] == {"supply": {"min_mv": 1710, "max_mv": 3600}, "io_supply": {"min_mv": 1710, "max_mv": 1950},
+                               "pins_max": {"kind": "supply_plus", "mv": 500, "of_supply": True},
+                               "high_from": {"kind": "ratio", "ratio": 0.7}, "source": "DS-000189 rev. 1.3"}
+    ldo = server.Converter(kind="ldo", input=server.VRange(min_mv=2500, max_mv=6000), outputs_mv=[3300], dropout_mv=400, max_ma=600)
+    run(server.chip_save(server.ChipTable(name="LDO-X", category="power", converter=ldo), ctx))
+    vs = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/chips"][-1][3])
+    assert vs["buses"] == [] and vs["category"] == "power" and vs["converter"]["outputs_mv"] == [3300]
     assert sent["buses"] == [{"bus": "i2c", "addresses": [0x18], "style": "basic", "reg_bytes": 1, "byte_order": "big", "registers": [], "commands": []},
                              {"bus": "spi", "addresses": [], "inc_bit": 0x40, "style": "basic", "reg_bytes": 1, "byte_order": "big", "registers": [], "commands": []}]
     # project sensors (the bench's revision): changes merge by id or name, removals drop, new ones add, the rest stays
@@ -786,5 +799,15 @@ def test_controller_library_tools(calls):
     assert sent["gpios"][0]["options"] == ["I2C0 SDA"]
     run(server.controller_save(entry.model_copy(update={"name": "B2", "features": [lp]}), ctx))
     assert "features" not in json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    # an MCU's GPIO voltages and a board's 3V3 output go along, each only on its own kind
+    io = server.CtlIo(pins_max=server.PinsMax(kind="supply_plus", mv=300), high_from=server.HighFrom(kind="ratio", ratio=0.75))
+    rail = server.CtlRail(name="3V3", pin="3V3", mv=3300, part="TLV75733P", fed_by=["5V pin"], max_ma=500)
+    run(server.controller_save(server.ControllerEntry(kind="mcu", name="CHIP3", family="x", gpios=[server.CtlGpio(name="G0")],
+                                                      io=io, rails=[rail]), ctx))
+    sent = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    assert sent["io"]["high_from"] == {"kind": "ratio", "ratio": 0.75} and "rails" not in sent
+    run(server.controller_save(entry.model_copy(update={"name": "B3", "io": io, "rails": [rail]}), ctx))
+    sent = json.loads([c for c in calls if c[0] == "POST" and c[1] == "/api/controllers"][-1][3])
+    assert sent["rails"][0]["fed_by"] == ["5V pin"] and sent["rails"][0]["max_ma"] == 500 and "io" not in sent
     with pytest.raises(ValidationError):
         server.CtlFeature(kind="laser", name="x", pins="any")

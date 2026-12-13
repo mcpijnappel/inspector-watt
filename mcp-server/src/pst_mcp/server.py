@@ -72,12 +72,15 @@ Sensor library (with the logic analyzer module): chip tables shared by every boa
 entry per bus (I2C, SPI) with its own registers or commands and formulas that turn bytes into readings, so the Bus
 panel names what it decodes. To add
 a chip from its datasheet: chips_list / chip_get, then chip_save (the user checks it later); put it in the project with
-set_project_sensors; bus_decode shows what the board really sends, to check the table against. During a recording the
+set_project_sensors; bus_decode shows what the board really sends, to check the table against. A chip's `voltage`
+(supply, I/O supply, what its bus pins take, where they read high), a regulator's `converter` (category power) and a
+level shifter's `shifter` feed the voltage checks: fill them only from the datasheet and name it in `source`. During a recording the
 analyzer decodes the bus around each wake by itself: session_bus reads a session's messages, named the same way.
 
 Controller library: MCUs (bare chips), the modules built on them and dev boards, with their pinouts and what each
 GPIO can do (ADC, deep-sleep wake, strapping, USB, ...), an MCU's features (PWM, I2C, UART, timers, ...: how many,
-on which pins, in deep sleep or not), power inputs and their range, USB and onboard parts: controllers_list /
+on which pins, in deep sleep or not), power inputs and their range, an MCU's GPIO voltages (`io`), a board's 3V3
+output (`rails`), USB and onboard parts: controllers_list /
 controller_get; controller_save adds or fills one from the maker's pages (the user checks it).
 
 Projects: one sensor node each, across its hardware revisions (Rev A on breakouts, Rev B on a carrier PCB, ...). A
@@ -587,18 +590,76 @@ class ChipBus(BaseModel):
     bank: ChipBank | None = Field(None, description="Only for chips that page their registers (AS7343, BME680 on SPI)")
 
 
+class VRange(BaseModel):
+    min_mv: int = Field(ge=100, le=60000, description="Lowest, in mV, e.g. 1710")
+    max_mv: int = Field(ge=100, le=60000, description="Highest, in mV, e.g. 3600")
+
+
+class PinsMax(BaseModel):
+    kind: Literal["supply_plus", "fixed"] = Field(description="supply_plus: the datasheet gives the bus pins' absolute "
+                                                              "maximum as the supply (or I/O supply) plus a margin, "
+                                                              "e.g. VDD + 0.3 V; fixed: as one voltage, e.g. 3.6 V")
+    mv: int = Field(ge=0, le=60000, description="supply_plus: the margin in mV (300); fixed: the voltage in mV (3600)")
+    cap_mv: int | None = Field(None, ge=100, le=60000, description="supply_plus: a hard top the datasheet adds, e.g. 4800 "
+                                                                   "for 'VDDIO + 0.3 V, at most 4.8 V'")
+    of_supply: bool = Field(False, description="supply_plus on a chip with an I/O supply: the margin is over the main "
+                                               "supply (VDD + 0.5 V) instead of the I/O supply")
+
+
+class HighFrom(BaseModel):
+    kind: Literal["ratio", "fixed"] = Field(description="The lowest input-high voltage (VIH min): a share of the supply "
+                                                        "(or I/O supply), or a fixed voltage")
+    ratio: float | None = Field(None, gt=0, le=1, description="ratio: e.g. 0.7 for 0.7 × VDD")
+    mv: int | None = Field(None, ge=100, le=60000, description="fixed: in mV, e.g. 1260")
+
+
+class ChipVoltage(BaseModel):
+    supply: VRange = Field(description="The supply (VDD) operating range")
+    io_supply: VRange | None = Field(None, description="Only when the chip has its own I/O supply pin (VDDIO): its range")
+    io_over_supply_mv: int | None = Field(None, ge=0, le=2000, description="When the I/O supply may not exceed the supply "
+                                                                           "by more than this, e.g. 100 for 'VDD_IO max = "
+                                                                           "VDD + 0.1 V', 0 for 'at most VDD'")
+    pins_max: PinsMax | None = Field(None, description="Absolute maximum on the I2C / SPI pins (against the I/O supply "
+                                                       "when there is one)")
+    high_from: HighFrom | None = Field(None, description="VIH min of the bus pins (against the I/O supply when there is one)")
+    source: str = Field("", description="Document, revision and table, e.g. 'DS001046 v6-00, table 4 and 5'")
+    notes: str = ""
+
+
+class Converter(BaseModel):
+    kind: Literal["ldo", "buck", "boost", "buck_boost"]
+    input: VRange = Field(description="Input operating range")
+    outputs_mv: list[int] = Field([], description="Fixed output voltages in mV the part comes in, e.g. [1800, 3300]")
+    adjustable: VRange | None = Field(None, description="Adjustable output range, when it has one")
+    dropout_mv: int | None = Field(None, ge=0, le=5000, description="LDO: dropout at its rated current, in mV")
+    max_ma: int | None = Field(None, ge=1, le=100000, description="Rated output current, in mA")
+    source: str = ""
+
+
+class Shifter(BaseModel):
+    a: VRange = Field(description="The A side's supply range (VCCA)")
+    b: VRange = Field(description="The B side's supply range (VCCB)")
+    a_below_b: bool = Field(False, description="The datasheet says VCCA must be at or below VCCB")
+    source: str = ""
+
+
 class ChipTable(BaseModel):
     name: str = Field(description="Chip type, e.g. SHT4x, VEML7700 (a family name when the variants share a table)")
     vendor: str = ""
     kind: str = Field("", description="What it is, e.g. Ambient light")
-    category: Literal["sensor", "switch", "memory", "clock", "display", "converter", "gpio", "other"] | None = Field(
+    category: Literal["sensor", "switch", "memory", "clock", "display", "converter", "gpio", "power", "shifter", "other"] | None = Field(
         None, description="For the library's type filter: switch = I2C switch/mux, converter = ADC, current or battery "
-                          "monitor, gpio = GPIO expander")
+                          "monitor, gpio = GPIO expander, power = voltage regulator (LDO, buck, boost; fill converter), "
+                          "shifter = I2C level shifter (fill shifter). Only power and shifter parts may have no buses")
     tags: list[Literal["temperature",  # the same list as api chips.TAGS "humidity", "pressure", "gas", "co2", "light", "spectral", "uv", "infrared",
                        "acceleration", "rotation", "magnetic", "distance", "current", "voltage", "power", "battery",
                        "analog"]] = Field([], description="What it measures, as many as fit (its main functions only, "
                                                           "not e.g. an accelerometer's on-chip temperature sensor)")
-    buses: list[ChipBus] = Field(description="One entry per bus it talks on (I2C, SPI), each with its own settings and table")
+    buses: list[ChipBus] = Field([], description="One entry per bus it talks on (I2C, SPI), each with its own settings and table")
+    voltage: ChipVoltage | None = Field(None, description="Its supply and bus pin voltages, for the voltage checks; only "
+                                                          "what the datasheet states")
+    converter: Converter | None = Field(None, description="category power only: input and output")
+    shifter: Shifter | None = Field(None, description="category shifter only: its two sides")
     datasheet: str = Field("", description="Which datasheet (title, document number, revision) the table comes from")
     datasheet_url: str = Field("", description="Link to that datasheet (https://...)")
     notes: str = ""
@@ -637,6 +698,9 @@ async def chip_save(table: ChipTable, ctx: Context) -> dict:
     "Agents may edit the sensor library" in Settings → Agents; if it's off, ask the user to switch it on."""
     body = table.model_dump(exclude_none=True)
     body["buses"] = [b.model_dump(exclude_none=True) for b in table.buses]
+    for k in ("voltage", "converter", "shifter"):
+        if getattr(table, k) is not None:
+            body[k] = getattr(table, k).model_dump(exclude_none=True, exclude_defaults=True)
     who = hw.client_name(ctx)
     for r in await api.get("/api/chips"):
         if r["name"].lower() == table.name.lower():
@@ -1104,6 +1168,25 @@ class CtlPart(BaseModel):
     notes: str = ""
 
 
+class CtlIo(BaseModel):
+    io_supply: VRange | None = Field(None, description="Only when the GPIOs have their own supply pin (RP2040 IOVDD)")
+    pins_max: PinsMax | None = Field(None, description="Absolute maximum on a GPIO (5 V tolerant pins: fixed 5500 or so)")
+    high_from: HighFrom | None = Field(None, description="VIH min of a GPIO")
+    source: str = Field("", description="Document, version and table")
+
+
+class CtlRail(BaseModel):
+    name: str = Field(description="How a revision names it, e.g. 3V3")
+    pin: str = Field("", description="Where it comes out, e.g. 3V3 pin")
+    mv: int = Field(ge=100, le=60000, description="Its voltage in mV, e.g. 3300")
+    part: str = Field("", description="The regulator, when the maker names it (schematic)")
+    fed_by: list[str] = Field([], description="The power_inputs (by name) it runs from")
+    max_ma: int | None = Field(None, ge=1, le=100000, description="What the maker says it can deliver, in mA")
+    dropout_mv: int | None = Field(None, ge=0, le=5000)
+    source: str = ""
+    notes: str = ""
+
+
 class CtlLayout(BaseModel):
     left: list[str] = Field([], description="Pin names down the left edge, top to bottom, seen from the top")
     right: list[str] = Field([], description="Pin names down the right edge, top to bottom")
@@ -1127,6 +1210,8 @@ class ControllerEntry(BaseModel):
                           "leave out to use the MCU's")
     core: str = Field("", description="mcu: CPU and radio, one line")
     voltage: CtlVoltage | None = Field(None, description="mcu / module: supply range")
+    io: CtlIo | None = Field(None, description="mcu: what its GPIOs take and read as high, for the voltage checks")
+    rails: list[CtlRail] = Field([], description="board: the voltages it puts out for your parts (its 3V3 pin)")
     gpios: list[CtlGpio] = Field([], description="mcu: every GPIO")
     features: list[CtlFeature] = Field([], description="mcu: its peripherals (PWM, I2C, UART, timers, ...): how many, "
                                                        "where they go and whether they work in deep sleep")
@@ -1206,8 +1291,8 @@ async def controller_save(entry: ControllerEntry, ctx: Context) -> dict:
         body["flash"] = {k: v for k, v in (("family", body.pop("flash_family", None)), ("default_power", entry.default_power)) if v}
     elif body.get("flash_family") == "none":
         body.pop("flash_family")
-    keep = {"mcu": {"family", "flash_family", "core", "voltage", "gpios", "features"}, "module": {"based_on", "voltage", "memory", "pins"},
-            "board": {"based_on", "footprint", "layout", "pins", "power_inputs", "usb", "flash", "onboard"}}[entry.kind]
+    keep = {"mcu": {"family", "flash_family", "core", "voltage", "io", "gpios", "features"}, "module": {"based_on", "voltage", "memory", "pins"},
+            "board": {"based_on", "footprint", "layout", "pins", "power_inputs", "usb", "flash", "onboard", "rails"}}[entry.kind]
     common = {"kind", "name", "vendor", "url", "datasheet", "datasheet_url", "notes"}
     body = {k: v for k, v in body.items() if k in keep | common}
     who = hw.client_name(ctx)
