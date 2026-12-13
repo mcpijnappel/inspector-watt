@@ -32,7 +32,7 @@
         {@const x = t.shifter}
         <div><dt>A side</dt><dd class="mono">{range(x.a)}</dd></div>
         <div><dt>B side</dt><dd class="mono">{range(x.b)}</dd></div>
-        {#if x.a_below_b}<div><dt>Rule</dt><dd>A side at or below the B side</dd></div>{/if}
+        {#if x.a_below_b}<div><dt>Rule</dt><dd>{x.gap_mv ? `B side at least ${volts(x.gap_mv)} above the A side` : 'A side at or below the B side'}</dd></div>{/if}
       {/if}
     </dl>
     {#if v?.notes}<p class="small muted">{v.notes}</p>{/if}

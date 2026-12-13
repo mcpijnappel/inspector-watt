@@ -153,8 +153,8 @@ def conv(kind: str, inp: dict, source: str, outputs: list[int] = (), adjustable:
             **({"max_ma": ma} if ma else {}), "source": source}
 
 
-def shift(a: dict, b: dict, source: str) -> dict:
-    return {"a": a, "b": b, "a_below_b": True, "source": source}
+def shift(a: dict, b: dict, source: str, gap: int | None = None) -> dict:
+    return {"a": a, "b": b, "a_below_b": True, **({"gap_mv": gap} if gap else {}), "source": source}
 
 
 # Not in yet: MCP1700, XC6206 and ME6211 (their makers' datasheets couldn't be downloaded on 2026-12-13).
@@ -215,7 +215,8 @@ POWER_PARTS: list[dict] = [
     part("PCA9306", "Texas Instruments", "I2C level shifter, 2 lines", "TI PCA9306, SCPS113O (revised September 2023)",
          "https://www.ti.com/lit/ds/symlink/pca9306.pdf",
          "The B side (VREF2) must be at least 0.6 V above the A side (VREF1). For open-drain buses (I2C, SMBus).",
-         shifter=shift(rng(1200, 4900), rng(1800, 5500), "6.3 Recommended operating conditions, footnote 1 (VREF1, VREF2)")),
+         shifter=shift(rng(1200, 4900), rng(1800, 5500), "6.3 Recommended operating conditions, footnote 1 (VREF1, VREF2)",
+                       gap=600)),
     part("TXS0102", "Texas Instruments", "Level shifter, 2 lines, auto direction", "TI TXS0102, SCES640L (revised January 2026)",
          "https://www.ti.com/lit/ds/symlink/txs0102.pdf",
          "VCCA at or below VCCB while running; either side may power up first.",

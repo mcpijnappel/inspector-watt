@@ -6,9 +6,10 @@
   import { api, type Overview, type Project, type Revision, type SensorView } from '../../lib/api';
   import { library } from '../../lib/chips.svelte';
 
-  let { project, rev, onchange }: { project: Project; rev: Revision; onchange: () => void } = $props();
+  type Props = { project: Project; rev: Revision; onchange: () => void; mode?: 'edit' | 'add' | null };
+  /** mode: the editor open (Edit, Add sensor), or null; the Power panel's "Fix in Sensors" opens it too. */
+  let { project, rev, onchange, mode = $bindable(null) }: Props = $props();
 
-  let mode = $state<'edit' | 'add' | null>(null);
   let dirty = $state(false);
   let seen = $state<Overview['sensors']>(null);
   $effect(() => library.ensure());
@@ -18,6 +19,13 @@
   });
 
   const where = (s: SensorView) => (s.bus === 'i2c' ? `I2C ${s.place}` : s.bus === 'spi' ? 'SPI' : '–');
+  const behind = (s: SensorView) => rev.sensors.find((x) => x.id === s.behind);
+  /** "on 1V8", "on 3V3 · VDDIO 1V8", "behind PCA9306": the voltage side of where it sits. */
+  function supply(s: SensorView): string {
+    const sh = behind(s);
+    return [s.rail ? `on ${s.rail}` : '', s.io_rail ? `${library.get(s.chip)?.body.category === 'shifter' ? 'parts side' : 'VDDIO'} ${s.io_rail}` : '',
+      sh ? `behind ${sh.name || sh.chip}` : '', s.breakout ? 'breakout' : ''].filter(Boolean).join(' · ');
+  }
   function since(s: SensorView): string {
     if (!rev.before || !s.status) return '';
     if (s.status === 'same') return `same as ${rev.before}`;
@@ -55,7 +63,7 @@
             <tr>
               <td><b>{s.role || s.name || s.chip || 'part'}</b>{#if s.name && s.role}<span class="sub">{s.name}</span>{/if}</td>
               <td>{s.chip ?? 'plain part'}{#if s.chip && library.get(s.chip) && !library.get(s.chip)!.checked}{' '}<span class="tag" title="Its table in the sensor library isn't checked yet">not checked</span>{/if}</td>
-              <td class="mono">{where(s)}</td>
+              <td class="mono">{where(s)}{#if supply(s)}<span class="sub">{supply(s)}</span>{/if}</td>
               <td class="note">
                 {#if st?.state === 'answered'}<span class="ok">answered</span>{#if st.values}<span class="vals">{Object.values(st.values).join(' · ')}</span>{/if}
                 {:else if st?.state === 'no_answer'}<span class="warn">didn't answer</span>

@@ -269,6 +269,7 @@
               <div class="f"><span>A side (VREF1 / VCCA, V)</span><span class="vr"><input class="input mono" bind:value={draft.shift.a.min} placeholder="1.0" aria-label="A side from" />–<input class="input mono" bind:value={draft.shift.a.max} placeholder="3.6" aria-label="A side up to" /></span></div>
               <div class="f"><span>B side (VREF2 / VCCB, V)</span><span class="vr"><input class="input mono" bind:value={draft.shift.b.min} placeholder="1.8" aria-label="B side from" />–<input class="input mono" bind:value={draft.shift.b.max} placeholder="5.5" aria-label="B side up to" /></span></div>
               <label class="f check"><input type="checkbox" bind:checked={draft.shift.aBelowB} /><span>The A side must be at or below the B side</span></label>
+              {#if draft.shift.aBelowB}<label class="f"><span>…by at least (V)</span><input class="input mono" bind:value={draft.shift.gap} placeholder="e.g. 0.6, or empty" /></label>{/if}
               <label class="f wide"><span>Where in the datasheet</span><input class="input" bind:value={draft.shift.source} /></label>
             </div>
           </fieldset>

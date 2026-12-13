@@ -263,7 +263,7 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 
 - A project has **hardware revisions** (Rev A on breakouts, Rev B on a carrier PCB, …): one is current, old ones
   stay, a retired one stays readable with its sessions but can't go on the bench. A new revision starts as a copy
-  of another (controllers, parts, pin map, settings).
+  of another (controllers, parts, power design, pin map, settings).
 - A revision has **controllers**: the real boards ("C6 #1"), each a dev board, module or bare chip from the
   controller library, with its power input, default voltage and a **voltage limit that the capture service
   enforces** (at most the input's highest voltage, never above the tracker's own limit). A revision on a bare chip
@@ -271,6 +271,19 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 - A revision has **sensors**: the parts list, each with a role (what it measures), the chip from the sensor library
   (or a plain part such as a soil probe) and where it sits (I2C main bus or switch port and address, SPI, no bus).
   Against the revision before, a part shows as replaced, moved or removed; two chips at one I2C address are flagged.
+- A revision has a **power design** (Hardware › Power): the rails your PCB makes from the board's (an LDO making
+  1V8 from 3V3, with the power part from the sensor library) and the rail each I2C bus is pulled up to, with a row for
+  a switch port that has its own pull-ups. The board's own rails come from the controller library (its power inputs,
+  its 3V3; a battery input without a lowest voltage counts as a LiPo, 3.0 V). In the parts list each part says which
+  rail it's on (and a chip with its own I/O supply, its VDDIO), a level shifter sits on I2C without an address with
+  parts behind it, and a part on a breakout can take the breakout's own ranges. The panel shows a power tree (input →
+  3V3 → your rails → parts) or an I2C tree (the controller's pins → bus → switch port → part), Power | I2C
+  remembered per browser, and checks it per board from the libraries' datasheet voltages: a part's supply and I/O
+  supply against its rail (a battery at both ends), I2C pins pulled up too high for what they take or too low to read
+  high, a converter's input, headroom and output, a level shifter's sides, the controller's own pins against each
+  bus. A part without a rail is assumed on 3V3 (said as a note). Each warning says where it's mended (Fix in Sensors,
+  Fix in Power) and can be marked fine with a reason; it comes back when the part's rails or place change. Checked
+  from the design only, nothing measured.
 - A revision has a **pin map**: what each pin does in this hardware design (SDA on D4, Log TX on D6, sensor power on
   D8), by the pin's name, so every controller of the revision shares it; the GPIO behind a pin comes per board from
   the controller library. It's checked per board: a pin used twice, a strapping, flash or USB pin, a pin the board's
@@ -366,7 +379,7 @@ it on (below). It never flashes firmware and can't see the upload tokens.
 Tools: `list_sessions`, `get_session`, `range_stats`, `current_over_time`, `search_log`, `list_events`,
 `cycle_summary`, `get_cycle`, `battery_life`, `live_status`, `live_window`, `usb_console_lines`,
 `list_uploads`, `list_profiles`, `test_phase_rules`, `test_cycle_types`, `save_profile`, `controllers_list`,
-`controller_get`, `project_list`, `project_get`, `project_sensors`, `pin_map`, `chips_list`, `chip_get`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
+`controller_get`, `project_list`, `project_get`, `project_sensors`, `pin_map`, `rail_map`, `chips_list`, `chip_get`, `bus_decode`, `session_bus`. Units: A, C, seconds since the session start.
 
 **Sensor library** (Library → Chips and sensors): chip tables shared by every board, one
 entry per bus a chip talks on (I2C addresses, or SPI's read/write bit), each with its own registers or commands and
@@ -376,9 +389,10 @@ made it or whether a project uses it; add and edit chips in a form (formulas are
 checked as you type) or as JSON, and import or export a chip as a JSON file. The built-in tables (29 common chips)
 were checked against the datasheet each one names; change one and it's yours, with *Back to built in* to undo that.
 With *Agents may edit the library* on (Settings → Agents, off by default), agents can also use
-`chip_save` (e.g. a table from a datasheet), `set_project_sensors` (a revision's parts) and `set_pin_map` (a revision's
-pin map and its outside points, e.g. from the firmware's pin definitions; never the analyzer's channels); what they save is marked *not
-checked* until you check it. Agents can't check, restore or delete tables.
+`chip_save` (e.g. a table from a datasheet), `set_project_sensors` (a revision's parts, and which rail each is on),
+`set_pin_map` (a revision's pin map and its outside points, e.g. from the firmware's pin definitions; never the
+analyzer's channels) and `set_rail_map` (a revision's own rails and I2C pull-ups, e.g. from the schematic); what they
+save is marked *not checked* until you check it. Only you mark a voltage warning fine. Agents can't check, restore or delete tables.
 
 **Controller library** (Library → Controllers): MCUs (bare chips) with every GPIO and what it can do
 (ADC channel, wakes from deep sleep, strapping, USB, JTAG, flash/PSRAM, …), the modules built on them with their

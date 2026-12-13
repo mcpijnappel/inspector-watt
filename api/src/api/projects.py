@@ -41,6 +41,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import controllers as library
 from . import pins as pin_map
+from . import voltages
+from .voltages import Breakout
 from . import streams as stream_uses
 
 SETTINGS = ("wake_threshold_ua", "log_baud")  # the ones a revision or controller may override
@@ -151,13 +153,20 @@ class Sensor(BaseModel):
     address: int | None = Field(None, ge=0x03, le=0x77)  # I2C: 7-bit address
     switch: bool | None = None  # an I2C switch (its writes open ports); None: from its type, or guessed
     notes: str = Field("", max_length=300)
+    # voltages (#102, voltages.py): the rails it's on by name (None: assumed on the controller's I/O rail), the level
+    # shifter it sits behind (a part id), and a breakout's own ranges in place of the chip's
+    rail: str | None = Field(None, min_length=1, max_length=40)  # VDD; a level shifter's bus side
+    io_rail: str | None = Field(None, min_length=1, max_length=40)  # VDDIO (None: on `rail`); a level shifter's parts side
+    behind: str | None = Field(None, pattern=r"^s[0-9]{1,4}$")
+    breakout: Breakout | None = None
 
     @model_validator(mode="after")
     def _where(self):
-        if self.bus == "i2c" and self.address is None:
-            raise ValueError(f"{self.label()}: an I2C part needs its address")
-        if self.bus != "i2c" and (self.port is not None or self.address is not None or self.switch or self.bus_no):
-            raise ValueError(f"{self.label()}: port, address, switch and bus number are for I2C parts")
+        if self.bus != "i2c" and (self.port is not None or self.address is not None or self.switch or self.bus_no
+                                  or self.behind):
+            raise ValueError(f"{self.label()}: port, address, switch, bus number and level shifter are for I2C parts")
+        if self.behind and self.port is not None:
+            raise ValueError(f"{self.label()}: behind a level shifter or on a switch port, not both")
         return self
 
     def label(self) -> str:
@@ -339,7 +348,8 @@ def place(s: dict) -> str:
     """Where a part sits, for people: "0x44", "port 2 · 0x10", "bus 2 · 0x44", "SPI", "no bus"."""
     if s.get("bus") == "i2c":
         on = f"bus {s['bus_no']} · " if (s.get("bus_no") or 1) != 1 else ""
-        return f"{on}{'' if s.get('port') is None else f'port {s['port']} · '}0x{s['address']:02X}"
+        addr = f"0x{s['address']:02X}" if s.get("address") is not None else "I2C"
+        return f"{on}{'' if s.get('port') is None else f'port {s['port']} · '}{addr}"
     return "SPI" if s.get("bus") == "spi" else "no bus"
 
 
@@ -363,21 +373,40 @@ def check_sensors(items: list[Sensor | dict], library_chips: dict[str, dict]) ->
         d["name"], d["role"] = d["name"].strip(), d["role"].strip()
         if d.get("bus_no") == 1:
             del d["bus_no"]  # bus 1 is what a part without one is on
+        shifter = False
         if d.get("chip"):
             t = library_chips.get(d["chip"].lower())
             if t is None:
                 raise ProjectError(f"not in the sensor library: {d['chip']}")
             d["chip"] = t["name"]
-            if d["bus"] != "none" and d["bus"] not in {b.get("bus") for b in t["body"].get("buses", [])}:
+            shifter = t["body"].get("category") == "shifter"
+            if d["bus"] != "none" and not (shifter and d["bus"] == "i2c") and \
+                    d["bus"] not in {b.get("bus") for b in t["body"].get("buses", [])}:
                 raise ProjectError(f"{t['name']} has no {d['bus'].upper()} entry in the sensor library")
             if not d["role"]:
                 d["role"] = default_role(t["body"])
         else:
             d.pop("chip", None)
+        if d["bus"] == "i2c" and d.get("address") is None and not shifter:
+            raise ProjectError(f"{p.label()}: an I2C part needs its address")
+        if shifter and (d.get("address") is not None or d.get("switch")):
+            raise ProjectError(f"{p.label()}: a level shifter sits on the bus without an address of its own")
+        for k in ("rail", "io_rail"):
+            if k in d:
+                d[k] = d[k].strip()
         if not d.get("id"):
             d["id"] = f"s{nxt}"
             nxt += 1
         out.append(d)
+    by_id = {d["id"]: d for d in out}
+    for d in out:
+        if d.get("behind"):
+            sh = by_id.get(d["behind"])
+            t = library_chips.get((sh or {}).get("chip", "").lower()) if sh else None
+            if sh is None or t is None or t["body"].get("category") != "shifter":
+                raise ProjectError(f"{label(d)}: {d['behind']} isn't a level shifter in this parts list")
+            if sh.get("bus") != "i2c" or (sh.get("bus_no") or 1) != (d.get("bus_no") or 1):
+                raise ProjectError(f"{label(d)}: put {label(sh)} on its I2C bus too (bus {d.get('bus_no') or 1})")
     return out
 
 
@@ -392,7 +421,7 @@ def clashes(sensors: list[dict], onboard: list[dict] | None = None) -> list[dict
     onboard: the dev board's own I2C parts (main bus, bus 1)."""
     at: dict[tuple[int, int], list[dict]] = {}
     for s in sensors:
-        if s.get("bus") == "i2c":
+        if s.get("bus") == "i2c" and s.get("address") is not None:  # a level shifter has none
             at.setdefault((s.get("bus_no") or 1, s["address"]), []).append({"id": s["id"], "label": label(s), "port": s.get("port")})
     for o in onboard or []:
         if o.get("bus") == "i2c" and o.get("address") is not None:
@@ -453,7 +482,7 @@ def bus_chips(sensors: list[dict]) -> dict:
     ..., "spi": ...}. The first part at a place wins, bus 1 first (the analyzer's clips go on bus 1 when there are two)."""
     out: dict[str, dict] = {}
     for s in sorted(sensors, key=lambda s: s.get("bus_no") or 1):
-        if s.get("bus") == "i2c":
+        if s.get("bus") == "i2c" and s.get("address") is not None:
             key = f"{'m' if s.get('port') is None else s['port']}:{s['address']}"
         elif s.get("bus") == "spi":
             key = SPI_KEY
@@ -473,7 +502,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
     places get the name, chip and switch flag; new places are new parts; bus parts at places no longer listed go.
     Parts without a bus stay."""
     def key(s: dict) -> str | None:
-        if s.get("bus") == "i2c":
+        if s.get("bus") == "i2c" and s.get("address") is not None:
             return f"{'m' if s.get('port') is None else s['port']}:{s['address']}"
         return SPI_KEY if s.get("bus") == "spi" else None
 
@@ -520,7 +549,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 P_COLS = ("id, name, notes, (SELECT f.id FROM profiles f WHERE f.project_id = projects.id AND f.revision_id IS NULL) AS profile_id, "
           "wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at")
 R_COLS = ("id, project_id, name, status, notes, (SELECT f.id FROM profiles f WHERE f.revision_id = revisions.id) AS profile_id, "
-          "overrides, sensors, pins, power, created_at, updated_at")
+          "overrides, sensors, pins, power, power_design, created_at, updated_at")
 C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 
@@ -668,7 +697,7 @@ def setup(app, d: Deps) -> None:
 
     def people_only(request: Request) -> None:
         if is_agent(request):
-            raise HTTPException(403, "projects are read-only for agents (only their sensors and pin maps, with Settings → Agents)")
+            raise HTTPException(403, "projects are read-only for agents (only their sensors, pin maps and power designs, with Settings → Agents)")
 
     @app.get("/api/bench/choices")
     async def bench_choices():
@@ -801,7 +830,7 @@ def setup(app, d: Deps) -> None:
     # revisions
     @app.post("/api/projects/{pid:int}/revisions")
     async def new_revision(pid: int, body: NewRevisionIn, request: Request):
-        """A new current revision, a copy of another (controllers, sensors, pin map, settings, power, its own phase
+        """A new current revision, a copy of another (controllers, sensors, pin map, settings, power, power design, its own phase
         rules if it has them); the current one becomes old."""
         people_only(request)
         p = await get_project(pid)
@@ -816,12 +845,13 @@ def setup(app, d: Deps) -> None:
             raise HTTPException(404, "no such revision in this project")
         await q_all("UPDATE revisions SET status = 'old', updated_at = now() WHERE project_id = %s AND status = 'current' "
                     "RETURNING id", (pid,))
-        r = await q_one("INSERT INTO revisions (project_id, name, status, notes, overrides, sensors, pins, power) "
-                        "VALUES (%s, %s, 'current', %s, %s, %s, %s, %s) RETURNING id",
+        r = await q_one("INSERT INTO revisions (project_id, name, status, notes, overrides, sensors, pins, power, power_design) "
+                        "VALUES (%s, %s, 'current', %s, %s, %s, %s, %s, %s) RETURNING id",
                         (pid, body.name, body.notes if body.notes is not None else "",
                          Jsonb((src or {}).get("overrides") or {}), Jsonb((src or {}).get("sensors") or []),
                          Jsonb((src or {}).get("pins") or {}),
-                         Jsonb(src["power"]) if src and src.get("power") else None))
+                         Jsonb(src["power"]) if src and src.get("power") else None,
+                         Jsonb((src or {}).get("power_design") or {})))
         if src:
             await q_all("INSERT INTO controllers (revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides) "
                         "SELECT %s, name, type_id, power_input, voltage_mv, max_mv, notes, overrides FROM controllers "
@@ -989,6 +1019,57 @@ def setup(app, d: Deps) -> None:
         r = await q_one(f"UPDATE revisions SET pins = %s, updated_at = now() WHERE id = %s RETURNING {R_COLS}",
                         (Jsonb(pins), rid))
         return await pins_of(r)
+
+    # the power design and its voltage checks (#102)
+    async def power_of(r: dict) -> dict:
+        before = await q_one(f"SELECT {R_COLS} FROM revisions WHERE project_id = %s AND id < %s ORDER BY id DESC LIMIT 1",
+                             (r["project_id"], r["id"]))
+        ctls = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = %s ORDER BY id", (r["id"],))
+        types, by_name = await library_rows(q_all)
+        status, _ = diff(before["sensors"] if before else None, r["sensors"])
+        return voltages.view(r, before, [(c, type_of(types, c["type_id"])) for c in ctls],
+                             lambda b: library.mcu_of(b, by_name),
+                             lambda t, mcu: power_inputs(t["kind"], t["body"], mcu, r), await chip_library(), status)
+
+    async def power_revision(rid: int) -> dict:
+        r = await get_revision(rid)
+        if (await get_project(r["project_id"])).get("scratch"):
+            raise HTTPException(409, "Scratch has no power design: it belongs to a project's revision")
+        return r
+
+    @app.get("/api/revisions/{rid:int}/power")
+    async def get_power(rid: int):
+        """The power design (your PCB's rails, the I2C pull-ups) and per library entry of the revision's controllers
+        its rails, the power and I2C trees and the voltage checks (warnings first; one a person marked fine says why)."""
+        return await power_of(await get_revision(rid))
+
+    @app.put("/api/revisions/{rid:int}/power")
+    async def put_power(rid: int, body: voltages.DesignIn, request: Request):
+        """All rails and pull-ups at once (fine marks stay). An agent's new or changed rails are "not checked" until a
+        person ticks them; agents only when Settings → Agents allows library edits."""
+        await may_write_sensors(request, "the power design")
+        r = await power_revision(rid)
+        agent = (request.headers.get("x-pst-agent") or "agent") if is_agent(request) else None
+        try:
+            design = voltages.check_design(body, r["power_design"], await chip_library(), agent)
+        except (voltages.DesignError, ValueError) as e:
+            raise bad(e) from e
+        r = await q_one(f"UPDATE revisions SET power_design = %s, updated_at = now() WHERE id = %s RETURNING {R_COLS}",
+                        (Jsonb(design), rid))
+        return await power_of(r)
+
+    @app.put("/api/revisions/{rid:int}/power/fine")
+    async def put_power_fine(rid: int, body: voltages.FineIn, request: Request):
+        """A person marks a voltage warning fine, with a reason (or takes the mark off: reason null)."""
+        people_only(request)
+        r = await power_revision(rid)
+        try:
+            design = voltages.set_fine(r["power_design"] or {}, body, voltages.refs(await power_of(r)))
+        except voltages.DesignError as e:
+            raise bad(e) from e
+        r = await q_one(f"UPDATE revisions SET power_design = %s, updated_at = now() WHERE id = %s RETURNING {R_COLS}",
+                        (Jsonb(design), rid))
+        return await power_of(r)
 
     # controllers (the real boards)
     async def checked_controller(body: ControllerIn, cid: int | None) -> tuple[dict, dict]:
