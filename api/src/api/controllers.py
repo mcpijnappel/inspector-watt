@@ -2,12 +2,13 @@
 bare chip, shared by every project.
 
 - An MCU lists its GPIOs and what each can do (ADC, PWM, wakes from deep sleep, strapping, USB, JTAG, ...), its
-  supply range, and its flash family: which of the tracker's flash backends can program it (esp32, rp2, or none yet).
+  supply range, what its GPIOs take and read as high (`io`, volts.py), and its flash family: which of the tracker's flash backends can program it (esp32, rp2, or none yet).
   Its features are its peripherals with how many and where they go (any GPIO, no pins, per GPIO, or per signal the
   GPIOs it can be on); on a chip where a peripheral goes on one of a few pins each GPIO also lists its options.
 - A module (ESP32-C6-WROOM-1, ...) names its MCU, its pads and which GPIO each is, and its supply range.
 - A dev board (XIAO ESP32-C6, ESP32-C6-DevKitC-1, ...) names its module or MCU, and has its pins (pin → GPIO, with the
-  label and default bus printed next to it), power inputs with their range (battery pads, 5V pin, 3V3 pin), USB
+  label and default bus printed next to it), power inputs with their range (battery pads, 5V pin, 3V3 pin), the
+  rails its own regulator puts out for your parts (`rails`: the 3V3 pin's 3.3 V, which inputs feed it), USB
   ports (the chip's own USB or a bridge, whether it needs VBUS), the default flash power and its onboard parts (LEDs,
   buttons, RF switch, sensors with their chip from the chip library, ...).
 
@@ -34,6 +35,7 @@ from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_valid
 
 from .controller_data import BUILT_IN
 from .footprints import SIDES, USB_SIDES, resolve
+from .volts import IoVoltage, Rail
 
 KINDS = ("mcu", "module", "board")
 # what a GPIO can do, for the pinout tables and later the pin-map checks
@@ -176,6 +178,7 @@ class McuIn(Base):
     flash_family: Literal[FLASH_FAMILIES] | None = None  # type: ignore[valid-type]  # None: the tracker can't flash it yet
     core: str = Field("", max_length=120)
     voltage: Voltage | None = None
+    io: IoVoltage | None = None  # what its GPIOs take and read as high (volts.py)
     gpios: list[Gpio] = Field(min_length=1, max_length=200)
     features: list[Feature] = Field(default_factory=list, max_length=60)
 
@@ -237,6 +240,7 @@ class BoardIn(Base):
     layout: Layout | None = None  # its own drawing; left out: the footprint's (footprints.py)
     pins: list[Pin] = Field(min_length=1, max_length=200)
     power_inputs: list[PowerInput] = Field(default_factory=list, max_length=12)
+    rails: list[Rail] = Field(default_factory=list, max_length=8)  # what its own regulator puts out (its 3V3 pin)
     usb: list[Usb] = Field(default_factory=list, max_length=4)
     flash: Flash = Field(default_factory=Flash)
     onboard: list[Onboard] = Field(default_factory=list, max_length=40)
@@ -248,6 +252,17 @@ class BoardIn(Base):
         if len(names) != len(set(names)):
             raise ValueError(f"a pin is listed twice: {', '.join(sorted({n for n in names if names.count(n) > 1}))}")
         return v
+
+    @model_validator(mode="after")
+    def _rails(self):
+        names = [r.name for r in self.rails]
+        if len(names) != len(set(names)):
+            raise ValueError("a rail is listed twice")
+        inputs = {p.name for p in self.power_inputs}
+        bad = sorted({f for r in self.rails for f in r.fed_by if f not in inputs})
+        if bad:
+            raise ValueError(f"a rail is fed by a power input the board doesn't have: {', '.join(bad)}")
+        return self
 
     @model_validator(mode="after")
     def _placed_once(self):
@@ -349,6 +364,7 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
                 "flash_family": family, "flash_from": family_from, "mcu_flash_family": chip.get("flash_family") if chip else None,
                 "footprint": b.get("footprint", ""),
                 "power_inputs": [{k: p.get(k) for k in ("name", "min_mv", "max_mv", "charger")} for p in b.get("power_inputs", [])],
+                "rails": b.get("rails", []),
                 "source": r["source"], "agent": r["agent"], "checked": r["checked"],
                 "built_in": r["name"].lower() in SHIPPED, "used_by": built, "updated_at": r["updated_at"]}
 
@@ -361,6 +377,7 @@ def setup(app, q_one, q_all, mcp_settings, Jsonb) -> None:
         return {**summary(r, rows), "body": r["body"], "created_at": r["created_at"],
                 "gpios": chip["gpios"] if chip and r["kind"] != "mcu" else None,
                 "features": chip.get("features", []) if chip and r["kind"] != "mcu" else None,
+                "io": chip.get("io") if chip and r["kind"] != "mcu" else None,
                 "module": module if module and module["kind"] == "module" else None,
                 "layout": resolve(r["body"]), "problems": problems(r["body"], by_name)}
 

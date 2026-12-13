@@ -61,6 +61,7 @@
       const i2c = onBus(c, 'i2c');
       if (i2c && (r.where === 'none' || r.where === 'spi') && !onBus(c, 'spi')) r.where = 'm';
       if (!i2c && onBus(c, 'spi')) r.where = 'spi';
+      if (!c.body.buses?.length) r.where = 'none'; // a regulator or level shifter: not on a bus itself
       if (r.where !== 'none' && r.where !== 'spi' && parseAddr(r.addr) == null && i2c?.addresses?.[0] != null) r.addr = hex(i2c.addresses[0]);
     }
     dirty = true;

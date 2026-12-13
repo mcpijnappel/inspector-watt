@@ -19,6 +19,10 @@ and per bus how its messages go (`style`):
 A chip that's the same on both buses repeats its table; one that differs (the BME680 pages its registers on SPI)
 gets a different one.
 
+A chip may also say its voltages (`voltage`: supply, an I/O supply when it has one, what its bus pins take, the lowest
+high they read), for the voltage checks. Power parts (LDO, buck, boost: `converter`) and level shifters (`shifter`)
+are library entries too, with no bus. See volts.py.
+
 Values are formulas over the bytes that came back, in a small language that's parsed, never run as code:
 numbers, + - * /, brackets and byte helpers: u8(i) s8(i) u16(i) s16(i) (big-endian), u16le(i) s16le(i), u24(i),
 u32(i) u32le(i), with i the index of the first byte. E.g. "-45 + 175 * u16(0) / 65535".
@@ -36,13 +40,17 @@ import re
 from typing import Annotated, Literal
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .chip_voltages import POWER_PARTS, VOLTAGES
+from .volts import ChipVoltage, Converter, Shifter
 
 BYTE_FUNCS = {"u8": 1, "s8": 1, "u16": 2, "s16": 2, "u16le": 2, "s16le": 2, "u24": 3, "u32": 4, "u32le": 4}
 TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|([a-z][a-z0-9]*)|(.))")
 NAME = r"^[A-Za-z0-9][A-Za-z0-9 ._+/-]*$"
 # what a chip is, for the library's type filter (the UI names them: Sensor, I2C switch, Memory, ...)
-CATEGORIES = ("sensor", "switch", "memory", "clock", "display", "converter", "gpio", "other")
+# (power: LDOs, bucks and boosts; shifter: level shifters. "converter" is an ADC, current or battery monitor)
+CATEGORIES = ("sensor", "switch", "memory", "clock", "display", "converter", "gpio", "power", "shifter", "other")
 # what a chip measures, a fixed list so "temperature" finds every temperature sensor; a chip can have several
 TAGS = ("temperature", "humidity", "pressure", "gas", "co2", "light", "spectral", "uv", "infrared", "acceleration",
         "rotation", "magnetic", "distance", "current", "voltage", "power", "battery", "analog")
@@ -303,10 +311,21 @@ class ChipIn(BaseModel):
     kind: str = Field("", max_length=80)
     category: Literal[CATEGORIES] | None = None  # type: ignore[valid-type]
     tags: list[Literal[TAGS]] = Field(default_factory=list, max_length=len(TAGS))  # type: ignore[valid-type]
-    buses: list[Bus] = Field(min_length=1, max_length=4)
+    buses: list[Bus] = Field(default_factory=list, max_length=4)  # empty only for a power part or a level shifter
+    voltage: ChipVoltage | None = None  # its supply and what its bus pins take (volts.py)
+    converter: Converter | None = None  # a power part: input, outputs, dropout
+    shifter: Shifter | None = None  # a level shifter: its A and B side
     datasheet: str = Field("", max_length=200)
     datasheet_url: str = Field("", max_length=300, pattern=r"^(https?://\S+)?$")
     notes: str = Field("", max_length=2000)
+
+    @model_validator(mode="after")
+    def _what(self):
+        if self.converter and self.shifter:
+            raise ValueError("a part is a power converter or a level shifter, not both")
+        if not self.buses and not (self.converter or self.shifter):
+            raise ValueError("a chip needs a bus (I2C or SPI); only power parts and level shifters have none")
+        return self
 
     @field_validator("tags")
     @classmethod
@@ -518,6 +537,11 @@ BUILT_IN: list[dict] = [
            "InvenSense MPU-6000/MPU-6050 product specification PS-MPU-6000A-00, revision 3.1",
            "https://cdn.sparkfun.com/datasheets/Components/General%20IC/PS-MPU-6000A.pdf",
            "Address 0x68 with AD0 low, 0x69 with AD0 high. The MPU-6050 has I2C only (the MPU-6000 adds SPI).", tags=('acceleration', 'rotation')),
+    _basic("ICM-20948", "TDK InvenSense", "Accelerometer, gyroscope and magnetometer", "sensor", [0x68, 0x69],
+           "TDK InvenSense ICM-20948 datasheet DS-000189, revision 1.3 (June 2017)",
+           "https://cdn.sparkfun.com/assets/7/f/e/c/d/DS-000189-ICM-20948-v1.3.pdf",
+           "Address 0x68 with AD0 low, 0x69 with AD0 high. TDK marks it end of life.",
+           tags=('acceleration', 'rotation', 'magnetic')),
     _basic("INA219", "Texas Instruments", "Current and power monitor", "converter", list(range(0x40, 0x50)),
            "TI INA219, SBOS448G (revised December 2015)", "https://www.ti.com/lit/ds/symlink/ina219.pdf",
            "16 addresses from A1 and A0 (each to GND, VS, SDA or SCL).", tags=('current', 'voltage', 'power')),
@@ -552,6 +576,11 @@ BUILT_IN: list[dict] = [
            "address, so it isn't in the library for SPI."),
 ]
 
+
+for _c in BUILT_IN:  # the voltages from their datasheets (chip_voltages)
+    if _c["name"] in VOLTAGES:
+        _c["voltage"] = VOLTAGES[_c["name"]]
+BUILT_IN += POWER_PARTS
 
 SHIPPED = {c["name"].lower(): c for c in BUILT_IN}
 

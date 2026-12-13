@@ -2,7 +2,8 @@
   // Add or edit a chip in the sensor library, as a popup: name and datasheet on top, a tab per bus (I2C, SPI) with its
   // settings and its register or command table (rows can be added, moved and removed; a row opens for its bits and
   // readings, each formula checked as you type). Form | JSON switches to the raw table for agents and power users.
-  import { api, CHIP_CATEGORIES, CHIP_TAGS, type Chip, type ChipTable } from '../../lib/api';
+  import { api, CHIP_CATEGORIES, CHIP_TAGS, CONVERTER_KINDS, type Chip, type ChipTable } from '../../lib/api';
+  import { CONVERTER_NAMES } from '../../lib/volts';
   import { addBus, CATEGORY_NAMES, TAG_NAMES, fromDraft, fromJson, hex, newCmd, newRow, num, toDraft, toJson, type DBus, type DValue, type Draft } from '../../lib/chipdraft';
   import { check, fmtValue, parseBytes } from '../../lib/formula';
 
@@ -246,6 +247,65 @@
           <label class="f wide"><span>Notes</span><textarea class="input notes" bind:value={draft.notes} placeholder="What the Bus panel or the next person should know"></textarea></label>
         </div>
 
+        {#if draft.category === 'power'}
+          <fieldset class="vset">
+            <legend>Power converter</legend>
+            <div class="grid">
+              <label class="f"><span>Kind</span>
+                <select class="input" bind:value={draft.conv.kind}>{#each CONVERTER_KINDS as k (k)}<option value={k}>{CONVERTER_NAMES[k]}</option>{/each}</select>
+              </label>
+              <div class="f"><span>Input (V)</span><span class="vr"><input class="input mono" bind:value={draft.conv.input.min} placeholder="2.5" aria-label="Input from" />–<input class="input mono" bind:value={draft.conv.input.max} placeholder="6.0" aria-label="Input up to" /></span></div>
+              <label class="f"><span>Fixed outputs (V, comma between)</span><input class="input mono" bind:value={draft.conv.outputs} placeholder="1.8, 3.3" /></label>
+              <div class="f"><span>Adjustable output (V)</span><span class="vr"><input class="input mono" bind:value={draft.conv.adj.min} placeholder="none" aria-label="Adjustable from" />–<input class="input mono" bind:value={draft.conv.adj.max} aria-label="Adjustable up to" /></span></div>
+              <label class="f"><span>Dropout (mV, at the rated current)</span><input class="input mono" bind:value={draft.conv.dropout} placeholder="e.g. 250" /></label>
+              <label class="f"><span>Rated current (mA)</span><input class="input mono" bind:value={draft.conv.maxMa} placeholder="e.g. 600" /></label>
+              <label class="f wide"><span>Where in the datasheet</span><input class="input" bind:value={draft.conv.source} placeholder="e.g. 7.3 Recommended operating conditions, 7.5 Electrical characteristics" /></label>
+            </div>
+          </fieldset>
+        {:else if draft.category === 'shifter'}
+          <fieldset class="vset">
+            <legend>Level shifter</legend>
+            <div class="grid">
+              <div class="f"><span>A side (VREF1 / VCCA, V)</span><span class="vr"><input class="input mono" bind:value={draft.shift.a.min} placeholder="1.0" aria-label="A side from" />–<input class="input mono" bind:value={draft.shift.a.max} placeholder="3.6" aria-label="A side up to" /></span></div>
+              <div class="f"><span>B side (VREF2 / VCCB, V)</span><span class="vr"><input class="input mono" bind:value={draft.shift.b.min} placeholder="1.8" aria-label="B side from" />–<input class="input mono" bind:value={draft.shift.b.max} placeholder="5.5" aria-label="B side up to" /></span></div>
+              <label class="f check"><input type="checkbox" bind:checked={draft.shift.aBelowB} /><span>The A side must be at or below the B side</span></label>
+              <label class="f wide"><span>Where in the datasheet</span><input class="input" bind:value={draft.shift.source} /></label>
+            </div>
+          </fieldset>
+        {:else}
+          <details class="more vset" open={!!draft.volt.supply.min || !!draft.volt.supply.max}>
+            <summary>Voltages (for the voltage checks in a project's hardware)</summary>
+            <div class="grid">
+              <div class="f"><span>Supply, VDD (V)</span><span class="vr"><input class="input mono" bind:value={draft.volt.supply.min} placeholder="1.71" aria-label="Supply from" />–<input class="input mono" bind:value={draft.volt.supply.max} placeholder="3.6" aria-label="Supply up to" /></span></div>
+              <div class="f"><span>I/O supply, VDDIO (V; only with its own pin)</span><span class="vr"><input class="input mono" bind:value={draft.volt.io.min} placeholder="none" aria-label="I/O supply from" />–<input class="input mono" bind:value={draft.volt.io.max} aria-label="I/O supply up to" /></span></div>
+              {#if draft.volt.io.min || draft.volt.io.max || draft.volt.ioOver}
+                <label class="f"><span>I/O supply at most supply + (V)</span><input class="input mono" bind:value={draft.volt.ioOver} placeholder="e.g. 0.1, or empty" /></label>
+              {/if}
+              <div class="f"><span>Its bus pins take (absolute maximum)</span>
+                <span class="vr">
+                  <select class="input" bind:value={draft.volt.pins} aria-label="Pins take">
+                    <option value="">not given</option><option value="supply_plus">{draft.volt.io.min ? 'I/O supply' : 'supply'} +</option>{#if draft.volt.io.min}<option value="vdd_plus">supply (VDD) +</option>{/if}<option value="fixed">up to</option>
+                  </select>
+                  {#if draft.volt.pins}<input class="input mono" bind:value={draft.volt.pinsV} placeholder={draft.volt.pins === 'fixed' ? '3.6' : '0.3'} aria-label="Volts" />V{/if}
+                </span>
+              </div>
+              {#if draft.volt.pins === 'supply_plus' || draft.volt.pins === 'vdd_plus'}
+                <label class="f"><span>…but never above (V)</span><input class="input mono" bind:value={draft.volt.pinsCap} placeholder="e.g. 4.8, or empty" /></label>
+              {/if}
+              <div class="f"><span>Reads high from (VIH min)</span>
+                <span class="vr">
+                  <select class="input" bind:value={draft.volt.high} aria-label="Reads high from">
+                    <option value="">not given</option><option value="ratio">a share of the {draft.volt.io.min ? 'I/O supply' : 'supply'}</option><option value="fixed">a fixed voltage</option>
+                  </select>
+                  {#if draft.volt.high}<input class="input mono" bind:value={draft.volt.highV} placeholder={draft.volt.high === 'ratio' ? '0.7' : '1.26'} aria-label={draft.volt.high === 'ratio' ? 'Share' : 'Volts'} />{draft.volt.high === 'ratio' ? '×' : 'V'}{/if}
+                </span>
+              </div>
+              <label class="f wide"><span>Where in the datasheet</span><input class="input" bind:value={draft.volt.source} placeholder="e.g. table 4 Electrical specifications, table 6 Absolute maximum ratings" /></label>
+              <label class="f wide"><span>Voltage notes</span><input class="input" bind:value={draft.volt.notes} placeholder="e.g. the datasheet says pull SCL up to 1.8 V" /></label>
+            </div>
+          </details>
+        {/if}
+
         <div class="tabs" role="tablist" aria-label="Bus">
           {#each draft.buses as b, i (b.bus)}
             <button type="button" class="t" role="tab" aria-selected={bus === b} onclick={() => { tab = i; open = null; }}>{BUS(b.bus)}</button>
@@ -428,6 +488,12 @@
   .f > span { font-size: var(--fs-small); color: var(--faint); }
   .f.wide { grid-column: 1 / -1; }
   .f.wide2 { grid-column: span 2; }
+  .vset { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 12px 12px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+  .vset legend, .vset summary { font-size: var(--fs-body); color: var(--muted); padding: 0 4px; }
+  .vr { display: flex; align-items: center; gap: 6px; color: var(--faint); }
+  .vr .input { min-width: 0; flex: 1; }
+  .vr select.input { flex: 1.4; }
+  .f.check { flex-direction: row; align-items: center; gap: 8px; }
   .input.bad { border-color: var(--rec); }
   .tagpick { display: flex; flex-wrap: wrap; gap: 6px; }
   .tagbtn { font: inherit; font-size: var(--fs-small); padding: 3px 10px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }

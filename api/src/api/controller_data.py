@@ -13,6 +13,7 @@ document and its version, `datasheet_url` / `url` the copy that was read):
 - Module pads: the module datasheets' "Pin Definitions" tables.
 - Dev boards: the Seeed Studio wiki pin maps (text tables), Espressif's esp-dev-kits user guides (header tables) and
   Raspberry Pi's Pico datasheets.
+- Voltages (an MCU's `io`, a board's `rails`): controller_volts, read on 2026-12-13, each with its own `source`.
 
 Only what those pages say is in here. Where a page leaves something out (a battery range, whether a USB port needs
 VBUS), the field is left out rather than guessed.
@@ -23,6 +24,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+
+from .controller_volts import IO, RAILS
 
 # a pin label on the board -> the default bus function it marks
 _LABEL_DEFAULT = {"SDA": "i2c_sda", "SCL": "i2c_scl", "TX": "uart_tx", "RX": "uart_rx", "SCK": "spi_sck",
@@ -1944,3 +1947,8 @@ PICOS = [
 ]
 
 BUILT_IN: list[dict] = [*MCUS, *MODULES, *XIAO, *DEVKITS, *PICOS]
+for _e in BUILT_IN:  # the voltages (#102): an MCU's GPIOs, a board's 3V3 output (controller_volts)
+    if _e["kind"] == "mcu" and _e["name"] in IO:
+        _e["io"] = IO[_e["name"]]
+    if _e["kind"] == "board" and _e["name"] in RAILS:
+        _e["rails"] = [RAILS[_e["name"]]]

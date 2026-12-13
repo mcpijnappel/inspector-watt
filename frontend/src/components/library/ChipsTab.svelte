@@ -8,6 +8,7 @@
   import { CATEGORY_NAMES, TAG_NAMES, hex, toJson } from '../../lib/chipdraft';
   import { library, onBus } from '../../lib/chips.svelte';
   import ChipForm from './ChipForm.svelte';
+  import VoltageFacts from './VoltageFacts.svelte';
   import SectionHead from '../settings/SectionHead.svelte';
 
   type Filter = { q: string; bus: '' | 'i2c' | 'spi'; category: '' | ChipCategory; tag: '' | ChipTag; source: '' | Chip['source']; onBoard: boolean };
@@ -163,13 +164,13 @@
         {#each shown as c (c.id)}
           <button type="button" class="item" aria-current={chip?.id === c.id} onclick={() => { selected = c.name; confirm = null; }}>
             <span class="nm">{c.name}{#if c.boards.length}<span class="used" title="In {c.boards.join(', ')}">{c.boards.length}</span>{/if}</span>
-            <span class="meta">{c.body.kind || c.body.vendor || '–'} · {c.body.buses.map((b) => b.bus === 'i2c' ? `${(b.addresses ?? []).slice(0, 2).map((a) => hex(a)).join(', ')}${(b.addresses ?? []).length > 2 ? '…' : ''}` : 'SPI').join(' · ')}</span>
+            <span class="meta">{c.body.kind || c.body.vendor || '–'}{c.body.buses.length ? ' · ' : ''}{c.body.buses.map((b) => b.bus === 'i2c' ? `${(b.addresses ?? []).slice(0, 2).map((a) => hex(a)).join(', ')}${(b.addresses ?? []).length > 2 ? '…' : ''}` : 'SPI').join(' · ')}</span>
             <span class="tags">
               {#if c.source === 'built-in'}<span class="tag">built in</span>
               {:else if changed(c)}<span class="tag">built in, changed</span>{/if}
               {#if c.source === 'agent'}{#if c.checked}<span class="tag ok">checked</span>{:else}<span class="tag warn">to check</span>{/if}<span class="tag agent">agent</span>
               {:else if c.source === 'you' && !c.built_in}<span class="tag">by you</span>{/if}
-              {#if !hasTable(c)}<span class="tag dim">no table</span>{/if}
+              {#if c.body.buses.length && !hasTable(c)}<span class="tag dim">no table</span>{/if}
             </span>
           </button>
         {:else}
@@ -218,13 +219,15 @@
         {@const buses = t.buses}
         {@const b = buses.find((x) => x.bus === busTab) ?? buses[0]}
         <dl class="facts">
-          <div><dt>Buses</dt><dd>{buses.map(busName).join(' and ')}</dd></div>
+          <div><dt>Buses</dt><dd>{buses.map(busName).join(' and ') || 'none'}</dd></div>
           <div><dt>Type</dt><dd>{t.category ? CATEGORY_NAMES[t.category] : '–'}</dd></div>
           <div><dt>Measures</dt><dd>{(t.tags ?? []).map((x) => TAG_NAMES[x]).join(', ') || '–'}</dd></div>
           <div><dt>In projects</dt><dd>{chip.boards.join(', ') || '–'}</dd></div>
           {#if chip.source !== 'built-in' && (t.datasheet || t.datasheet_url)}<div><dt>Datasheet</dt><dd>{#if t.datasheet_url}<a href={t.datasheet_url} target="_blank" rel="noreferrer">{t.datasheet || 'link'}</a>{:else}{t.datasheet}{/if}</dd></div>{/if}
         </dl>
         {#if t.notes}<p class="small muted notes">{t.notes}</p>{/if}
+        <VoltageFacts {t} />
+        {#if b}
         {#if buses.length > 1}
           <div class="bustabs" role="tablist" aria-label="Bus">
             {#each buses as x (x.bus)}<button type="button" role="tab" aria-selected={x === b} onclick={() => (busTab = x.bus)}>{busName(x)}</button>{/each}
@@ -257,6 +260,7 @@
           <p class="small muted">One control byte: bit n opens port n (0–{(b.ports ?? 8) - 1}), 0x00 closes them all. A chip seen while a port is open belongs to that port.</p>
         {:else}
           <p class="small muted">No {busName(b)} register or command table yet. An agent can fill it from the datasheet (MCP tool <code>chip_save</code>, with "Agents may edit the sensor library" on in Settings → Agents), or Edit it here.</p>
+        {/if}
         {/if}
       {/if}
     </div>
