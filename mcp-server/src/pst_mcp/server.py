@@ -103,6 +103,13 @@ firmware's pin definitions (config.h, platformio.ini), behind the same switch as
 agent, not checked" until the user ticks it. The logic analyzer's channels are the bench's, not the map's: never
 change them from a pin map.
 
+Voltages: rail_map reads a revision's rails (the board's power inputs and 3V3 come from the controller library;
+the ones your PCB makes, e.g. an LDO's 1V8, are the revision's), where each I2C bus is pulled up, and per board the
+power and I2C trees with the voltage checks (a part on a rail outside its range, I2C pins pulled up too high or too
+low, converter input and headroom, level shifter sides). set_rail_map fills the rails and pull-ups, e.g. from the
+schematic; set_project_sensors says which rail each part is on (rail, io_rail), the level shifter it's behind, and a
+breakout's own ranges. Same switch and "not checked" marks as the pin map; only the user marks a warning fine.
+
 Start with list_sessions, then get_session / cycle_summary / search_log. For "what is the device doing now",
 use live_status and live_window. To add phases: search_log for the lines, test_phase_rules, then save_profile.
 """
@@ -640,6 +647,8 @@ class Shifter(BaseModel):
     a: VRange = Field(description="The A side's supply range (VCCA)")
     b: VRange = Field(description="The B side's supply range (VCCB)")
     a_below_b: bool = Field(False, description="The datasheet says VCCA must be at or below VCCB")
+    gap_mv: int | None = Field(None, ge=0, le=5000, description="... and VCCB at least this much above VCCA, e.g. 600 "
+                                                                "for the PCA9306 (VREF2 >= VREF1 + 0.6 V)")
     source: str = ""
 
 
@@ -710,6 +719,13 @@ async def chip_save(table: ChipTable, ctx: Context) -> dict:
     return {"added": saved["name"], "checked": saved["checked"]}
 
 
+class Breakout(BaseModel):
+    vin: VRange | None = Field(None, description="What its VIN pin takes (its regulator's input)")
+    pins_max_mv: int | None = Field(None, ge=100, le=60000, description="The most its I2C pins take (5500 behind its own "
+                                                                       "level shifter)")
+    high_from_mv: int | None = Field(None, ge=100, le=60000, description="The lowest voltage its I2C pins read as high")
+
+
 class SensorEdit(BaseModel):
     id: str | None = Field(None, description="The part's id (s1, s2, ... from project_sensors) to change it; leave out "
                                              "to match by name, or to add a part")
@@ -726,6 +742,20 @@ class SensorEdit(BaseModel):
     address: int | None = Field(None, ge=3, le=0x77, description="I2C: 7-bit address in decimal, e.g. 68 for 0x44")
     switch: bool | None = Field(None, description="I2C: it's an I2C switch (its writes open ports)")
     notes: str | None = None
+    rail: str | None = Field(None, max_length=40, description="The rail its supply (VDD) is on, by name: a board's (3V3, "
+                                                             "Battery pads, 5V pin) or one of rail_map's (1V8); a "
+                                                             "level shifter: its bus side. Empty string: not set (then "
+                                                             "assumed on the controller's 3V3)")
+    io_rail: str | None = Field(None, max_length=40, description="A chip with its own I/O supply (VDDIO): the rail that is "
+                                                                "on, when not `rail`; a level shifter: its parts side. "
+                                                                "Empty string: not set")
+    behind: str | None = Field(None, description="I2C: the level shifter it sits behind (its part id s1.., or name); "
+                                                 "empty string: on the bus itself. A level shifter is a part too: I2C, "
+                                                 "no address")
+    breakout: Breakout | None = Field(None, description="It's on a breakout board: the breakout's own ranges replace "
+                                                        "the chip's (its VIN, what its I2C pins take, where they read "
+                                                        "high); {} when on a breakout whose ranges aren't known (then "
+                                                        "not checked)")
 
 
 async def _revision(project: str | int | None, revision: str | None) -> tuple[dict, dict]:
@@ -753,7 +783,7 @@ async def _revision(project: str | int | None, revision: str | None) -> tuple[di
 
 def _part(s: dict) -> dict:
     return {k: s[k] for k in ("id", "role", "name", "chip", "bus", "bus_no", "port", "address", "switch", "notes", "place",
-                              "status", "was")
+                              "status", "was", "rail", "io_rail", "behind", "breakout")
             if s.get(k) not in (None, "")}
 
 
@@ -842,15 +872,25 @@ async def set_project_sensors(
         hit = find(e.id) if e.id else (find(e.name) if e.name else None)
         if e.id and hit is None:
             raise ApiError(f"no part {e.id} in {full['name']} {rev['name']}")
+        if d.get("behind"):
+            sh = find(d["behind"])
+            if sh is None:
+                raise ApiError(f"no part {d['behind']!r} to sit behind in {full['name']} {rev['name']}")
+            if not sh.get("id"):
+                raise ApiError(f"{d['behind']} is new: add it first, then put parts behind it in a second call")
+            d["behind"] = sh["id"]
         if hit:
             if "chip" in d and (hit.get("chip") or "").lower() != d["chip"].lower() and "role" not in d:
                 hit["role"] = ""  # the new chip's tags
             hit.update(d)
-            for k in ("port", "address", "switch", "bus_no"):
+            for k in ("port", "address", "switch", "bus_no", "behind"):
                 if hit.get("bus") != "i2c":
                     hit.pop(k, None)
         else:
-            now.append(d)
+            now.append(hit := d)
+        for k in ("rail", "io_rail", "behind"):
+            if hit.get(k) == "":
+                hit.pop(k)  # not set
     saved = await api.request("PUT", f"/api/revisions/{rev['id']}/sensors", json=now)
     return {"project": full["name"], "revision": rev["name"], "sensors": saved}
 
@@ -1042,6 +1082,146 @@ async def set_pin_map(
         body["points"] = pts
     saved = await api.request("PUT", f"/api/revisions/{rev['id']}/pins", json=body, agent=hw.client_name(ctx))
     return _pin_map(saved, full["name"])
+
+
+class RailEdit(BaseModel):
+    id: str | None = Field(None, description="The rail's id (r1, r2, ... from rail_map) to change it; leave out to "
+                                             "match by name, or to add a rail")
+    name: str | None = Field(None, max_length=24, description="Its name as the schematic says it: 1V8, VDD_SENS, 5V")
+    from_: str | None = Field(None, alias="from", max_length=40,
+                              description="The rail it's made from, by name: a board's (3V3, Battery pads, 5V pin) or "
+                                          "another of yours")
+    part: str | None = Field(None, max_length=48, description="The power part that makes it (an LDO, buck or boost from "
+                                                              "chips_list, category power); empty string: typed, no part")
+    mv: int | None = Field(None, ge=100, le=60000, description="Its voltage in mV; left out with a part that has one "
+                                                               "fixed output: that one")
+    notes: str | None = Field(None, max_length=300)
+    model_config = {"populate_by_name": True}
+
+
+class PullUpEdit(BaseModel):
+    bus_no: int = Field(1, ge=1, le=8, description="The I2C bus (the pin map's bus number)")
+    port: int | None = Field(None, ge=0, le=7, description="A switch port with its own pull-ups (a different voltage than "
+                                                           "the bus); leave out for the bus itself")
+    rail: str = Field(max_length=40, description="The rail its pull-up resistors go to, by name; empty string: take "
+                                                 "this row off")
+
+
+def _lines(nodes: list[dict], pre: str | None = None) -> list[str]:
+    """A tree as text: "└ 1V8 (TLV755P · your PCB): 1.8 V ✓"."""
+    out = []
+    marks = {"ok": " ✓", "warn": " ⚠", "none": " (not checked)"}
+    for i, n in enumerate(nodes):
+        last = i == len(nodes) - 1
+        br = "" if pre is None else ("└ " if last else "├ ")
+        bits = [n["label"]] + ([f"[{', '.join(n['tags'])}]"] if n["tags"] else []) + ([f"({n['why']})"] if n["why"] else [])
+        val = f": {n['value']}" if n["value"] else ""
+        out.append(f"{pre or ''}{br}{' '.join(bits)}{val}{marks.get(n['state'], '')}")
+        out += _lines(n["children"], "" if pre is None else pre + ("   " if last else "│  "))
+    return out
+
+
+def _power(m: dict, project: str) -> dict:
+    labels = {p["id"]: p["label"] for p in m["parts"]}
+
+    def check(c: dict) -> str:
+        return c["message"] + (f" [marked fine: {c['fine']}]" if c.get("fine") else "")
+
+    def rail(r: dict) -> dict:
+        return {k: v for k, v in {"id": r["id"], "name": r["name"], "from": r["from"], "part": r.get("part"),
+                                  "mv": r.get("mv"), "notes": r.get("notes") or None, "by": _by(r),
+                                  "since_before": r.get("status") if m["before"] else None}.items() if v is not None}
+
+    def pull(p: dict) -> str:
+        return f"bus {p['bus_no']}{'' if p.get('port') is None else f' port {p['port']}'} on {p['rail']}"
+
+    def part(p: dict) -> dict:
+        return {k: v for k, v in {"id": p["id"], "part": p["label"], "rail": p.get("rail"), "io_rail": p.get("io_rail"),
+                                  "behind": labels.get(p.get("behind"), p.get("behind")), "breakout": p.get("breakout")}.items()
+                if v is not None}
+    return {"project": project, "revision": m["revision"]["name"], "before": m["before"],
+            "rails": [rail(r) for r in m["rails"]], **({"gone": m["gone"]} if m["gone"] else {}),
+            "pullups": [pull(p) for p in m["pullups"]],
+            "parts": [part(p) for p in m["parts"] if p["bus"] != "none" or p.get("rail") or p.get("chip")],
+            "boards": [{"entry": b["name"], "controllers": b["controllers"], "mcu": b["mcu"], "io_rail": b["io"],
+                        "power_tree": _lines(b["power"]), "i2c_tree": _lines(b["i2c"]),
+                        "checks": [check(c) for c in b["checks"]]} for b in m["boards"]]}
+
+
+@mcp.tool()
+async def rail_map(
+    project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
+    revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
+) -> dict:
+    """A revision's power design and voltage checks. Its rails: the ones your PCB makes (id, name, the rail it's made
+    from, the power part, voltage, who wrote it, how it changed against the revision before); the I2C pull-ups (per bus,
+    and switch ports with their own); per part the rails it's on (rail: VDD; io_rail: VDDIO, or a level shifter's
+    parts side), the shifter it's behind, a breakout's ranges. Per library entry of the controllers: the power tree
+    (power input → the board's 3V3 → your rails → parts) and the I2C tree (the controller's pins → bus → switch port →
+    part), with ✓ / ⚠, and the checks: a part's supply and I/O supply against its rails (a battery at both ends), its
+    I2C pins against the voltage they're pulled up to (too high to take, too low to read high), converters' input,
+    headroom and output, level shifter sides, the controller's own pins; notes for what isn't set (assumed on the
+    controller's 3V3) or has no voltages in the sensor library. A warning a person marked fine says why."""
+    full, rev = await _revision(project, revision)
+    return _power(await api.get(f"/api/revisions/{rev['id']}/power"), full["name"])
+
+
+@mcp.tool()
+async def set_rail_map(
+    ctx: Context,
+    rails: Annotated[list[RailEdit], Field(description="Rails your PCB makes to add or change: by id, else by name (only "
+                                                       "the fields given change; a new one needs name, from, and a part "
+                                                       "or mv)")] = [],
+    remove_rails: Annotated[list[str], Field(description="Rails to take off, by id or name")] = [],
+    pullups: Annotated[list[PullUpEdit], Field(description="Where each I2C bus is pulled up: per bus (and switch port with "
+                                                           "its own pull-ups) the rail; replaces that row")] = [],
+    project: Annotated[str | None, Field(description="Project name or id; default: the bench's")] = None,
+    revision: Annotated[str | None, Field(description="Revision name; default: the bench's, else the current one")] = None,
+) -> dict:
+    """Fill a revision's power design, e.g. from its schematic: the rails your PCB makes (an LDO making 1V8 from 3V3:
+    the part from chips_list, category power) and the rail each I2C bus is pulled up to. The board's own rails (its
+    power inputs, its 3V3) come from the controller library: don't add those. Which rail each part is on goes with
+    set_project_sensors (rail, io_rail, behind). What you save is marked "by agent, not checked" until the user ticks
+    it; only the user marks a warning fine. Needs "Agents may edit the library" in Settings → Agents; if it's off, ask
+    the user to switch it on."""
+    full, rev = await _revision(project, revision)
+    m = await api.get(f"/api/revisions/{rev['id']}/power")
+    now = [{k: r[k] for k in ("id", "name", "from", "part", "mv", "notes") if r.get(k) is not None} for r in m["rails"]]
+
+    def find(key: str) -> dict | None:
+        return next((r for r in now if r.get("id") == key), None) or next(
+            (r for r in now if r["name"].lower() == key.lower()), None)
+    for key in remove_rails:
+        hit = find(key)
+        if hit is None:
+            raise ApiError(f"no rail {key!r} in the power design of {full['name']} {rev['name']}")
+        now.remove(hit)
+    for e in rails:
+        d = e.model_dump(exclude_none=True, by_alias=True, exclude={"id"})
+        hit = find(e.id) if e.id else (find(e.name) if e.name else None)
+        if e.id and hit is None:
+            raise ApiError(f"no rail {e.id} in the power design of {full['name']} {rev['name']}")
+        if hit:
+            if not e.id:
+                d.pop("name", None)  # matched by name: a rename goes by id
+            if "part" in d and "mv" not in d:
+                hit.pop("mv", None)  # the new part's voltage
+            hit.update(d)
+            if hit.get("part") == "":
+                hit.pop("part")
+        elif not (e.name and e.from_):
+            raise ApiError("a new rail needs name and from")
+        else:
+            now.append({k: v for k, v in d.items() if v != ""})
+    ups = {(p["bus_no"], p.get("port")): p for p in m["pullups"]}
+    for p in pullups:
+        if p.rail.strip():
+            ups[(p.bus_no, p.port)] = {"bus_no": p.bus_no, **({"port": p.port} if p.port is not None else {}), "rail": p.rail}
+        else:
+            ups.pop((p.bus_no, p.port), None)
+    saved = await api.request("PUT", f"/api/revisions/{rev['id']}/power", json={"rails": now, "pullups": list(ups.values())},
+                              agent=hw.client_name(ctx))
+    return _power(saved, full["name"])
 
 
 @mcp.tool()

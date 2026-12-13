@@ -1,12 +1,13 @@
 <script lang="ts">
   // The Hardware tab (#/p/<id>/hardware?rev=<rid>): on the left the project's revisions (current on top, retired below,
   // New revision) and its batteries; on the right the revision picked: its battery, Edit and Retire, its controllers,
-  // its pin map (Pins), Logs & buses and sensors. Scratch (built in) has one revision, so no list, no revision of its
-  // own to edit and no pin map.
+  // its voltage checks (Power), its pin map (Pins), Logs & buses and sensors. Scratch (built in) has one revision, so
+  // no list, no revision of its own to edit, no power design and no pin map.
   import BatteriesCard from './BatteriesCard.svelte';
   import ControllersPanel from './ControllersPanel.svelte';
   import LogsPanel from './LogsPanel.svelte';
   import PinsPanel from './PinsPanel.svelte';
+  import PowerPanel from './PowerPanel.svelte';
   import RevisionForm from './RevisionForm.svelte';
   import SensorsPanel from './SensorsPanel.svelte';
   import { api, type Project, type Revision } from '../../lib/api';
@@ -19,6 +20,12 @@
   let { project, rev, onchange, onreload }: Props = $props();
 
   let adding = $state(false);
+  /** The Sensors editor, opened by the Power panel's "Fix in Sensors" too. */
+  let sensorsMode = $state<'edit' | 'add' | null>(null);
+  function fixSensors() {
+    sensorsMode = rev.sensors.length ? 'edit' : 'add';
+    requestAnimationFrame(() => document.getElementById('sensors')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
   let newName = $state('');
   let editing = $state(false);
   let confirm = $state<'retire' | 'delete' | null>(null);
@@ -87,7 +94,7 @@
         {#if adding}
           <form class="newrev" onsubmit={add}>
             <label class="field">Name of the new revision<input class="input" type="text" bind:value={newName} maxlength="30" /></label>
-            <p class="cap">A copy of {rev.name}: its controllers, sensors, pin map and settings. It becomes the current one{project.revisions.some((r) => r.status === 'current') ? '; the current one becomes old' : ''}.</p>
+            <p class="cap">A copy of {rev.name}: its controllers, sensors, power design, pin map and settings. It becomes the current one{project.revisions.some((r) => r.status === 'current') ? '; the current one becomes old' : ''}.</p>
             <div class="actions">
               <button class="btn small ghost" type="button" onclick={() => (adding = false)}>Cancel</button>
               <button class="btn small primary" type="submit" disabled={busy || !newName.trim()}>Add revision</button>
@@ -146,9 +153,10 @@
     {/if}
     {#key rev.id}
       <ControllersPanel {project} {rev} {onchange} />
+      {#if !project.scratch}<PowerPanel {rev} onfixsensors={fixSensors} />{/if}
       {#if !project.scratch}<PinsPanel {rev} />{/if}
       <LogsPanel {project} {rev} onchange={onreload} />
-      <SensorsPanel {project} {rev} onchange={onreload} />
+      <SensorsPanel {project} {rev} onchange={onreload} bind:mode={sensorsMode} />
     {/key}
   </div>
 </div>

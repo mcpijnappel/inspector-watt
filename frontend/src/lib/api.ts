@@ -312,6 +312,36 @@ export type Sensor = {
   id?: string; role: string; name: string; chip?: string; bus: 'i2c' | 'spi' | 'none'; port?: number; address?: number; switch?: boolean; notes: string;
   /** I2C: which of the pin map's I2C buses it's on (none: 1) */
   bus_no?: number;
+  /** Voltages (#102): the rail its supply is on (a level shifter: its bus side; none: assumed on the controller's 3V3),
+   *  its I/O supply's (a level shifter: its parts side), the shifter it's behind (a part id), a breakout's ranges. */
+  rail?: string; io_rail?: string; behind?: string; breakout?: Breakout;
+};
+/** A part on a breakout: its ranges replace the chip's ({}: on a breakout, ranges not known: not checked). */
+export type Breakout = { vin?: VRange; pins_max_mv?: number; high_from_mv?: number };
+/** A rail your PCB makes (power_design.rails), as stored. */
+export type DesignRail = {
+  id?: string; name: string; from: string; part?: string; mv?: number; notes?: string;
+  source?: 'you' | 'agent'; agent?: string; checked?: boolean;
+  /** against the revision before */
+  status?: 'same' | 'changed' | 'added';
+};
+/** Where an I2C bus (or one switch port with its own) is pulled up to. */
+export type PullUp = { bus_no: number; port?: number; rail: string };
+/** A row of a power or I2C tree. state: ok ✓, warn ⚠, none (no data), '' nothing to say. */
+export type PowerNode = { label: string; why: string; value: string; tags: string[]; state: '' | 'ok' | 'warn' | 'none';
+  kind: 'rail' | 'part' | 'bus' | 'port' | 'shifter'; ref: string | null; children: PowerNode[] };
+/** A voltage check. ref/on: what a "fine" mark is for; fix: where it's mended. */
+export type VoltCheck = { code: string; level: 'warn' | 'note'; message: string; ref: string | null; on: string;
+  fix: 'sensors' | 'power' | null; fine: string | null };
+export type PowerRail = { name: string; lo: number | null; hi: number | null; where: 'board' | 'pcb'; kind: 'input' | 'output' | 'pcb'; what: string };
+export type PowerBoard = { type_id: number | null; name: string; kind: CtlType['kind']; controllers: string[]; mcu: string | null;
+  io: string | null; rails: PowerRail[]; power: PowerNode[]; i2c: PowerNode[]; checks: VoltCheck[] };
+/** GET /api/revisions/{id}/power: the design and, per library entry of its controllers, rails, trees and checks. */
+export type PowerView = {
+  revision: { id: number; name: string }; before: string | null; rails: DesignRail[];
+  gone: { name: string; mv: number | null; part: string | null }[]; pullups: PullUp[]; boards: PowerBoard[];
+  parts: { id: string; label: string; chip: string | null; bus: Sensor['bus']; bus_no?: number; port?: number; rail?: string;
+    io_rail?: string; behind?: string; breakout?: Breakout }[];
 };
 /** As the project shows it: where it sits, and how it changed against the revision before. */
 export type SensorView = Sensor & { id: string; place: string; status?: 'same' | 'moved' | 'replaced' | 'added'; was?: string };
@@ -765,7 +795,7 @@ export type HighFrom = { kind: 'ratio'; ratio: number } | { kind: 'fixed'; mv: n
 export type ChipVoltage = { supply: VRange; io_supply?: VRange; io_over_supply_mv?: number; pins_max?: PinsMax; high_from?: HighFrom; source?: string; notes?: string };
 export const CONVERTER_KINDS = ['ldo', 'buck', 'boost', 'buck_boost'] as const;
 export type Converter = { kind: (typeof CONVERTER_KINDS)[number]; input: VRange; outputs_mv?: number[]; adjustable?: VRange; dropout_mv?: number; max_ma?: number; source?: string };
-export type Shifter = { a: VRange; b: VRange; a_below_b?: boolean; source?: string };
+export type Shifter = { a: VRange; b: VRange; a_below_b?: boolean; gap_mv?: number; source?: string };
 /** An MCU's GPIOs: what they take and read as high. A board's rail: what its own regulator puts out. */
 export type IoVoltage = { io_supply?: VRange; pins_max?: PinsMax; high_from?: HighFrom; source?: string };
 export type Rail = { name: string; pin?: string; mv: number; part?: string; fed_by?: string[]; max_ma?: number; dropout_mv?: number; source?: string; notes?: string };
@@ -1162,6 +1192,11 @@ export const api = {
   deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),
   setSensors: (rid: number, s: Sensor[]) => req<Sensor[]>('PUT', `/api/revisions/${rid}/sensors`, s),
   pins: (rid: number) => req<PinMapView>('GET', `/api/revisions/${rid}/pins`),
+  powerDesign: (rid: number) => req<PowerView>('GET', `/api/revisions/${rid}/power`),
+  setPowerDesign: (rid: number, body: { rails: DesignRail[]; pullups: PullUp[] }) => req<PowerView>('PUT', `/api/revisions/${rid}/power`, body),
+  /** reason null: take the mark off */
+  setPowerFine: (rid: number, c: VoltCheck, reason: string | null) =>
+    req<PowerView>('PUT', `/api/revisions/${rid}/power/fine`, { check: c.code, ref: c.ref, on: c.on, reason }),
   /** points left out: they stay as they are. */
   setPins: (rid: number, uses: PinUse[], points?: PinPoint[]) => req<PinMapView>('PUT', `/api/revisions/${rid}/pins`, { uses, ...(points ? { points } : {}) }),
   benchWiring: () => req<BenchWiring>('GET', '/api/bench/wiring'),

@@ -117,6 +117,7 @@ class Shifter(BaseModel):
     a: Range  # VREF1 / VCCA
     b: Range  # VREF2 / VCCB
     a_below_b: bool = False  # the datasheet wants the A side's supply at or below the B side's
+    gap_mv: Annotated[int, Field(ge=0, le=5000)] | None = None  # ... and the B side at least this much above (PCA9306: 600)
     source: SOURCE = ""
 
 
