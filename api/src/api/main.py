@@ -1488,7 +1488,7 @@ async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
 
 def sensor_at(s: dict) -> str | None:
     """A part's place as the named bus messages write it ("m:0x44", "port 2:0x10", "spi")."""
-    if s.get("bus") == "i2c":
+    if s.get("bus") == "i2c" and s.get("address") is not None:  # a level shifter has none
         return f"m:0x{s['address']:02X}" if s.get("port") is None else f"port {s['port']}:0x{s['address']:02X}"
     return "spi" if s.get("bus") == "spi" else None
 

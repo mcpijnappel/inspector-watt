@@ -126,6 +126,14 @@ def fake_api(calls):
                                                  "points": [{**x, "id": x.get("id") or "x9", "label": x["signal"]}
                                                             for x in sent.get("points", PIN_MAP["points"])]})
             return httpx.Response(200, json=PIN_MAP)
+        if p == "/api/revisions/9/power":
+            if req.method == "PUT":
+                sent = json.loads(req.content)
+                STATE["power_put"] = (sent, req.headers.get("x-pst-agent"))
+                return httpx.Response(200, json={**POWER, "rails": [{**r, "id": r.get("id") or "r9", "source": "agent",
+                                                                     "agent": req.headers.get("x-pst-agent"), "checked": False}
+                                                                    for r in sent["rails"]], "pullups": sent["pullups"]})
+            return httpx.Response(200, json=POWER)
         if p == "/api/chips" and req.method == "GET":
             return httpx.Response(200, json=[{"id": 3, "name": "SHT4x", "body": {"name": "SHT4x", "buses": [{"bus": "i2c", "addresses": [68], "style": "commands"}]},
                                               "source": "built-in", "agent": None, "checked": False, "boards": []}])
@@ -180,6 +188,29 @@ PIN_MAP = {
                 "checks": [{"code": "onboard", "level": "warn", "use": "u2", "pin": "D9", "message": "LED data is on D9 (GPIO9), which the XIAO ESP32C3's own BOOT button uses.", "fine": None},
                            {"code": "strap", "level": "warn", "use": "u2", "pin": "D9", "message": "LED data is on D9 (GPIO9), a strapping pin.", "fine": "pulled up"}]}],
     "checks": [{"code": "no_i2c", "level": "note", "use": None, "pin": None, "message": "no SCL", "fine": None}],
+}
+def _node(label, children=(), **x):
+    return {"label": label, "why": "", "value": "", "tags": [], "state": "", "kind": "part", "ref": None,
+            "children": list(children), **x}
+
+
+POWER = {
+    "revision": {"id": 9, "name": "Rev B"}, "before": "Rev A",
+    "rails": [{"id": "r1", "name": "1V8", "from": "3V3", "part": "TLV755P", "mv": 1800, "source": "you", "checked": True,
+               "status": "added"}],
+    "gone": [], "pullups": [{"bus_no": 1, "rail": "3V3"}],
+    "parts": [{"id": "s1", "label": "SHT4x", "chip": "SHT4x", "bus": "i2c", "rail": "3V3"},
+              {"id": "s2", "label": "old", "chip": "VEML7700", "bus": "i2c"},
+              {"id": "s3", "label": "Soil probe", "chip": None, "bus": "none"}],
+    "boards": [{"type_id": 6, "name": "XIAO ESP32C6", "kind": "board", "controllers": ["C6 #1"], "mcu": "ESP32-C6", "io": "3V3",
+                "rails": [], "power": [_node("Battery pads", [_node("3V3", [_node("1V8", value="1.8 V", state="ok", why="TLV755P · your PCB"),
+                                                                             _node("SHT4x", tags=["VDD"], state="ok")],
+                                                                    value="3.3 V")], value="3.0–4.2 V", why="board · feeds it")],
+                "i2c": [], "checks": [
+                    {"code": "supply", "level": "warn", "message": "AS7343 runs on 1.7–1.98 V, but 3V3 gives 3.3 V.", "ref": "s2",
+                     "on": "x", "fix": "sensors", "fine": None},
+                    {"code": "assumed", "level": "note", "message": "No supply rail set, assumed on 3V3: old.", "ref": None,
+                     "on": "", "fix": "sensors", "fine": None}]}],
 }
 CTL_MCU = {"id": 5, "kind": "mcu", "name": "ESP32-C6", "vendor": "Espressif", "based_on": None, "mcu": "ESP32-C6",
            "flash_family": "esp32", "source": "built-in", "agent": None, "checked": True, "used_by": ["XIAO ESP32C6"]}
@@ -282,6 +313,7 @@ def test_only_safe_writes():
                  ("POST", "/api/sessions/stop"), ("PUT", "/api/bench"), ("DELETE", "/api/sessions/3"),
                  ("POST", "/api/projects"), ("PUT", "/api/projects/1"), ("DELETE", "/api/projects/1"),
                  ("POST", "/api/projects/1/revisions"), ("PUT", "/api/revisions/1"), ("POST", "/api/revisions/1/pins"), ("POST", "/api/projects/1/controllers"),
+                 ("PUT", "/api/revisions/1/power/fine"),
                  ("PUT", "/api/projects/1/controllers/2"), ("DELETE", "/api/revisions/1"),
                  ("DELETE", "/api/profiles/1"), ("PATCH", "/api/sessions/3"), ("POST", "/api/revisions/1/rules"), ("POST", "/api/device/sessions/save-buffer"),
                  ("POST", "/api/flash"), ("GET", "/api/flash/settings"), ("POST", "/api/flash/1/answer"),
@@ -303,7 +335,7 @@ def test_only_safe_writes():
                  ("GET", "/api/flash/3"), ("POST", "/api/agents/requests"), ("GET", "/api/agents/requests/3"),
                  ("POST", "/api/agents/actions"), ("POST", "/api/chips"), ("PUT", "/api/chips/3"),
                  ("PUT", "/api/revisions/1/sensors"), ("PUT", "/api/revisions/1/bus-chips"), ("PUT", "/api/revisions/1/pins"), ("POST", "/api/modules/analyzer/decode"),
-                 ("POST", "/api/controllers"), ("PUT", "/api/controllers/5")]:
+                 ("POST", "/api/controllers"), ("PUT", "/api/controllers/5"), ("PUT", "/api/revisions/1/power")]:
         assert allowed(m, p), (m, p)
     with pytest.raises(ApiError, match="not allowed"):
         run(Api(base_url="http://api").request("POST", "/api/device/power", json={"on": True}))
@@ -322,7 +354,8 @@ READ_TOOLS = {"list_sessions", "get_session", "range_stats", "current_over_time"
               "test_phase_rules", "test_cycle_types", "save_profile", "usb_console_lines", "list_uploads",
               "chips_list", "chip_get", "chip_save", "bus_decode", "session_bus",
               "controllers_list", "controller_get", "controller_save",
-              "project_list", "project_get", "project_sensors", "set_project_sensors", "pin_map", "set_pin_map"}
+              "project_list", "project_get", "project_sensors", "set_project_sensors", "pin_map", "set_pin_map",
+              "rail_map", "set_rail_map"}
 
 
 def test_tools_are_registered_with_schemas(calls):
@@ -695,6 +728,47 @@ def test_pin_map_bus_numbers_and_new_kinds(calls):
                                         server.SensorEdit(name="Rain gauge", role="rain"), server.SensorEdit(name="Wind", role="wind")]))
     assert r["sensors"][0]["bus_no"] == 2 and "bus_no" not in r["sensors"][1] and "port" not in r["sensors"][1]
     assert [x["name"] for x in r["sensors"][2:]] == ["Rain gauge", "Wind"]  # two new parts in one call
+
+
+def test_rail_map_tools(calls):
+    m = run(server.rail_map())
+    assert (m["project"], m["revision"], m["before"]) == ("Garden node", "Rev B", "Rev A")
+    assert m["rails"] == [{"id": "r1", "name": "1V8", "from": "3V3", "part": "TLV755P", "mv": 1800, "by": "you",
+                           "since_before": "added"}]
+    assert m["pullups"] == ["bus 1 on 3V3"] and [p["part"] for p in m["parts"]] == ["SHT4x", "old"]  # not the plain part
+    b = m["boards"][0]
+    assert b["power_tree"] == ["Battery pads (board · feeds it): 3.0–4.2 V", "└ 3V3: 3.3 V",
+                               "   ├ 1V8 (TLV755P · your PCB): 1.8 V ✓", "   └ SHT4x [VDD] ✓"]
+    assert b["checks"][0].startswith("AS7343 runs on") and b["io_rail"] == "3V3"
+    ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(
+        clientInfo=SimpleNamespace(name="claude-code", version="2.1")))))
+    r = run(server.set_rail_map(ctx, [server.RailEdit(name="1v8", part="TPS7A02"),
+                                          server.RailEdit.model_validate({"name": "5V", "from": "Battery pads", "mv": 5000})],
+                                    pullups=[server.PullUpEdit(bus_no=1, port=2, rail="1V8"), server.PullUpEdit(bus_no=1, rail="")]))
+    sent, who = STATE["power_put"]
+    assert who.startswith("claude-code")
+    assert sent == {"rails": [{"id": "r1", "name": "1V8", "from": "3V3", "part": "TPS7A02"},  # the new part's voltage
+                              {"name": "5V", "from": "Battery pads", "mv": 5000}],
+                    "pullups": [{"bus_no": 1, "port": 2, "rail": "1V8"}]}
+    assert [x["by"] for x in r["rails"]] == [f"agent {who}, not checked"] * 2
+    with pytest.raises(ApiError, match="no rail"):
+        run(server.set_rail_map(ctx, remove_rails=["nope"]))
+    with pytest.raises(ApiError, match="needs name and from"):
+        run(server.set_rail_map(ctx, [server.RailEdit(name="3V0", mv=3000)]))
+    # parts: which rail, behind a shifter (by name), a breakout; empty string unsets
+    r = run(server.set_project_sensors([server.SensorEdit(id="s2", behind="sht4x", io_rail="1V8",
+                                                          breakout=server.Breakout(pins_max_mv=5500)),
+                                        server.SensorEdit(name="Shifter", chip="PCA9306", bus="i2c", rail="3V3", io_rail="1V8")]))
+    assert r["sensors"][1] == {"id": "s2", "role": "light", "name": "old", "chip": "VEML7700", "bus": "i2c", "port": 0,
+                               "address": 16, "behind": "s1", "io_rail": "1V8", "breakout": {"pins_max_mv": 5500}}
+    assert r["sensors"][2] == {"name": "Shifter", "chip": "PCA9306", "bus": "i2c", "rail": "3V3", "io_rail": "1V8"}
+    with pytest.raises(ApiError, match="sit behind"):
+        run(server.set_project_sensors([server.SensorEdit(id="s1", behind="Nope")]))
+    with pytest.raises(ApiError, match="add it first"):  # a shifter added in this same call has no id yet
+        run(server.set_project_sensors([server.SensorEdit(name="LS", chip="PCA9306", bus="i2c"),
+                                        server.SensorEdit(id="s1", behind="LS")]))
+    r = run(server.set_project_sensors([server.SensorEdit(id="s1", rail="")]))
+    assert "rail" not in r["sensors"][0]
 
 
 def test_pin_map_points(calls):

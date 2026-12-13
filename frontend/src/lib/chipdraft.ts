@@ -47,7 +47,7 @@ export type DVolt = {
   high: '' | 'ratio' | 'fixed'; highV: string; source: string; notes: string;
 };
 export type DConv = { kind: Converter['kind']; input: DRange; outputs: string; adj: DRange; dropout: string; maxMa: string; source: string };
-export type DShift = { a: DRange; b: DRange; aBelowB: boolean; source: string };
+export type DShift = { a: DRange; b: DRange; aBelowB: boolean; gap: string; source: string };
 export type Draft = { name: string; vendor: string; kind: string; category: ChipCategory | ''; tags: ChipTag[]; datasheet: string; datasheet_url: string; notes: string; buses: DBus[];
   volt: DVolt; conv: DConv; shift: DShift };
 
@@ -66,7 +66,7 @@ export function draftConv(c?: Converter): DConv {
     dropout: c?.dropout_mv != null ? String(c.dropout_mv) : '', maxMa: c?.max_ma != null ? String(c.max_ma) : '', source: c?.source ?? '' };
 }
 export function draftShift(x?: Shifter): DShift {
-  return { a: drange(x?.a), b: drange(x?.b), aBelowB: x?.a_below_b ?? false, source: x?.source ?? '' };
+  return { a: drange(x?.a), b: drange(x?.b), aBelowB: x?.a_below_b ?? false, gap: vField(x?.gap_mv), source: x?.source ?? '' };
 }
 
 const blank = (r: DRange) => !r.min.trim() && !r.max.trim();
@@ -141,7 +141,8 @@ function fromShift(x: DShift, errors: string[]): Shifter | undefined {
   const a = fromRange(x.a, 'A side', errors), b = fromRange(x.b, 'B side', errors);
   if ((!a && blank(x.a)) || (!b && blank(x.b))) errors.push('A level shifter needs the range of both sides');
   if (!a || !b) return undefined;
-  return { a, b, ...(x.aBelowB ? { a_below_b: true } : {}), ...(x.source.trim() ? { source: x.source.trim() } : {}) };
+  const gap = x.aBelowB ? oneV(x.gap, 'Gap', errors) : undefined;
+  return { a, b, ...(x.aBelowB ? { a_below_b: true } : {}), ...(gap != null ? { gap_mv: gap } : {}), ...(x.source.trim() ? { source: x.source.trim() } : {}) };
 }
 
 const dvalues = (v: ChipValue[] | undefined): DValue[] => (v ?? []).map((x) => ({ name: x.name, unit: x.unit ?? '', expr: x.expr }));
