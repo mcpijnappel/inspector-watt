@@ -755,13 +755,26 @@ export type ChipBus = {
   style?: 'registers' | 'commands' | 'switch' | 'basic'; reg_bytes?: 1 | 2; byte_order?: 'big' | 'little';
   registers?: ChipRegister[]; commands?: ChipCommand[]; bank?: { reg: number; mask: number; about?: string };
 };
-export const CHIP_CATEGORIES = ['sensor', 'switch', 'memory', 'clock', 'display', 'converter', 'gpio', 'other'] as const;
+export const CHIP_CATEGORIES = ['sensor', 'switch', 'memory', 'clock', 'display', 'converter', 'gpio', 'power', 'shifter', 'other'] as const;
+/** Voltages (see api/src/api/volts.py), all in millivolts. */
+export type VRange = { min_mv: number; max_mv: number };
+/** The most a pin takes: its (I/O) supply plus mv (never above cap_mv), or a fixed voltage. */
+export type PinsMax = { kind: 'supply_plus' | 'fixed'; mv: number; cap_mv?: number; of_supply?: boolean };
+/** The lowest voltage a pin reads as high: a share of its (I/O) supply, or a fixed voltage. */
+export type HighFrom = { kind: 'ratio'; ratio: number } | { kind: 'fixed'; mv: number };
+export type ChipVoltage = { supply: VRange; io_supply?: VRange; io_over_supply_mv?: number; pins_max?: PinsMax; high_from?: HighFrom; source?: string; notes?: string };
+export const CONVERTER_KINDS = ['ldo', 'buck', 'boost', 'buck_boost'] as const;
+export type Converter = { kind: (typeof CONVERTER_KINDS)[number]; input: VRange; outputs_mv?: number[]; adjustable?: VRange; dropout_mv?: number; max_ma?: number; source?: string };
+export type Shifter = { a: VRange; b: VRange; a_below_b?: boolean; source?: string };
+/** An MCU's GPIOs: what they take and read as high. A board's rail: what its own regulator puts out. */
+export type IoVoltage = { io_supply?: VRange; pins_max?: PinsMax; high_from?: HighFrom; source?: string };
+export type Rail = { name: string; pin?: string; mv: number; part?: string; fed_by?: string[]; max_ma?: number; dropout_mv?: number; source?: string; notes?: string };
 export type ChipCategory = (typeof CHIP_CATEGORIES)[number];
 /** What a chip measures: a fixed list (the same as api chips.TAGS), several per chip. */
 export const CHIP_TAGS = ['temperature', 'humidity', 'pressure', 'gas', 'co2', 'light', 'spectral', 'uv', 'infrared', 'acceleration',
   'rotation', 'magnetic', 'distance', 'current', 'voltage', 'power', 'battery', 'analog'] as const;
 export type ChipTag = (typeof CHIP_TAGS)[number];
-export type ChipTable = { name: string; vendor?: string; kind?: string; category?: ChipCategory; tags?: ChipTag[]; buses: ChipBus[]; datasheet?: string; datasheet_url?: string; notes?: string };
+export type ChipTable = { name: string; vendor?: string; kind?: string; category?: ChipCategory; tags?: ChipTag[]; buses: ChipBus[]; voltage?: ChipVoltage; converter?: Converter; shifter?: Shifter; datasheet?: string; datasheet_url?: string; notes?: string };
 /** built_in: the tracker ships a table by this name; with a source other than 'built-in', someone changed it. */
 export type Chip = { id: number; name: string; body: ChipTable; source: 'built-in' | 'you' | 'agent'; agent: string | null; checked: boolean; built_in: boolean; updated_at: string; boards: string[] };
 export type BoardChip = { name?: string; type?: string; switch?: boolean };
@@ -800,13 +813,13 @@ export type PinLayout = Record<CtlSide, string[]> & { usb: CtlUsbSide; other: st
 export type CtlBody = {
   kind: CtlKind; name: string; vendor?: string; url?: string; datasheet?: string; datasheet_url?: string; notes?: string;
   // mcu
-  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[]; features?: CtlFeature[];
+  family?: string; flash_family?: 'esp32' | 'rp2' | null; core?: string; gpios?: CtlGpio[]; features?: CtlFeature[]; io?: IoVoltage;
   // mcu, module
   voltage?: { min_mv: number; max_mv: number } | null;
   // module, board
   based_on?: string; memory?: string; pins?: CtlPin[];
   // board
-  footprint?: string; layout?: CtlLayout; power_inputs?: CtlPower[]; usb?: CtlUsb[]; flash?: { family?: 'esp32' | 'rp2' | 'none' | null; default_power?: 'ppk2' | 'usb' | null }; onboard?: CtlPart[];
+  footprint?: string; layout?: CtlLayout; power_inputs?: CtlPower[]; usb?: CtlUsb[]; flash?: { family?: 'esp32' | 'rp2' | 'none' | null; default_power?: 'ppk2' | 'usb' | null }; onboard?: CtlPart[]; rails?: Rail[];
 };
 /** A library entry as the list has it (no pin tables). */
 export type CtlSummary = {
@@ -816,10 +829,12 @@ export type CtlSummary = {
   footprint: string; source: 'built-in' | 'you' | 'agent'; agent: string | null;
   /** A dev board's power inputs (none for an MCU or module). */
   power_inputs: PowerOption[];
+  /** What a dev board's own regulator puts out (its 3V3 pin). */
+  rails: Rail[];
   checked: boolean; built_in: boolean; used_by: string[]; updated_at: string;
 };
 /** One entry in full: its body, and for a module or board its MCU's GPIOs and features and (a board) its module. */
-export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; features: CtlFeature[] | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
+export type Ctl = CtlSummary & { body: CtlBody; gpios: CtlGpio[] | null; features: CtlFeature[] | null; io: IoVoltage | null; module: CtlBody | null; problems: string[]; layout: PinLayout | null };
 
 /** now / min / avg / max over the chosen period */
 export type Mmm = { now: number; min: number; avg: number; max: number };

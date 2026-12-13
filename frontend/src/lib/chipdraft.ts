@@ -2,11 +2,12 @@
 // a key for moving them around, and sample bytes for checking formulas. toDraft / fromDraft convert, and fromDraft
 // says what's wrong in words. toJson / fromJson are the JSON view (hex for addresses and codes), for agents and power
 // users, import and export.
-import { CHIP_TAGS, type ChipBus, type ChipCategory, type ChipCommand, type ChipRegister, type ChipTable, type ChipTag, type ChipValue } from './api';
+import { CHIP_TAGS, type ChipBus, type ChipCategory, type ChipCommand, type ChipRegister, type ChipTable, type ChipTag, type ChipValue, type ChipVoltage, type Converter, type Shifter, type VRange } from './api';
+import { parseV, vField } from './volts';
 
 export const CATEGORY_NAMES: Record<ChipCategory, string> = {
   sensor: 'Sensor', switch: 'I2C switch', memory: 'Memory', clock: 'Clock', display: 'Display',
-  converter: 'Converter or monitor', gpio: 'GPIO expander', other: 'Other',
+  converter: 'ADC or monitor', gpio: 'GPIO expander', power: 'Power converter', shifter: 'Level shifter', other: 'Other',
 };
 
 export const TAG_NAMES: Record<ChipTag, string> = {
@@ -39,7 +40,109 @@ export type DBus = {
   reg_bytes: 1 | 2; byte_order: 'big' | 'little'; bank: { reg: string; mask: string; about: string } | null;
   registers: DRow[]; commands: DCmd[];
 };
-export type Draft = { name: string; vendor: string; kind: string; category: ChipCategory | ''; tags: ChipTag[]; datasheet: string; datasheet_url: string; notes: string; buses: DBus[] };
+/** Voltages as typed, in volts ("1.8"); empty: not given. */
+export type DRange = { min: string; max: string };
+export type DVolt = {
+  supply: DRange; io: DRange; ioOver: string; pins: '' | 'supply_plus' | 'vdd_plus' | 'fixed'; pinsV: string; pinsCap: string;
+  high: '' | 'ratio' | 'fixed'; highV: string; source: string; notes: string;
+};
+export type DConv = { kind: Converter['kind']; input: DRange; outputs: string; adj: DRange; dropout: string; maxMa: string; source: string };
+export type DShift = { a: DRange; b: DRange; aBelowB: boolean; source: string };
+export type Draft = { name: string; vendor: string; kind: string; category: ChipCategory | ''; tags: ChipTag[]; datasheet: string; datasheet_url: string; notes: string; buses: DBus[];
+  volt: DVolt; conv: DConv; shift: DShift };
+
+const drange = (r?: VRange): DRange => ({ min: vField(r?.min_mv), max: vField(r?.max_mv) });
+
+export function draftVolt(v?: ChipVoltage): DVolt {
+  return {
+    supply: drange(v?.supply), io: drange(v?.io_supply), ioOver: vField(v?.io_over_supply_mv),
+    pins: v?.pins_max?.of_supply ? 'vdd_plus' : v?.pins_max?.kind ?? '', pinsV: vField(v?.pins_max?.mv), pinsCap: vField(v?.pins_max?.cap_mv),
+    high: v?.high_from?.kind ?? '', highV: v?.high_from ? (v.high_from.kind === 'ratio' ? String(v.high_from.ratio) : vField(v.high_from.mv)) : '',
+    source: v?.source ?? '', notes: v?.notes ?? '',
+  };
+}
+export function draftConv(c?: Converter): DConv {
+  return { kind: c?.kind ?? 'ldo', input: drange(c?.input), outputs: (c?.outputs_mv ?? []).map((m) => vField(m)).join(', '), adj: drange(c?.adjustable),
+    dropout: c?.dropout_mv != null ? String(c.dropout_mv) : '', maxMa: c?.max_ma != null ? String(c.max_ma) : '', source: c?.source ?? '' };
+}
+export function draftShift(x?: Shifter): DShift {
+  return { a: drange(x?.a), b: drange(x?.b), aBelowB: x?.a_below_b ?? false, source: x?.source ?? '' };
+}
+
+const blank = (r: DRange) => !r.min.trim() && !r.max.trim();
+/** A range as typed, or undefined when both ends are empty; an error when it's half filled or not volts. */
+function fromRange(r: DRange, what: string, errors: string[]): VRange | undefined {
+  if (blank(r)) return undefined;
+  const lo = parseV(r.min), hi = parseV(r.max);
+  if (lo == null || hi == null || Number.isNaN(lo) || Number.isNaN(hi)) return void errors.push(`${what}: give both ends in volts, e.g. 1.8 and 3.6`);
+  if (lo < 100 || hi > 60000) return void errors.push(`${what}: 0.1 to 60 V`);
+  if (lo > hi) return void errors.push(`${what}: the lowest is above the highest`);
+  return { min_mv: lo, max_mv: hi };
+}
+function oneV(t: string, what: string, errors: string[]): number | undefined {
+  const v = parseV(t);
+  if (v == null) return undefined;
+  if (Number.isNaN(v)) return void errors.push(`${what}: a voltage in volts, e.g. 3.6`);
+  return v;
+}
+const isEmptyVolt = (v: DVolt) => blank(v.supply) && blank(v.io) && !v.ioOver.trim() && !v.pins && !v.high && !v.source.trim() && !v.notes.trim();
+
+function fromVolt(v: DVolt, errors: string[]): ChipVoltage | undefined {
+  if (isEmptyVolt(v)) return undefined;
+  const supply = fromRange(v.supply, 'Supply', errors);
+  if (!supply && blank(v.supply)) errors.push('Voltages: give the supply range (or clear the voltages)');
+  const io = fromRange(v.io, 'I/O supply', errors);
+  const ioOver = oneV(v.ioOver, 'I/O supply at most supply +', errors);
+  if (ioOver != null && !io) errors.push('"At most supply +" is for a chip with its own I/O supply');
+  let pins: ChipVoltage['pins_max'];
+  if (v.pins) {
+    const mv = oneV(v.pinsV, 'Pins take', errors);
+    const plus = v.pins !== 'fixed';
+    const cap = plus ? oneV(v.pinsCap, 'Pins never above', errors) : undefined;
+    if (mv == null) errors.push(plus ? 'Pins take: give what is added to the supply, e.g. 0.3' : 'Pins take: give the voltage');
+    else pins = { kind: plus ? 'supply_plus' : 'fixed', mv, ...(cap != null ? { cap_mv: cap } : {}), ...(v.pins === 'vdd_plus' && !blank(v.io) ? { of_supply: true } : {}) };
+  }
+  let high: ChipVoltage['high_from'];
+  if (v.high === 'ratio') {
+    const r = Number(v.highV.trim().replace(',', '.'));
+    if (!(r > 0 && r <= 1)) errors.push('Reads high from: a share of the supply between 0 and 1, e.g. 0.7');
+    else high = { kind: 'ratio', ratio: r };
+  } else if (v.high === 'fixed') {
+    const mv = oneV(v.highV, 'Reads high from', errors);
+    if (mv == null) errors.push('Reads high from: give the voltage');
+    else high = { kind: 'fixed', mv };
+  }
+  if (!supply) return undefined;
+  return { supply, ...(io ? { io_supply: io } : {}), ...(ioOver != null && io ? { io_over_supply_mv: ioOver } : {}), ...(pins ? { pins_max: pins } : {}),
+    ...(high ? { high_from: high } : {}), ...(v.source.trim() ? { source: v.source.trim() } : {}), ...(v.notes.trim() ? { notes: v.notes.trim() } : {}) };
+}
+
+function fromConv(c: DConv, errors: string[]): Converter | undefined {
+  const input = fromRange(c.input, 'Input', errors);
+  if (!input && blank(c.input)) errors.push('A power converter needs its input range');
+  const outs: number[] = [];
+  for (const t of c.outputs.split(/[\s,;]+/).filter(Boolean)) {
+    const v = parseV(t);
+    if (v == null || Number.isNaN(v)) errors.push(`Fixed outputs: ${t} isn't a voltage`);
+    else outs.push(v);
+  }
+  const adj = fromRange(c.adj, 'Adjustable output', errors);
+  if (!outs.length && !adj) errors.push('A power converter needs its fixed outputs, an adjustable range, or both');
+  const dropout = c.dropout.trim() ? Number(c.dropout) : null;
+  if (dropout != null && !(Number.isInteger(dropout) && dropout >= 0 && dropout <= 5000)) errors.push('Dropout is in mV, 0 to 5000');
+  const maxMa = c.maxMa.trim() ? Number(c.maxMa) : null;
+  if (maxMa != null && !(Number.isInteger(maxMa) && maxMa >= 1)) errors.push('Current is in mA, a whole number');
+  if (!input) return undefined;
+  return { kind: c.kind, input, ...(outs.length ? { outputs_mv: [...new Set(outs)].sort((x, y) => x - y) } : {}), ...(adj ? { adjustable: adj } : {}),
+    ...(dropout != null ? { dropout_mv: dropout } : {}), ...(maxMa != null ? { max_ma: maxMa } : {}), ...(c.source.trim() ? { source: c.source.trim() } : {}) };
+}
+
+function fromShift(x: DShift, errors: string[]): Shifter | undefined {
+  const a = fromRange(x.a, 'A side', errors), b = fromRange(x.b, 'B side', errors);
+  if ((!a && blank(x.a)) || (!b && blank(x.b))) errors.push('A level shifter needs the range of both sides');
+  if (!a || !b) return undefined;
+  return { a, b, ...(x.aBelowB ? { a_below_b: true } : {}), ...(x.source.trim() ? { source: x.source.trim() } : {}) };
+}
 
 const dvalues = (v: ChipValue[] | undefined): DValue[] => (v ?? []).map((x) => ({ name: x.name, unit: x.unit ?? '', expr: x.expr }));
 
@@ -66,7 +169,8 @@ export function draftBus(b: ChipBus): DBus {
 
 export function toDraft(t: ChipTable): Draft {
   return { name: t.name, vendor: t.vendor ?? '', kind: t.kind ?? '', category: t.category ?? '', tags: [...(t.tags ?? [])], datasheet: t.datasheet ?? '',
-    datasheet_url: t.datasheet_url ?? '', notes: t.notes ?? '', buses: t.buses.map(draftBus) };
+    datasheet_url: t.datasheet_url ?? '', notes: t.notes ?? '', buses: (t.buses ?? []).map(draftBus),
+    volt: draftVolt(t.voltage), conv: draftConv(t.converter), shift: draftShift(t.shifter) };
 }
 
 /** A second bus starts as a copy of the first one's table (most chips have the same registers on both). */
@@ -168,11 +272,16 @@ export function fromDraft(d: Draft): { table: ChipTable; errors: string[] } {
   if (!d.name.trim()) errors.push('The chip needs a name');
   else if (!/^[A-Za-z0-9][A-Za-z0-9 ._+/-]*$/.test(d.name.trim())) errors.push('The name may hold letters, digits, spaces and . _ + / -');
   if (d.datasheet_url.trim() && !/^https?:\/\/\S+$/.test(d.datasheet_url.trim())) errors.push('The datasheet link starts with https://');
-  if (!d.buses.length) errors.push('Add a bus (I2C or SPI)');
+  const power = d.category === 'power', shifter = d.category === 'shifter';
+  if (!d.buses.length && !power && !shifter) errors.push('Add a bus (I2C or SPI)');
+  const voltage = power || shifter ? undefined : fromVolt(d.volt, errors);
+  const converter = power ? fromConv(d.conv, errors) : undefined;
+  const shift = shifter ? fromShift(d.shift, errors) : undefined;
   const table: ChipTable = {
     name: d.name.trim(), ...(d.vendor.trim() ? { vendor: d.vendor.trim() } : {}), ...(d.kind.trim() ? { kind: d.kind.trim() } : {}),
     ...(d.category ? { category: d.category } : {}), ...(d.tags.length ? { tags: CHIP_TAGS.filter((x) => d.tags.includes(x)) } : {}), buses: d.buses.map((b) => fromBus(b, errors)),
     ...(d.datasheet.trim() ? { datasheet: d.datasheet.trim() } : {}), ...(d.datasheet_url.trim() ? { datasheet_url: d.datasheet_url.trim() } : {}),
+    ...(voltage ? { voltage } : {}), ...(converter ? { converter } : {}), ...(shift ? { shifter: shift } : {}),
     ...(d.notes.trim() ? { notes: d.notes.trim() } : {}),
   };
   return { table, errors };
@@ -194,6 +303,7 @@ export function fromJson(text: string): ChipTable {
     throw new Error(`Not valid JSON: ${(e as Error).message}`);
   }
   const c = t as ChipTable;
-  if (!c || typeof c !== 'object' || typeof c.name !== 'string' || !Array.isArray(c.buses)) throw new Error('Not a chip table: it needs a "name" and a "buses" list');
+  if (!c || typeof c !== 'object' || typeof c.name !== 'string') throw new Error('Not a chip table: it needs a "name"');
+  if (!Array.isArray(c.buses)) c.buses = [];
   return c;
 }
