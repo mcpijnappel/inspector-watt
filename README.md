@@ -264,6 +264,12 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 - A project has **hardware revisions** (Rev A on breakouts, Rev B on a carrier PCB, …): one is current, old ones
   stay, a retired one stays readable with its sessions but can't go on the bench. A new revision starts as a copy
   of another (controllers, parts, power design, pin map, settings).
+- **Setting one up is guided.** *New project* asks for a name, then a guide walks through the board and its battery,
+  sensors, power rails, pins, logs and buses, phase rules, firmware upload and a first recording, each step with
+  the real panel; any step can be skipped, and you can leave and come back. A *new revision* first asks what
+  changed, walks through only those parts, and ends with the differences against the revision before (replaced,
+  moved, added, removed). While something is open, the Overview's *Setup* panel says what is missing and what you
+  lose by it ("no battery set, so no battery life").
 - A revision has **controllers**: the real boards ("C6 #1"), each a dev board, module or bare chip from the
   controller library, with its power input, default voltage and a **voltage limit that the capture service
   enforces** (at most the input's highest voltage, never above the tracker's own limit). A revision on a bare chip
@@ -844,6 +850,7 @@ each project's log speed in its Hardware tab.
 | `POST /api/sessions/{id}/phases/test`, `.../types/test` | try rules / cycle types without saving |
 | `/api/profiles`, `POST`, `DELETE /api/revisions/{id}/rules`, `/api/presets` | phase rules (the Library's presets, a project's and a revision's own), record presets |
 | `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
+| `GET`, `PUT /api/revisions/{id}/guide` `{"marks", "hidden", "changes"}` | a revision's guided setup: each step done (from the data or marked), open (with what is lost) or skipped; what a new revision changed. Not for agents |
 | `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller the numbers of its last session with current (`newer`: a later one without; battery life: the revision's battery unless given), and which parts answered |
 | `GET /api/instruments` | every instrument, capture's and the modules': `id`, `label`, `module`, `on_bench`, `state` (ok, idle, failing, none), `detail`, `error`, `port`, `provides` |
 | `GET /api/setup`, `PUT /api/setup/{id}` `{"on_bench", "port"}`, `PUT …/{id}/steps`, `POST /api/setup/first-start` | Settings › Instruments: each instrument's port, guide steps and the ports plugged in; changes only from the web UI |

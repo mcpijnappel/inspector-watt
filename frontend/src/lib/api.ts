@@ -405,6 +405,19 @@ export type BenchWiring = {
   check: import('./buswords').WiringCheck;
 };
 export type RevisionForm = { name: string; status: 'current' | 'old' | 'retired'; notes: string; overrides: Overrides; power: PowerIn | null };
+/** The guided setup's steps (#104, api guide.py), in order. */
+export const GUIDE_STEPS = ['project', 'board', 'sensors', 'power', 'pins', 'logs', 'phases', 'upload', 'bench'] as const;
+export type GuideStepId = (typeof GUIDE_STEPS)[number];
+/** What a new revision changed against the one before; picks the steps of its guide. */
+export const GUIDE_CHANGES = ['board', 'sensors', 'pins', 'power', 'firmware'] as const;
+export type GuideChange = (typeof GUIDE_CHANGES)[number];
+/** A step: done (from the data, or Done pressed), open, or skipped; missing: what is lost while it's open. */
+export type GuideStep = { id: GuideStepId; state: 'done' | 'open' | 'skipped'; summary: string; missing: string | null; mark: 'done' | 'skipped' | null };
+/** GET /api/revisions/{id}/guide. kind revision: made with + New revision, its steps from `changes` once `asked`.
+ *  open counts the steps still open (and "what changed?" until it's answered). */
+export type Guide = { revision: { id: number; name: string }; kind: 'project' | 'revision'; asked: boolean; changes: GuideChange[];
+  hidden: boolean; steps: GuideStep[]; done: number; open: number; total: number };
+export type GuideIn = { marks?: Partial<Record<GuideStepId, 'done' | 'skipped' | null>>; hidden?: boolean; changes?: GuideChange[] };
 export type Revision = RevisionForm & {
   id: number; project_id: number; created_at: string;
   /** Its own phase rules; null: it follows the project's. */
@@ -1190,6 +1203,8 @@ export const api = {
   newRevision: (pid: number, name: string, copy_from: number | null) => req<Project>('POST', `/api/projects/${pid}/revisions`, { name, copy_from }),
   updateRevision: (rid: number, r: RevisionForm) => req<Project>('PUT', `/api/revisions/${rid}`, r),
   deleteRevision: (rid: number) => req<Project>('DELETE', `/api/revisions/${rid}`),
+  guide: (rid: number) => req<Guide>('GET', `/api/revisions/${rid}/guide`),
+  setGuide: (rid: number, body: GuideIn) => req<Guide>('PUT', `/api/revisions/${rid}/guide`, body),
   setSensors: (rid: number, s: Sensor[]) => req<Sensor[]>('PUT', `/api/revisions/${rid}/sensors`, s),
   pins: (rid: number) => req<PinMapView>('GET', `/api/revisions/${rid}/pins`),
   powerDesign: (rid: number) => req<PowerView>('GET', `/api/revisions/${rid}/power`),
