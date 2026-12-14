@@ -1,10 +1,12 @@
 <script lang="ts">
-  // The project's Overview, one short screen: the bench (the live current, Record, Open Live), what each controller's
+  // The project's Overview, one short screen: the bench (the live current, Record, Open Live), what is still open in
+  // the revision's setup (SetupPanel, #104), what each controller's
   // last session with current measured (sleep, average, charge per wake, battery life on the revision's battery) and the firmware on
   // it, the latest sessions, and the notes. Edit (on the notes) opens the project's own settings, with Delete.
   import BenchNow from './BenchNow.svelte';
   import DeleteProject from './DeleteProject.svelte';
   import ProjectForm from './ProjectForm.svelte';
+  import SetupPanel from './SetupPanel.svelte';
   import { api, type Overview, type Project, type Revision, type SessionSummary } from '../../lib/api';
   import { batteryText } from '../../lib/battery';
   import { fwText } from '../../lib/firmware';
@@ -45,6 +47,8 @@
 {#if error}<div class="s-banner">{error}</div>{/if}
 
 <BenchNow {project} />
+
+{#if !project.scratch}<SetupPanel {project} {rev} />{/if}
 
 <section class="panel" aria-label="Controllers">
   <div class="panel-head">

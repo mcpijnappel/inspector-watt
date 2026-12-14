@@ -1,7 +1,7 @@
 <script lang="ts">
   // Projects: one sensor node each, across its hardware revisions. A card per project: its revisions, the current
   // revision's controllers (the real boards) and its sessions. New projects start with one revision.
-  import { router, tabHref } from '../lib/router.svelte';
+  import { router, setupHref, tabHref } from '../lib/router.svelte';
   import ProjectForm from '../components/project/ProjectForm.svelte';
   import { api, type ProjectSummary } from '../lib/api';
   import { bench } from '../lib/bench.svelte';
@@ -40,7 +40,7 @@
   {#if error}<div class="s-banner">{error}</div>{/if}
   {#if adding}
     <section class="panel s-card">
-      <ProjectForm oncancel={() => (adding = false)} onsaved={(p) => { bench.refresh(); projects.refresh(); location.hash = tabHref(p.id, 'hardware'); }} />
+      <ProjectForm oncancel={() => (adding = false)} onsaved={(p) => { bench.refresh(); projects.refresh(); location.hash = setupHref(p.id); }} />
     </section>
   {/if}
 
