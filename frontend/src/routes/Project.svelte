@@ -5,10 +5,12 @@
   //   Phases: the phase rules and cycle types of the revision picked (its own, else the project's), next to a log.
   //   Live: the bench's Live when this project's board is on the bench, else "not on the bench" (Put on the bench).
   //   Sessions: this project's sessions; a session (#/p/<id>/sessions/<sid>) and Compare (#/p/<id>/compare?…) open here.
+// The guided setup of a revision (#/p/<id>/setup?rev=<rid>, SetupGuide) opens here too, under Overview.
   // Scratch (built in): no revision list (it has one), can't be deleted or renamed.
   import HardwareTab from '../components/project/HardwareTab.svelte';
   import OverviewTab from '../components/project/OverviewTab.svelte';
   import PhasesTab from '../components/project/PhasesTab.svelte';
+  import SetupGuide from '../components/project/SetupGuide.svelte';
   import NotOnBench from '../components/project/NotOnBench.svelte';
   import Compare from './Compare.svelte';
   import Live from './Live.svelte';
@@ -26,7 +28,7 @@
 
   const r = $derived(router.route);
   /** What is shown: a tab, a session or Compare. */
-  const view = $derived(r.name === 'project' ? r.tab : r.name === 'session' || r.name === 'compare' ? r.name : 'overview');
+  const view = $derived(r.name === 'project' ? r.tab : r.name === 'session' || r.name === 'compare' || r.name === 'setup' ? r.name : 'overview');
   const onBench = $derived(bench.projectId === id);
 
   let project = $state<Project | null>(null);
@@ -83,7 +85,13 @@
     <p class="muted">{project.name} has no hardware revision.</p>
   {:else}
     {#if error}<div class="s-banner">{error}</div>{/if}
-    {#if view === 'hardware'}
+    {#if view === 'setup'}
+      {#if project.scratch}
+        <p class="muted">Scratch is for a quick test with any board: it has no setup guide.</p>
+      {:else}
+        {#key rev.id}<SetupGuide {project} {rev} onchange={changed} onreload={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />{/key}
+      {/if}
+    {:else if view === 'hardware'}
       <HardwareTab {project} {rev} onchange={changed} onreload={() => load().then(() => { bench.refresh(); bus.chipsOf = null; })} />
     {:else if view === 'phases'}
       <div class="txt">

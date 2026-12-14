@@ -40,6 +40,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import controllers as library
+from . import guide as setup_guide
 from . import pins as pin_map
 from . import voltages
 from .voltages import Breakout
@@ -549,7 +550,7 @@ def from_bus_chips(sensors: list[dict], chips: dict[str, dict]) -> list[dict]:
 P_COLS = ("id, name, notes, (SELECT f.id FROM profiles f WHERE f.project_id = projects.id AND f.revision_id IS NULL) AS profile_id, "
           "wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at")
 R_COLS = ("id, project_id, name, status, notes, (SELECT f.id FROM profiles f WHERE f.revision_id = revisions.id) AS profile_id, "
-          "overrides, sensors, pins, power, power_design, created_at, updated_at")
+          "overrides, sensors, pins, power, power_design, guide, created_at, updated_at")
 C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 
@@ -845,8 +846,8 @@ def setup(app, d: Deps) -> None:
             raise HTTPException(404, "no such revision in this project")
         await q_all("UPDATE revisions SET status = 'old', updated_at = now() WHERE project_id = %s AND status = 'current' "
                     "RETURNING id", (pid,))
-        r = await q_one("INSERT INTO revisions (project_id, name, status, notes, overrides, sensors, pins, power, power_design) "
-                        "VALUES (%s, %s, 'current', %s, %s, %s, %s, %s, %s) RETURNING id",
+        r = await q_one("INSERT INTO revisions (project_id, name, status, notes, overrides, sensors, pins, power, power_design, guide) "
+                        "VALUES (%s, %s, 'current', %s, %s, %s, %s, %s, %s, '{\"changes\": []}') RETURNING id",
                         (pid, body.name, body.notes if body.notes is not None else "",
                          Jsonb((src or {}).get("overrides") or {}), Jsonb((src or {}).get("sensors") or []),
                          Jsonb((src or {}).get("pins") or {}),
@@ -1070,6 +1071,44 @@ def setup(app, d: Deps) -> None:
         r = await q_one(f"UPDATE revisions SET power_design = %s, updated_at = now() WHERE id = %s RETURNING {R_COLS}",
                         (Jsonb(design), rid))
         return await power_of(r)
+
+    # the guided setup (#104)
+    async def guide_of(r: dict) -> dict:
+        p = await get_project(r["project_id"])
+        if p.get("scratch"):
+            raise HTTPException(409, "Scratch has no setup guide: it's for a quick test with any board")
+        ctls = await q_all(f"SELECT {C_COLS} FROM controllers WHERE revision_id = %s ORDER BY id", (r["id"],))
+        types, _ = await library_rows(q_all)
+        power, pins = await power_of(r), await pins_of(r)
+        warn = lambda checks: sum(1 for c in checks if c["level"] == "warn" and not c.get("fine"))  # noqa: E731
+        prof = await q_one("SELECT rules FROM profiles WHERE id = %s", (r["profile_id"] or p["profile_id"],))
+        n = await q_one("SELECT count(*) AS n FROM sessions WHERE revision_id = %s", (r["id"],))
+        onboard = [o for c in ctls for o in type_of(types, c["type_id"])["body"].get("onboard", [])] if len(ctls) == 1 else []
+        settings, _ = resolve(p, r)
+        main = next((k for k, v in (settings.get("streams") or {}).items() if v.get("use") == "main"), None)
+        return setup_guide.view(
+            project=p, revision=r, battery=battery_of(p, r), clashes=len(clashes(r["sensors"], onboard)),
+            controllers=[{"name": c["name"], "type": type_of(types, c["type_id"])["name"], "firmware": c["firmware"]} for c in ctls],
+            rails=len(power["rails"]), power_warnings=sum(warn(b["checks"]) for b in power["boards"]),
+            uses=len(pins["uses"]), pin_warnings=warn(pins["checks"]) + sum(warn(b["checks"]) for b in pins["boards"]),
+            log_baud=settings["log_baud"], main_log=main, rules=len((prof or {}).get("rules") or []),
+            own_rules=r["profile_id"] is not None, sessions=n["n"])
+
+    @app.get("/api/revisions/{rid:int}/guide")
+    async def get_guide(rid: int):
+        """The guided setup of a revision: its steps (all of them, or for a new revision those its changes pick), each
+        done, open or skipped, with a summary and what is lost while it's open (guide.py)."""
+        return await guide_of(await get_revision(rid))
+
+    @app.put("/api/revisions/{rid:int}/guide")
+    async def put_guide(rid: int, body: setup_guide.GuideIn, request: Request):
+        """Mark steps done or skipped (null: unmark), fold the Overview's Setup panel, or say what changed."""
+        people_only(request)
+        r = await get_revision(rid)
+        await guide_of(r)  # Scratch: no guide
+        r = await q_one(f"UPDATE revisions SET guide = %s WHERE id = %s RETURNING {R_COLS}",
+                        (Jsonb(setup_guide.merge(r["guide"], body)), rid))
+        return await guide_of(r)
 
     # controllers (the real boards)
     async def checked_controller(body: ControllerIn, cid: int | None) -> tuple[dict, dict]:

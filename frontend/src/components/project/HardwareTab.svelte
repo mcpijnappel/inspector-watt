@@ -4,6 +4,7 @@
   // its voltage checks (Power), its pin map (Pins), Logs & buses and sensors. Scratch (built in) has one revision, so
   // no list, no revision of its own to edit, no power design and no pin map.
   import BatteriesCard from './BatteriesCard.svelte';
+  import BatteryPick from './BatteryPick.svelte';
   import ControllersPanel from './ControllersPanel.svelte';
   import LogsPanel from './LogsPanel.svelte';
   import PinsPanel from './PinsPanel.svelte';
@@ -11,10 +12,9 @@
   import RevisionForm from './RevisionForm.svelte';
   import SensorsPanel from './SensorsPanel.svelte';
   import { api, type Project, type Revision } from '../../lib/api';
-  import { batteryText } from '../../lib/battery';
   import { bench } from '../../lib/bench.svelte';
   import { nextRevisionName } from '../../lib/projects';
-  import { tabHref } from '../../lib/router.svelte';
+  import { setupHref, tabHref } from '../../lib/router.svelte';
 
   type Props = { project: Project; rev: Revision; onchange: (p: Project) => void; onreload: () => void };
   let { project, rev, onchange, onreload }: Props = $props();
@@ -42,7 +42,6 @@
   const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
   const day = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short' });
   const onBench = $derived(rev.controllers.some((c) => c.id === bench.controllerId));
-  const projectDefault = $derived(project.batteries.find((b) => b.default));
 
   async function act(fn: () => Promise<Project>): Promise<Project | null> {
     busy = true;
@@ -68,12 +67,7 @@
     const p = await act(() => api.newRevision(project.id, newName.trim(), rev.id));
     if (!p) return;
     adding = false;
-    location.hash = tabHref(project.id, 'hardware', p.revisions[0].id);
-  }
-  async function pickBattery(sel: HTMLSelectElement) {
-    const { battery: _, ...o } = rev.overrides;
-    const ok = await act(() => api.updateRevision(rev.id, body({ overrides: sel.value ? { ...o, battery: sel.value } : o })));
-    if (!ok) sel.value = rev.overrides.battery ?? '';
+    location.hash = setupHref(project.id, p.revisions[0].id); // its guide: what changed?
   }
   async function remove() {
     if (await act(() => api.deleteRevision(rev.id))) location.hash = tabHref(project.id, 'hardware');
@@ -94,7 +88,7 @@
         {#if adding}
           <form class="newrev" onsubmit={add}>
             <label class="field">Name of the new revision<input class="input" type="text" bind:value={newName} maxlength="30" /></label>
-            <p class="cap">A copy of {rev.name}: its controllers, sensors, power design, pin map and settings. It becomes the current one{project.revisions.some((r) => r.status === 'current') ? '; the current one becomes old' : ''}.</p>
+            <p class="cap">A copy of {rev.name}: its controllers, sensors, power design, pin map and settings. It becomes the current one{project.revisions.some((r) => r.status === 'current') ? '; the current one becomes old' : ''}. Next you say what changed, and the guide walks through those parts.</p>
             <div class="actions">
               <button class="btn small ghost" type="button" onclick={() => (adding = false)}>Cancel</button>
               <button class="btn small primary" type="submit" disabled={busy || !newName.trim()}>Add revision</button>
@@ -119,12 +113,7 @@
             <h1>{rev.name}</h1>
             <span class="muted">{rev.notes ? `${rev.notes.trim().replace(/[.\s]*$/, '.')} ` : ''}Since {day(rev.created_at)}.</span>
           </div>
-          <label class="bat">Battery
-            <select class="input" value={rev.overrides.battery ?? ''} disabled={busy || !project.batteries.length} aria-label="Battery for {rev.name}" onchange={(e) => pickBattery(e.target as HTMLSelectElement)}>
-              <option value="">{projectDefault ? `Project default · ${batteryText(projectDefault)}` : 'No batteries yet'}</option>
-              {#each project.batteries as b (b.id)}<option value={b.id}>{batteryText(b)}</option>{/each}
-            </select>
-          </label>
+          <BatteryPick {project} {rev} {onchange} disabled={busy} />
           <button class="btn" type="button" aria-expanded={editing} onclick={() => (editing = !editing)}>Edit</button>
           {#if rev.status === 'retired'}<button class="btn" type="button" disabled={busy} onclick={() => { editing = false; void act(() => api.updateRevision(rev.id, body({ status: 'old' }))); }}>Bring back</button>
           {:else}<button class="btn" type="button" disabled={busy || onBench} title={onBench ? 'Its board is on the bench: pick another one first' : ''} onclick={() => { editing = false; confirm = 'retire'; }}>Retire</button>{/if}
@@ -180,7 +169,5 @@
   .txt { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   h1 { margin: 0; font-size: var(--fs-title); }
   .muted { font-size: var(--fs-body); }
-  .bat { display: flex; align-items: center; gap: 8px; font-size: var(--fs-body); color: var(--muted); min-width: 0; }
-  .bat select { width: auto; min-width: 0; max-width: 100%; }
   @media (max-width: 900px) { .hw { grid-template-columns: minmax(0, 1fr); } }
 </style>
