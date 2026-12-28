@@ -896,7 +896,8 @@ def setup(app, d: Deps) -> None:
 
     @app.delete("/api/revisions/{rid:int}")
     async def delete_revision(rid: int, request: Request):
-        """With its controllers and sensors; its sessions stay (without a revision). Not the last one."""
+        """With its controllers and sensors; its sessions stay (without a revision). Not the last one. When it was the
+        current one, the one before it is current again (else the newest one; a retired one stays retired)."""
         people_only(request)
         r = await get_revision(rid)
         if await bench_in(rid=rid):
@@ -905,6 +906,10 @@ def setup(app, d: Deps) -> None:
         if n["n"] <= 1:
             raise HTTPException(409, "a project keeps at least one revision")
         await q_one("DELETE FROM revisions WHERE id = %s RETURNING id", (rid,))
+        if r["status"] == "current":
+            await q_all("UPDATE revisions SET status = 'current', updated_at = now() WHERE id = (SELECT id FROM revisions "
+                        "WHERE project_id = %s AND status = 'old' ORDER BY id < %s DESC, id DESC LIMIT 1) RETURNING id",
+                        (r["project_id"], rid))
         return await full(r["project_id"])
 
     @app.post("/api/revisions/{rid:int}/rules")

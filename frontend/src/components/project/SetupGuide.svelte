@@ -22,6 +22,7 @@
   import { api, GUIDE_CHANGES, type Guide, type GuideChange, type GuideStepId, type Project, type Revision } from '../../lib/api';
   import { bench } from '../../lib/bench.svelte';
   import { CHANGE_WORDS, STEP_INTROS, STEP_TITLES } from '../../lib/guidewords';
+  import { currentAfter } from '../../lib/projects';
   import { router, tabHref } from '../../lib/router.svelte';
 
   type Props = { project: Project; rev: Revision; onchange: (p: Project) => void; onreload: () => void };
@@ -52,6 +53,7 @@
 
   const isRev = $derived(guide?.kind === 'revision');
   const before = $derived([...project.revisions].filter((r) => r.id < rev.id).sort((a, b) => b.id - a.id)[0] ?? null);
+  const after = $derived(currentAfter(project, rev));
   /** The steps in order: what changed and the differences around a new revision's own. */
   const ids = $derived<Id[]>(!guide ? [] : isRev ? ['changes', ...(guide.asked ? guide.steps.map((s) => s.id) : []), ...(guide.asked ? ['review' as const] : [])] : guide.steps.map((s) => s.id));
   const stepOf = (id: Id) => guide?.steps.find((s) => s.id === id) ?? null;
@@ -165,7 +167,7 @@
               {:else if id === 'review'}
                 <RevisionDiff {project} {rev} />
                 {#if confirmDelete}
-                  <div class="s-confirm">Delete {rev.name} with its controllers and sensors? {before?.name ?? 'The revision before'} stays as it is{rev.sessions ? `; its ${rev.sessions} session${rev.sessions === 1 ? '' : 's'} stay without a revision` : ''}.
+                  <div class="s-confirm">Delete {rev.name} with its controllers and sensors? {before?.name ?? 'The revision before'} stays as it is{after ? ` and ${after.id === before?.id ? '' : `${after.name} `}is current again` : ''}{rev.sessions ? `; its ${rev.sessions} session${rev.sessions === 1 ? '' : 's'} stay without a revision` : ''}.
                     <button class="btn small danger" type="button" disabled={busy || onBench} onclick={deleteRevision}>Delete</button>
                     <button class="btn small ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button>
                   </div>

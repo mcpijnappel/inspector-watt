@@ -18,6 +18,14 @@ export function pickRevision(p: Project, rev: string | null): Revision | null {
   return p.revisions.find((r) => String(r.id) === rev) ?? p.revisions[0] ?? null;
 }
 
+/** The revision that is current again when this one is deleted, as the API picks it: the one before it, else the newest;
+ *  none when this one isn't current or the others are retired. */
+export function currentAfter(p: Project, r: Revision): Revision | null {
+  if (r.status !== 'current') return null;
+  const old = p.revisions.filter((x) => x.id !== r.id && x.status === 'old').sort((a, b) => b.id - a.id);
+  return old.find((x) => x.id < r.id) ?? old[0] ?? null;
+}
+
 /** Link to a project's tab, keeping the revision picked. Controllers, sensors and logs are on the Hardware tab. */
 export function projectHref(pid: number, tab: 'overview' | 'hardware' | 'sessions' | 'phases' | 'controllers' | 'sensors' | 'logs', rev?: number | null): string {
   return tabHref(pid, tab === 'controllers' || tab === 'sensors' || tab === 'logs' ? 'hardware' : tab, rev);
