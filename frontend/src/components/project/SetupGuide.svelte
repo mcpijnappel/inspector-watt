@@ -1,9 +1,10 @@
 <script lang="ts">
   // The guided setup of a revision (#/p/<id>/setup?rev=<rid>, #104): its steps one by one, the look of the instrument
   // guides (instruments/Guide.svelte). Each open step holds the real panel (Controllers, Sensors, Power, Pins, Logs &
-  // buses), so there is one editor per thing. A step is done from the data (api guide.py) or by Done; Skip leaves it
-  // grey. A new revision (+ New revision) first asks what changed, walks through only those parts, and ends with the
-  // differences against the revision before (Done, or Delete it). You can leave and come back: the marks are saved.
+  // buses), so there is one editor per thing. A step is done from the data (api guide.py) or by Done (what a new
+  // revision copied: only by Done); Skip leaves it grey. A new revision (+ New revision) first asks what changed, walks
+  // through only those parts, and ends with the differences against the revision before (Done, or Delete it); what that
+  // one has stays next to the steps (RevisionCard). You can leave and come back: the marks are saved.
   import BatteriesCard from './BatteriesCard.svelte';
   import BatteryPick from './BatteryPick.svelte';
   import BenchNow from './BenchNow.svelte';
@@ -13,6 +14,7 @@
   import PinsPanel from './PinsPanel.svelte';
   import PowerPanel from './PowerPanel.svelte';
   import ProjectForm from './ProjectForm.svelte';
+  import RevisionCard from './RevisionCard.svelte';
   import RevisionDiff from './RevisionDiff.svelte';
   import SensorsPanel from './SensorsPanel.svelte';
   import ClipMoves from '../ClipMoves.svelte';
@@ -134,6 +136,7 @@
   {#if !guide}
     {#if !error}<p class="faint">Loading…</p>{/if}
   {:else}
+    <div class="cols" class:two={isRev && before}>
     <ol class="panel steps">
       {#each ids as id, n (id)}
         {@const st = stateOf(id)}
@@ -225,6 +228,8 @@
         </li>
       {/each}
     </ol>
+    {#if isRev && before}<div class="now-has"><RevisionCard {project} rev={before} /></div>{/if}
+    </div>
     {#if finished && !isRev}
       <section class="panel s-card end">
         <p><b>{rev.name} is set up.</b>{skipped ? ` ${skipped} step${skipped === 1 ? ' is' : 's are'} skipped: the Overview lists ${skipped === 1 ? 'it' : 'them'} until you hide it.` : ''}</p>
@@ -242,9 +247,13 @@
   .prog { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; font-size: var(--fs-small); color: var(--muted); }
   .bar { flex: 1 1 160px; max-width: 320px; height: 6px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; }
   .bar i { display: block; height: 100%; background: var(--accent); }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+  .cols.two { grid-template-columns: minmax(0, 1fr) 320px; }
+  /* what the revision before has: stays in view while the steps scroll, below the top bar */
+  .now-has { position: sticky; top: calc(var(--topbar-h, 60px) + 16px); max-height: calc(100vh - var(--topbar-h, 60px) - 32px); overflow: auto; min-width: 0; }
   .steps { list-style: none; margin: 0; padding: 0; }
   li + li { border-top: 1px solid var(--line); }
-  li { scroll-margin-top: 64px; }
+  li { scroll-margin-top: calc(var(--topbar-h, 60px) + 4px); }
   .title { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; width: 100%; padding: 12px 16px; border: 0; background: none; text-align: left; font: inherit; font-weight: 600; cursor: pointer; color: var(--muted); min-height: 44px; }
   li.now .title { color: var(--text); }
   li.done .title { color: var(--ok); }
@@ -269,5 +278,9 @@
   b { font-weight: 600; }
   .end { display: flex; flex-direction: column; gap: 12px; }
   .end p { margin: 0; }
+  @media (max-width: 1080px) {
+    .cols.two { grid-template-columns: minmax(0, 1fr); }
+    .now-has { position: static; max-height: none; order: -1; }
+  }
   @media (max-width: 560px) { .body { padding-left: 16px; } }
 </style>

@@ -10,6 +10,8 @@ revision, `changes`: what changed against the revision before, which picks the s
 
 A revision made with + New revision starts with {"changes": []} (a revision guide, not asked yet); one without
 `changes` (the first revision of a project, or one made before this) gets the project guide: all the steps.
+Its data is a copy of the revision before, so there it says nothing: a step that was ticked as changed stays open until
+Done (COPIED), and a warning still keeps it open after that.
 """
 
 from __future__ import annotations
@@ -29,6 +31,11 @@ CHANGE_STEPS: dict[str, tuple[str, ...]] = {
     "power": ("board", "power"),
     "firmware": ("logs", "upload"),
 }
+
+
+# the steps whose data a new revision copies, and what the open line says until Done
+COPIED = {"board": "board and battery not gone through yet", "sensors": "sensors not gone through yet",
+          "power": "power rails not gone through yet", "pins": "pins not gone through yet"}
 
 
 class GuideIn(BaseModel):
@@ -90,6 +97,7 @@ def view(*, project: dict, revision: dict, controllers: list[dict], battery: dic
     revision's power view, pin map and phase rules (warnings: the ones not marked fine)."""
     guide = revision.get("guide") or {}
     marks = guide.get("marks") or {}
+    kind = "revision" if "changes" in guide else "project"
     out = []
     for sid in steps_of(guide):
         done, summary, missing = False, "", None
@@ -148,10 +156,11 @@ def view(*, project: dict, revision: dict, controllers: list[dict], battery: dic
             summary = n(sessions, "session") if sessions else ""
             done = sessions > 0 or marks.get(sid) == "done"
             missing = None if done else "no session yet, so no numbers"
+        if kind == "revision" and sid in COPIED and done and marks.get(sid) != "done":
+            done, missing = False, COPIED[sid]
         state = "done" if done else "skipped" if marks.get(sid) == "skipped" else "open"
         out.append({"id": sid, "state": state, "summary": summary, "missing": None if done else missing,
                     "mark": marks.get(sid)})
-    kind = "revision" if "changes" in guide else "project"
     asked = kind == "project" or bool(guide.get("asked"))
     return {"revision": {"id": revision["id"], "name": revision["name"]}, "kind": kind, "asked": asked,
             "changes": guide.get("changes") or [], "hidden": bool(guide.get("hidden")), "steps": out,

@@ -80,6 +80,23 @@ def test_a_new_revisions_steps_follow_what_changed():
     assert [s["id"] for s in view(guide={"changes": ["board", "power"], "asked": True})["steps"]] == ["board", "power", "pins"]
 
 
+def test_what_a_new_revision_ticked_stays_open_until_done():
+    """Its data is copied from the revision before, so it can't say a step is done: each ticked one opens in turn."""
+    data = dict(sensors=[{"id": "s1"}], controllers=[{"name": "C6", "type": "C6", "firmware": None}],
+                battery={"name": "LiPo", "capacity_mah": 500}, uses=7)
+    ticked = {"changes": ["board", "sensors"], "asked": True}
+    v = view(guide=ticked, **data)
+    assert states(v) == {"board": "open", "sensors": "open", "power": "open", "pins": "open"} and v["open"] == 4
+    assert v["steps"][0]["missing"] == "board and battery not gone through yet"
+    v = view(guide={**ticked, "marks": {"board": "done", "sensors": "skipped", "pins": "done"}}, **data)
+    assert states(v) == {"board": "done", "sensors": "skipped", "power": "open", "pins": "done"}
+    # a warning says so, also after Done
+    v = view(guide={**ticked, "marks": {"pins": "done"}}, pin_warnings=1, **data)
+    assert v["steps"][3]["state"] == "open" and v["steps"][3]["missing"] == "1 pin warning"
+    # the first revision's own data still counts
+    assert states(view(**data))["board"] == "done"
+
+
 def test_merge_marks_hidden_and_changes():
     m = g.merge({}, g.GuideIn(marks={"logs": "done", "project": "skipped"}))
     assert m == {"marks": {"logs": "done"}}
