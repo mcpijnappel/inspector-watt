@@ -27,6 +27,9 @@
   // the bottom.
   let deviceOpen = $state(false);
   let moreOpen = $state(false);
+  /** Its height, for what sticks or scrolls to just below it: the bar is one row or two, by its chips. */
+  let height = $state(0);
+  $effect(() => { if (height) document.documentElement.style.setProperty('--topbar-h', `${height}px`); });
   $effect(() => bench.ensure());
   $effect(() => projects.ensure());
   $effect(() => bus.watch());
@@ -80,7 +83,7 @@
   }
 </script>
 
-<header class="bar">
+<header class="bar" bind:offsetHeight={height}>
   <a class="brand" href="#/" aria-label="Inspector Watt, home" title="Inspector Watt">
     <svg width="24" height="24" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="27" cy="27" r="18" stroke="var(--text)" stroke-width="5.5"></circle><line x1="40" y1="40" x2="55" y2="55" stroke="var(--text)" stroke-width="7.5"></line><path d="M13 28h5l3-9 4 16 3-12 3 5h7" stroke="var(--current)" stroke-width="3.5"></path></svg>
     <span>Inspector Watt</span>

@@ -13,7 +13,7 @@
   import SensorsPanel from './SensorsPanel.svelte';
   import { api, type Project, type Revision } from '../../lib/api';
   import { bench } from '../../lib/bench.svelte';
-  import { nextRevisionName } from '../../lib/projects';
+  import { currentAfter, nextRevisionName } from '../../lib/projects';
   import { setupHref, tabHref } from '../../lib/router.svelte';
 
   type Props = { project: Project; rev: Revision; onchange: (p: Project) => void; onreload: () => void };
@@ -26,6 +26,7 @@
     sensorsMode = rev.sensors.length ? 'edit' : 'add';
     requestAnimationFrame(() => document.getElementById('sensors')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
+  const after = $derived(currentAfter(project, rev));
   let newName = $state('');
   let editing = $state(false);
   let confirm = $state<'retire' | 'delete' | null>(null);
@@ -129,7 +130,7 @@
           {#key rev.id}<RevisionForm {project} {rev} oncancel={() => (editing = false)} onsaved={(p) => { editing = false; onchange(p); }} />{/key}
           {#if project.revisions.length > 1}
             {#if confirm === 'delete'}
-              <div class="s-confirm">Delete {rev.name} with its controllers and sensors? Its {n(rev.sessions, 'session')} stay{rev.sessions === 1 ? 's' : ''}, without a revision.
+              <div class="s-confirm">Delete {rev.name} with its controllers and sensors? Its {n(rev.sessions, 'session')} stay{rev.sessions === 1 ? 's' : ''}, without a revision.{#if after}{' '}{after.name} is current again.{/if}
                 <button class="btn small danger" type="button" disabled={busy} onclick={remove}>Delete</button>
                 <button class="btn small ghost" type="button" onclick={() => (confirm = null)}>Cancel</button>
               </div>

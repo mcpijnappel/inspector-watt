@@ -424,6 +424,8 @@ export type Revision = RevisionForm & {
   profile_id: number | null; sensors: SensorView[];
   /** its pin map as stored (the parts editor asks for an I2C part's bus once it has two) */
   pins?: { uses?: PinUse[] };
+  /** its PCB's own rails and pull-ups as stored (the guide of the next revision lists them) */
+  power_design?: { rails?: DesignRail[]; pullups?: PullUp[] };
   removed: { label: string; role: string; chip: string | null; place: string }[];
   clashes: { address: number; ids: string[]; message: string }[]; before: string | null; single: boolean; controllers: ProjectController[]; sessions: number;
   /** null: the project has no batteries yet. */
