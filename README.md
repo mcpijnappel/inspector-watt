@@ -267,8 +267,9 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 - **Setting one up is guided.** *New project* asks for a name, then a guide walks through the board and its battery,
   sensors, power rails, pins, logs and buses, phase rules, firmware upload and a first recording, each step with
   the real panel; any step can be skipped, and you can leave and come back. A *new revision* first asks what
-  changed, walks through only those parts, and ends with the differences against the revision before (replaced,
-  moved, added, removed). While something is open, the Overview's *Setup* panel says what is missing and what you
+  changed, with a card beside the steps that lists what the revision before has (controllers, parts, pins, power,
+  firmware and logs), walks through only those parts (each stays open until *Done* or *Skip*), and ends with the
+  differences against it (replaced, moved, added, removed). While something is open, the Overview's *Setup* panel says what is missing and what you
   lose by it ("no battery set, so no battery life").
 - A revision has **controllers**: the real boards ("C6 #1"), each a dev board, module or bare chip from the
   controller library, with its power input, default voltage and a **voltage limit that the capture service

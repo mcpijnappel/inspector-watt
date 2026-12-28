@@ -175,3 +175,24 @@ def test_the_migration_gives_every_project_its_own_copy(db_url, monkeypatch):  #
         except psycopg.errors.IntegrityError:
             continue
         raise AssertionError(bad)
+
+
+def test_deleting_the_current_revision_makes_the_one_before_current_again(api):  # noqa: F811
+    c, _cap, _url = api
+    g = c.post("/api/projects", json={"name": "Garden node"}).json()
+    for name in ("Rev B", "Rev C", "Rev D"):
+        g = c.post(f"/api/projects/{g['id']}/revisions", json={"name": name}).json()
+    ids = {r["name"]: r["id"] for r in g["revisions"]}
+    status = lambda p: {r["name"]: r["status"] for r in p["revisions"]}  # noqa: E731
+    put = lambda name, st: c.put(f"/api/revisions/{ids[name]}", json={  # noqa: E731
+        "name": name, "status": st, "notes": "", "power": None, "overrides": {}}).json()
+    gone = lambda name: status(c.delete(f"/api/revisions/{ids[name]}").json())  # noqa: E731
+    first = g["revisions"][-1]["name"]
+    # the one before it, not a newer one that's old
+    put("Rev C", "current")
+    assert gone("Rev C") == {first: "old", "Rev B": "current", "Rev D": "old"}
+    # one that isn't current changes nothing
+    assert gone("Rev D") == {first: "old", "Rev B": "current"}
+    # a retired one stays retired
+    put(first, "retired")
+    assert gone("Rev B") == {first: "retired"}

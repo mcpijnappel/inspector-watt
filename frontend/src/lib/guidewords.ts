@@ -34,3 +34,9 @@ export const CHANGE_WORDS: Record<GuideChange, { label: string; hint?: string }>
   power: { label: 'Power: battery, regulator or supply voltage' },
   firmware: { label: 'Firmware or logs', hint: 'log speed, streams, uploads' },
 };
+
+/** A bench input as people name it (as api guide.py source_text): uart → UART adapter, analyzer:uart0 → analyzer UART0. */
+export function sourceText(id: string): string {
+  const [kind, ch] = id.split(':');
+  return { uart: 'UART adapter', usb: "the board's USB" }[kind] ?? `${kind} ${(ch ?? '').toUpperCase()}`.trim();
+}
