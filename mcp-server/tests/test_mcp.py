@@ -89,9 +89,13 @@ def fake_api(calls):
             return httpx.Response(200, json=[{"name": "analyzer", "installed": STATE["analyzer"],
                                               "module": {"provides": [{"kind": "bus", "id": "i2c"}]}}])
         if p == "/api/mcp/auth":
-            return httpx.Response(200, json={"lan": False, "token": None, "hardware": STATE["hardware"]})
+            return httpx.Response(200, json={"lan": False, "token": None, "hardware": STATE["hardware"], "delete": STATE["delete"]})
         if p == "/api/agents/requests" and req.method == "POST":
             return httpx.Response(200, json={"status": STATE["ask"], "request": {"id": 7}})
+        if p == "/api/agents/deletions" and req.method == "POST":
+            return httpx.Response(200, json=DELETION)
+        if p == "/api/agents/deletions/4":  # one answer after the other, the last one stays
+            return httpx.Response(200, json=DELETION | (STATE["deletion"].pop(0) if len(STATE["deletion"]) > 1 else STATE["deletion"][0]))
         if p == "/api/agents/requests/7":
             return httpx.Response(200, json={"id": 7, "status": STATE["answer"]})
         if p == "/api/agents/actions":
@@ -224,13 +228,13 @@ WIRING = {"analyzer": True, "board": "Garden node · C6 #1", "revision": "Rev B"
                      "use": None, "at": None, "on": None, "reads": None, "move": None}],
           "moves": [{"channel": "D1", "name": "ch 1 (SDA)", "from": "D4", "to": "J1-3"}],
           "checks": [{"code": "lacks", "level": "note", "channel": "D2", "message": "ch 2 (TX) reads UART, but Rev B has none."}]}
-STATE = {"hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True, "bench_empty": False, "ppk2": True}
+STATE = {"delete": False, "deletion": [], "hardware": False, "ask": "pending", "answer": "allowed", "analyzer": True, "bench_empty": False, "ppk2": True}
 
 
 @pytest.fixture
 def calls(monkeypatch):
     calls = []
-    STATE.update(hardware=False, ask="pending", answer="allowed", analyzer=True, bench_empty=False, ppk2=True)
+    STATE.update(delete=False, deletion=[], hardware=False, ask="pending", answer="allowed", analyzer=True, bench_empty=False, ppk2=True)
     a = Api(base_url="http://api", transport=httpx.MockTransport(fake_api(calls)))
     monkeypatch.setattr(server, "api", a)
     monkeypatch.setattr(server, "hw", hardware.Hardware(a))
@@ -319,7 +323,7 @@ def test_only_safe_writes():
                  ("POST", "/api/flash"), ("GET", "/api/flash/settings"), ("POST", "/api/flash/1/answer"),
                  ("POST", "/api/device/usb/open"), ("POST", "/api/device/usb/key"),
                  ("POST", "/api/device/sources/usb/send"), ("PUT", "/api/streams"), ("POST", "/api/modules/analyzer/lines"),
-                 ("POST", "/api/agents/requests/1/answer"), ("POST", "/api/agents/revoke"), ("PUT", "/api/mcp"),
+                 ("POST", "/api/agents/requests/1/answer"), ("POST", "/api/agents/deletions/1/answer"), ("POST", "/api/agents/revoke"), ("PUT", "/api/mcp"),
                  ("POST", "/api/flash/boards/1/token"), ("POST", "/api/mcp/tokens"), ("DELETE", "/api/mcp/tokens/1"),
                  ("POST", "/api/mcp/tokens/1/renew"), ("PUT", "/api/measurement"),
                  ("PUT", "/api/measurement/max-voltage"), ("POST", "/api/modules/analyzer/events"),
@@ -333,6 +337,7 @@ def test_only_safe_writes():
     for m, p in [("PUT", "/api/profiles/1"), ("POST", "/api/profiles"), ("POST", "/api/sessions/3/phases/test"),
                  ("POST", "/api/sessions/3/types/test"), ("GET", "/api/flash/jobs"),
                  ("GET", "/api/flash/3"), ("POST", "/api/agents/requests"), ("GET", "/api/agents/requests/3"),
+                 ("POST", "/api/agents/deletions"), ("GET", "/api/agents/deletions/3"),
                  ("POST", "/api/agents/actions"), ("POST", "/api/chips"), ("PUT", "/api/chips/3"),
                  ("PUT", "/api/revisions/1/sensors"), ("PUT", "/api/revisions/1/bus-chips"), ("PUT", "/api/revisions/1/pins"), ("POST", "/api/modules/analyzer/decode"),
                  ("POST", "/api/controllers"), ("PUT", "/api/controllers/5"), ("PUT", "/api/revisions/1/power")]:
@@ -425,6 +430,42 @@ def test_hardware_refused_when_off_denied_or_without_session(calls):
     assert logged["result"] == "denied"
     with pytest.raises(ApiError, match="not a hardware call"):
         run(server.api.hardware("POST", "/api/flash", {}))
+
+
+DELETION = {"id": 4, "status": "pending", "sessions": [{"id": 1, "name": "first test", "bytes": 5_000_000}],
+            "refused": [{"id": 2, "name": "1 day test", "why": "it's still recording: stop it first"}], "deleted": [], "freed_bytes": 0}
+GONE = {"status": "done", "deleted": [{"id": 1, "name": "first test", "bytes": 5_000_000}], "freed_bytes": 5_000_000}
+
+
+def test_delete_sessions_waits_for_the_person_and_says_what_went(calls):
+    with pytest.raises(ApiError, match="switch it on"):
+        run(server.delete_sessions([1, 2], ctx=fake_ctx()))
+    STATE["hardware"] = True  # not its switch
+    server.hw._cached = None
+    assert "delete_sessions" not in {t.name for t in run(server.mcp.list_tools())}
+    assert not any(p.startswith("/api/agents/deletions") for _m, p, _q, _b in calls)
+    STATE.update(hardware=False, delete=True, deletion=[{"status": "pending"}, {"status": "deleting"}, GONE | {"removing": 1}, GONE | {"removing": 0}])
+    server.hw._cached = None
+    tools = {t.name: t for t in run(server.mcp.list_tools())}
+    assert set(tools) == READ_TOOLS | {"delete_sessions"} and tools["delete_sessions"].annotations.destructiveHint is True
+    r = run(server.delete_sessions([1, 2], ctx=fake_ctx(lan_ip="192.168.1.20")))
+    assert r == {"deleted": [{"id": 1, "name": "first test", "freed_mb": 5.0}], "freed_mb": 5.0, "not_deleted": DELETION["refused"]}
+    asked = json.loads(next(b for m, p, _q, b in calls if p == "/api/agents/deletions"))
+    assert asked["session_ids"] == [1, 2] and asked["host"] == "192.168.1.20" and len(asked["session"]) == 32
+    assert not any(m == "DELETE" for m, *_ in calls)  # the api does it, never this
+
+
+def test_delete_sessions_kept_unanswered_or_still_removing(calls, monkeypatch):
+    STATE.update(delete=True, deletion=[{"status": "denied"}])
+    with pytest.raises(ApiError, match="nothing was deleted"):
+        run(server.delete_sessions([1], ctx=fake_ctx()))
+    monkeypatch.setattr(hardware, "WAIT_S", 0.03)
+    monkeypatch.setattr(hardware, "REMOVE_WAIT_S", 0.03)
+    STATE["deletion"] = [{"status": "pending"}]
+    with pytest.raises(ApiError, match="Nobody confirmed"):
+        run(server.delete_sessions([1], ctx=fake_ctx()))
+    STATE["deletion"] = [GONE | {"removing": 1}]
+    assert "still being removed" in run(server.delete_sessions([1], ctx=fake_ctx()))["note"]
 
 
 def test_recording_with_nothing_on_the_bench_says_who_can_fix_it(calls):

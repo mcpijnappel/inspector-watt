@@ -1,4 +1,5 @@
-// Hardware control by agents (MCP): requests waiting for an answer and the agent sessions that are allowed.
+// Agents (MCP): requests waiting for an answer (to control the hardware, to delete sessions) and the agent sessions
+// that may control the hardware.
 // Polled every 2 s while the app is open, so a request shows up quickly wherever you are.
 
 import { api, type AgentState } from './api';

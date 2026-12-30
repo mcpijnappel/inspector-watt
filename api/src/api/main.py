@@ -41,7 +41,7 @@ from . import pins as pin_map
 from . import projects
 from . import resets as reset_finder
 from . import streams as stream_uses
-from .agents import AgentAccess
+from .agents import AgentAccess, Deletions
 from .phases import (SWITCHED, compile_wake, cycle_json, find_cycles, log_coverage, mark_switched, match_counts, mix_current, mix_parts,
                      phase_rows, phase_stats, sleep_rule, snap_time, type_instances, type_kind, type_summary, type_views)
 from .signals import CURRENT as CURRENT_SIGNAL, has_current, words
@@ -459,12 +459,18 @@ async def move_session(sid: int, body: SessionMove, request: Request):
 
 
 @app.delete("/api/sessions/{sid}")
-async def delete_session(sid: int):
+async def delete_session(sid: int, request: Request):
+    people_only(request, "agents only ask to delete sessions (POST /api/agents/deletions); a person says yes in the web UI")
     s = await get_session(sid)
     if s["status"] == "running":
         raise HTTPException(409, "stop the session first")
     await remove_session(sid)
     return {"deleted": sid}
+
+
+def people_only(request: Request, why: str) -> None:
+    if request.headers.get("x-pst-client") == "mcp":
+        raise HTTPException(403, why)
 
 
 async def remove_session(sid: int) -> None:
@@ -1636,8 +1642,8 @@ async def storage():
 
 
 async def mcp_settings() -> dict:
-    """{lan, hardware, tokens: [{id, name, token, created}]}. An older single "token" becomes the token "default"."""
-    m = {"lan": False, "hardware": False, "library": False, **(await get_setting_value("mcp") or {})}
+    """{lan, hardware, library, delete, tokens: [{id, name, token, created}]}. An older single "token" becomes the token "default"."""
+    m = {"lan": False, "hardware": False, "library": False, "delete": False, **(await get_setting_value("mcp") or {})}
     tokens = m.get("tokens")
     if tokens is None:
         tokens = [{"id": 1, "name": "default", "token": m["token"], "created": None}] if m.get("token") else []
@@ -1646,7 +1652,8 @@ async def mcp_settings() -> dict:
 
 
 async def save_mcp(m: dict) -> None:
-    await save_setting("mcp", {"lan": m["lan"], "hardware": m["hardware"], "library": m.get("library", False), "tokens": m["tokens"]})
+    await save_setting("mcp", {"lan": m["lan"], "hardware": m["hardware"], "library": m.get("library", False),
+                               "delete": m.get("delete", False), "tokens": m["tokens"]})
 
 
 def new_token(tokens: list[dict], name: str) -> dict:
@@ -1677,10 +1684,10 @@ async def mcp_health() -> dict:
 
 @app.get("/api/mcp/auth")
 async def mcp_auth():
-    """For the MCP server's LAN gate: LAN on/off, hardware on/off and the named tokens.
+    """For the MCP server's LAN gate: LAN on/off, hardware and deleting sessions on/off, and the named tokens.
     (Anyone who can open the web UI can see this, like the rest of Settings.)"""
     m = await mcp_settings()
-    return {"lan": m["lan"], "hardware": m["hardware"], "tokens": [{"name": t["name"], "token": t["token"]} for t in m["tokens"]]}
+    return {"lan": m["lan"], "hardware": m["hardware"], "delete": m["delete"], "tokens": [{"name": t["name"], "token": t["token"]} for t in m["tokens"]]}
 
 
 @app.get("/api/mcp")
@@ -1692,11 +1699,13 @@ class McpIn(BaseModel):
     lan: bool | None = None
     hardware: bool | None = None
     library: bool | None = None  # agents may edit the sensor library and boards' chip lists
+    delete: bool | None = None  # agents may ask to delete recorded sessions; a person says yes each time
 
 
 @app.put("/api/mcp")
-async def mcp_set(body: McpIn):
-    """LAN access (with tokens) and hardware control by agents; each only when given."""
+async def mcp_set(body: McpIn, request: Request):
+    """LAN access (with tokens) and what agents may do; each only when given. People only."""
+    people_only(request, "agents don't change what agents may do")
     m = await mcp_settings()
     if body.lan is not None:
         m["lan"] = body.lan
@@ -1704,11 +1713,15 @@ async def mcp_set(body: McpIn):
         m["hardware"] = body.hardware
     if body.library is not None:
         m["library"] = body.library
+    if body.delete is not None:
+        m["delete"] = body.delete
     if m["lan"] and not m["tokens"]:
         new_token(m["tokens"], "default")
     await save_mcp(m)
     if not m["hardware"]:
         agent_access.revoke()  # switched off: every session's allow ends now
+    if not m["delete"]:
+        deletions.cancel()
     return await mcp_status()
 
 
@@ -1783,9 +1796,10 @@ class AgentActionIn(BaseModel):
 
 @app.get("/api/agents")
 async def agents_state():
-    """For the web UI: is hardware control on, requests waiting for an answer, sessions that are allowed."""
+    """For the web UI: is hardware control on, requests waiting for an answer (to control the hardware, to delete
+    sessions), agent sessions that are allowed."""
     m = await mcp_settings()
-    return {"hardware": m["hardware"], "lan": m["lan"], **agent_access.state()}
+    return {"hardware": m["hardware"], "lan": m["lan"], **agent_access.state(), "deletions": deletions.pending()}
 
 
 @app.post("/api/agents/requests")
@@ -1805,8 +1819,9 @@ async def agent_request(rid: int):
 
 
 @app.post("/api/agents/requests/{rid:int}/answer")
-async def agent_answer(rid: int, body: AnswerIn):
+async def agent_answer(rid: int, body: AnswerIn, request: Request):
     """From the web UI: allow this agent session to control the hardware, or deny it."""
+    people_only(request, "a person answers this in the web UI")
     if body.allow and not (await mcp_settings())["hardware"]:
         raise HTTPException(409, "hardware control by agents is off")
     try:
@@ -1826,14 +1841,126 @@ async def agent_revoke(body: RevokeIn):
 @app.post("/api/agents/actions")
 async def agent_action(body: AgentActionIn):
     """From the MCP server: what an agent did (or tried), for the log in Settings → Agents."""
+    await log_agent_action(body)
+    return {"ok": True}
+
+
+async def log_agent_action(body: AgentActionIn) -> None:
     await q_all("INSERT INTO agent_actions (session, client, host, tool, args, result, detail) VALUES (%s, %s, %s, %s, %s, %s, %s) "
                 "RETURNING id", (body.session, body.client, body.host, body.tool, Jsonb(body.args), body.result, body.detail))
-    return {"ok": True}
 
 
 @app.get("/api/agents/actions")
 async def agent_actions(limit: int = Query(50, ge=1, le=500)):
     return await q_all("SELECT id, at, session, client, host, tool, args, result, detail FROM agent_actions ORDER BY at DESC LIMIT %s", (limit,))
+
+
+# deleting recorded sessions, asked by an agent ---------------------------------------------------------------
+# The MCP server only asks. The web UI shows what would go, by name, and a person says yes or no, every time; the api
+# then deletes exactly that list.
+deletions = Deletions()
+
+
+class DeletionIn(BaseModel):
+    session: str = Field(min_length=8, max_length=128)
+    client: str = Field("", max_length=200)
+    host: str = Field("", max_length=200)
+    via: str = Field("local", pattern="^(local|lan)$")
+    session_ids: list[int] = Field(min_length=1, max_length=50)
+
+
+RECORDING_NOW = "it's still recording: stop it first"
+
+
+def folder_bytes(sid: int) -> int:
+    """What a session's files take on this computer (an archived one's are on the share)."""
+    n = 0
+    for f in (DATA_DIR / "sessions" / str(sid)).rglob("*"):
+        try:
+            if f.is_file():
+                n += f.stat().st_size
+        except OSError:  # gone meanwhile
+            pass
+    return n
+
+
+@app.post("/api/agents/deletions")
+async def deletion_ask(body: DeletionIn):
+    """From the MCP server: an agent wants these sessions gone. Pending until a person answers in the web UI. One that
+    records or doesn't exist is refused here and isn't part of the question; 409 when that leaves none."""
+    if not (await mcp_settings())["delete"]:
+        raise HTTPException(403, "deleting sessions by agents is off (Settings → Agents)")
+    ids = list(dict.fromkeys(body.session_ids))
+    rows = await q_all("""
+        SELECT s.id, s.name, s.status, s.started_at, s.n_samples * s.sample_period_s AS duration_s, s.project_id, p.name AS project,
+               coalesce(p.scratch, false) AS scratch, coalesce(s.config -> 'keep' = 'true'::jsonb, false) AS kept,
+               s.config ? 'archived' AS archived
+        FROM sessions s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ANY(%s)""", (ids,))
+    by_id = {r["id"]: r for r in rows}
+    go, refused = [], []
+    for sid in ids:
+        r = by_id.get(sid)
+        if r is None:
+            refused.append({"id": sid, "name": None, "why": "no such session"})
+        elif r["status"] == "running":
+            refused.append({"id": sid, "name": r["name"], "why": RECORDING_NOW})
+        else:
+            go.append({k: r[k] for k in ("id", "name", "duration_s", "project_id", "project", "scratch", "kept", "archived")}
+                      | {"started_at": r["started_at"].isoformat(), "bytes": await asyncio.to_thread(folder_bytes, sid)})
+    if not go:
+        raise HTTPException(409, "none of these can be deleted: " + "; ".join(
+            f"#{x['id']}{' ' + x['name'] if x['name'] else ''}: {x['why']}" for x in refused))
+    try:
+        return deletions.ask(body.session, body.client, body.host, body.via, go, refused).to_dict()
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@app.get("/api/agents/deletions/{did:int}")
+async def deletion_get(did: int):
+    """The answer, and once it's yes what was deleted; removing: how many of those still have data being removed."""
+    try:
+        d = deletions.get(did)
+    except KeyError:
+        raise HTTPException(404, "no such request") from None
+    left = await q_one("SELECT count(*) AS n FROM removed_sessions WHERE session_id = ANY(%s)", ([x["id"] for x in d.deleted],))
+    return d.to_dict() | {"removing": left["n"]}
+
+
+@app.post("/api/agents/deletions/{did:int}/answer")
+async def deletion_answer(did: int, body: AnswerIn, request: Request):
+    """From the web UI: delete exactly these sessions, or keep them all."""
+    people_only(request, "a person answers this in the web UI")
+    if body.allow and not (await mcp_settings())["delete"]:
+        raise HTTPException(409, "deleting sessions by agents is off")
+    try:
+        d = deletions.answer(did, body.allow)
+    except KeyError:
+        raise HTTPException(404, "no such request") from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    result, detail = "denied", f"kept: {named(d.sessions)}"
+    if body.allow:
+        try:
+            for s in d.sessions:
+                now = await q_one("SELECT status FROM sessions WHERE id = %s", (s["id"],))
+                if now is None or now["status"] == "running":  # changed while the question was open
+                    d.refused.append({"id": s["id"], "name": s["name"], "why": RECORDING_NOW if now else "already gone"})
+                    continue
+                size = await asyncio.to_thread(folder_bytes, s["id"])
+                await remove_session(s["id"])
+                d.deleted.append({"id": s["id"], "name": s["name"], "bytes": size})
+        finally:  # whatever happened: the agent hears what did go
+            d.status = "done"
+        result = "ok" if d.deleted else "error"
+        detail = f"deleted {named(d.deleted)}: {sum(x['bytes'] for x in d.deleted) / 1e6:.0f} MB of files" if d.deleted else "none could be deleted"
+    await log_agent_action(AgentActionIn(session=d.session, client=d.client, host=d.host, tool="delete_sessions",
+                                         args={"session_ids": [s["id"] for s in d.sessions]}, result=result, detail=detail[:2000]))
+    return d.to_dict()
+
+
+def named(sessions: list[dict]) -> str:
+    return ", ".join(f"#{s['id']} {s['name']}" for s in sessions)
 
 
 # capture pass-through (device control, session start/stop) ------------------------------------------------

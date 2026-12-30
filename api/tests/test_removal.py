@@ -284,3 +284,58 @@ def test_a_log_gap_counts_as_missing_in_a_session_without_current(api):
     assert ph.coverage == pytest.approx(0.75)
     ev = c.get(f"/api/sessions/{sid}/events", params={"kind": "log_gap"}).json()
     assert [(round(e["t"], 6), round(e["end_t"], 6), e["data"]["source"]) for e in ev] == [(10, 15, "usb"), (20, 25, "uart")]
+
+
+def test_an_agent_asks_and_a_person_deletes(api, tmp_path, monkeypatch):
+    c, _cap, url = api
+    monkeypatch.setattr(main.removal, "data_dir", tmp_path)
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(main, "deletions", main.Deletions())
+    a, b, keep, rec = recording(url, "a"), recording(url, "b"), recording(url, "keep"), new_session(url, "now", status="running")
+    for s, n in ((a, 3000), (b, 500), (keep, 10)):
+        (tmp_path / "sessions" / str(s) / "raw").mkdir(parents=True)
+        (tmp_path / "sessions" / str(s) / "raw" / "a.parquet").write_bytes(b"x" * n)
+    who = {"session": "agent-session-1", "client": "claude-code 2.1", "host": "this machine"}
+    agent = {"x-pst-client": "mcp"}
+
+    def ask(*ids):
+        return c.post("/api/agents/deletions", json={**who, "session_ids": list(ids)}, headers=agent)
+    assert ask(a).status_code == 403  # off until switched on, and never by an agent
+    assert c.put("/api/mcp", json={"delete": True}, headers=agent).status_code == 403
+    assert c.put("/api/mcp", json={"delete": True}).json()["delete"] is True
+    assert c.get("/api/mcp/auth").json()["delete"] is True and c.get("/api/mcp/auth").json()["hardware"] is False
+    r = ask(rec, 9999)
+    assert r.status_code == 409 and f"#{rec} now: it's still recording" in r.json()["detail"] and "#9999: no such session" in r.json()["detail"]
+
+    # no: everything stays
+    q = ask(a, keep).json()
+    assert c.get("/api/agents").json()["deletions"][0]["id"] == q["id"]
+    assert ask(b).status_code == 409  # one list at a time
+    assert c.post(f"/api/agents/deletions/{q['id']}/answer", json={"allow": True}, headers=agent).status_code == 403
+    assert c.delete(f"/api/sessions/{a}", headers=agent).status_code == 403
+    assert c.post(f"/api/agents/deletions/{q['id']}/answer", json={"allow": False}).json()["status"] == "denied"
+    assert {x["id"] for x in c.get("/api/sessions").json()} == {a, b, keep, rec}
+
+    # yes: that list, without the one that records, or that started or went meanwhile
+    q = ask(a, rec, b, a, keep).json()
+    assert [(s["id"], s["name"], s["bytes"]) for s in q["sessions"]] == [(a, "a", 3000), (b, "b", 500), (keep, "keep", 10)]
+    assert [x["id"] for x in q["refused"]] == [rec]
+    sql(url, "UPDATE sessions SET status = 'stopped' WHERE id = %s", (rec,))  # one at a time can run
+    sql(url, "UPDATE sessions SET status = 'running' WHERE id = %s", (keep,))
+    d = c.post(f"/api/agents/deletions/{q['id']}/answer", json={"allow": True}).json()
+    assert d["status"] == "done" and [x["id"] for x in d["deleted"]] == [a, b] and d["freed_bytes"] == 3500
+    assert [x["id"] for x in d["refused"]] == [rec, keep]
+    assert c.post(f"/api/agents/deletions/{q['id']}/answer", json={"allow": True}).status_code == 409
+    assert gone(url, a) and gone(url, b) and not (tmp_path / "sessions" / str(a)).exists()
+    assert c.get(f"/api/agents/deletions/{q['id']}").json()["removing"] == 0
+    assert {x["id"] for x in c.get("/api/sessions").json()} == {keep, rec}
+    log = c.get("/api/agents/actions").json()
+    assert [(x["tool"], x["result"]) for x in log] == [("delete_sessions", "ok"), ("delete_sessions", "denied")]
+    assert f"#{a} a, #{b} b" in log[0]["detail"]
+
+    # switched off while it waits: too late to say yes
+    sql(url, "UPDATE sessions SET status = 'stopped' WHERE id = %s", (keep,))
+    q = ask(keep).json()
+    c.put("/api/mcp", json={"delete": False})
+    assert c.post(f"/api/agents/deletions/{q['id']}/answer", json={"allow": True}).status_code == 409
+    assert c.get(f"/api/sessions/{keep}").status_code == 200

@@ -6,6 +6,9 @@ Three locks, all needed:
    (a hash of its Mcp-Session-Id): a new Claude Code session asks again. It also ends after a few hours.
 3. Each tool carries _meta["anthropic/requiresUserInteraction"], so Claude Code asks the user on every call, in
    every permission mode (auto and bypassPermissions too) and never offers "don't ask again".
+
+Deleting sessions (delete_sessions) isn't hardware: it has its own switch, and instead of a one-time allow a person
+answers every request in the web UI, which shows the sessions by name.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ HW_META = {"anthropic/requiresUserInteraction": True}
 HW_ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 POLL_S = 1.0
 WAIT_S = 125.0  # a bit longer than the api keeps a request open
+REMOVE_WAIT_S = 20.0  # after a yes: how long to wait for the files to be gone
 SETTING_CACHE_S = 2.0
 
 
@@ -42,18 +46,26 @@ class Who:
 class Hardware:
     def __init__(self, api: Api):
         self.api = api
-        self._cached: tuple[float, bool] | None = None
+        self._cached: tuple[float, dict] | None = None
 
-    async def enabled(self) -> bool:
-        """Settings → Agents → Hardware control (cached briefly; unreachable api = off)."""
+    async def _switches(self) -> dict:
+        """What Settings → Agents allows (cached briefly; unreachable api = everything off)."""
         now = time.monotonic()
         if self._cached is None or now - self._cached[0] > SETTING_CACHE_S:
             try:
-                on = bool((await self.api.get("/api/mcp/auth")).get("hardware"))
+                on = await self.api.get("/api/mcp/auth")
             except ApiError:
-                on = False
+                on = {}
             self._cached = (now, on)
         return self._cached[1]
+
+    async def enabled(self) -> bool:
+        """Settings → Agents → Hardware control."""
+        return bool((await self._switches()).get("hardware"))
+
+    async def may_delete(self) -> bool:
+        """Settings → Agents → Agents may ask to delete sessions."""
+        return bool((await self._switches()).get("delete"))
 
     def client_name(self, ctx: Context | None) -> str | None:
         """The MCP client's name and version (e.g. "claude-code 2.1"), for what it saves."""
@@ -69,7 +81,7 @@ class Hardware:
         headers = getattr(req, "headers", None) or {}
         sid = headers.get("mcp-session-id")
         if not sid:
-            raise ApiError("hardware control needs an MCP session (this connection has no Mcp-Session-Id)")
+            raise ApiError("this needs an MCP session (the connection has no Mcp-Session-Id)")
         info = None
         try:
             info = rc.session.client_params.clientInfo
@@ -123,3 +135,32 @@ class Hardware:
             raise
         await self.log(who, tool, args, "ok")
         return out
+
+    async def delete_sessions(self, ctx: Context | None, ids: list[int]) -> dict:
+        """Ask a person in the web UI to delete these sessions, wait for the answer, say what went."""
+        if not await self.may_delete():
+            raise ApiError("Deleting sessions by agents is off. The user can switch it on in the tracker: Settings → Agents.")
+        who = self.who(ctx)
+        d = await self.api.request("POST", "/api/agents/deletions", json={**who.body(), "via": who.via, "session_ids": ids})
+        path = f"/api/agents/deletions/{d['id']}"
+        if ctx:
+            await ctx.info("Waiting for the user to confirm in the tracker's web UI (a banner at the top names the sessions): "
+                           + ", ".join(f"#{s['id']} {s['name']}" for s in d["sessions"]))
+        deadline = time.monotonic() + WAIT_S
+        while d["status"] == "deleting" or (d["status"] == "pending" and time.monotonic() < deadline):
+            await asyncio.sleep(POLL_S)
+            d = await self.api.get(path)
+        if d["status"] == "denied":  # the api logged it, like a yes
+            raise ApiError("The user chose to keep these sessions: nothing was deleted. Ask them before trying again.")
+        if d["status"] != "done":
+            await self.log(who, "delete_sessions", {"session_ids": ids}, "denied", "nobody answered")
+            raise ApiError("Nobody confirmed in the tracker's web UI within 2 minutes: nothing was deleted. Ask the user to "
+                           "open the tracker, then try again.")
+        deadline = time.monotonic() + REMOVE_WAIT_S  # the files go in the background: usually within seconds
+        while d.get("removing") and time.monotonic() < deadline:
+            await asyncio.sleep(POLL_S)
+            d = await self.api.get(path)
+        return {"deleted": [{"id": s["id"], "name": s["name"], "freed_mb": round(s["bytes"] / 1e6, 1)} for s in d["deleted"]],
+                "freed_mb": round(d["freed_bytes"] / 1e6, 1), "not_deleted": d["refused"],
+                **({"note": f"the data of {d['removing']} of them is still being removed in the background: the space "
+                            "comes free when that's done"} if d.get("removing") else {})}

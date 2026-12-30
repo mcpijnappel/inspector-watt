@@ -169,9 +169,7 @@
         <tr>
           <th scope="col" class="sel"><input type="checkbox" checked={allPicked} disabled={!shown.length} onchange={toggleAll} aria-label="Select all shown" /></th>
           <th scope="col">Session</th>
-          <th scope="col">Board</th>
-          <th scope="col">Firmware</th>
-          <th scope="col">Kind</th>
+          <th scope="col">Board, firmware</th>
           <th scope="col">Recorded</th>
           <th scope="col">Started</th>
           <th scope="col" class="num">Duration</th>
@@ -189,7 +187,7 @@
           {@const busy = archive.pending(s.id)}
           <tr>
             <td class="sel"><input type="checkbox" checked={picked.includes(s.id)} onchange={() => toggle(s.id)} aria-label="Select {s.name}" /></td>
-            <td>
+            <td class="what">
               <a class="name" href={sessionHref(s)}>{s.name}</a>
               {#if s.status === 'running'}<span class="badge rec">{s.id === recordingId ? 'recording' : 'running'}</span>{/if}
               {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
@@ -199,21 +197,20 @@
               {#if isKept(s.config)}<span class="badge keep" title="Keep on this computer: never archived">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 4h6l-1 6 3 3v2H7v-2l3-3z"></path></svg>kept here</span>{/if}
               {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
-              {#if s.notes}<div class="notes">{s.notes}</div>{/if}
+              {#if s.notes}<div class="notes clamp" title={s.notes}>{s.notes}</div>{/if}
             </td>
             <td class="board">
               {#if s.controller_name || s.project_name}
                 <span class="ctl">{s.controller_name ?? '–'}</span>
                 <div class="notes">{s.revision_name ?? ''}</div>
               {:else}<span class="faint">–</span>{/if}
+              {#if sessionFirmware(s.config)}<span class="fw">{fwText(sessionFirmware(s.config))}</span>{/if}
             </td>
-            <td>{#if sessionFirmware(s.config)}<span class="fw">{fwText(sessionFirmware(s.config))}</span>{:else}<span class="faint">unknown</span>{/if}</td>
-            <td>{#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{:else}<span class="faint">–</span>{/if}</td>
-            <td class="recd">{s.recorded.join(', ') || '–'}</td>
-            <td class="mono muted">{fmtStarted(s.started_at)}</td>
-            <td class="num mono">{fmtSpan(s.duration_s)}</td>
-            <td class="num mono strong">{fmtAmps(s.avg_current_a)}</td>
-            <td class="num mono">{fmtCharge(s.charge_c)}</td>
+            <td class="recd">{#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{/if}<div>{s.recorded.join(', ') || '–'}</div></td>
+            <td class="mono muted started">{fmtStarted(s.started_at)}</td>
+            <td class="num mono one">{fmtSpan(s.duration_s)}</td>
+            <td class="num mono strong one">{fmtAmps(s.avg_current_a)}</td>
+            <td class="num mono one">{fmtCharge(s.charge_c)}</td>
             <td class="num mono">{s.cycles != null ? `${s.cycles} cycle${s.cycles === 1 ? '' : 's'}` : s.wakes ?? 0}</td>
             <td class="num mono muted">{s.raw_bytes ? (arch ? `on the share, ${fmtBytes(s.raw_bytes)}` : fmtBytes(s.raw_bytes)) : '–'}</td>
             <td class="spark">{#if hasCurrent(s)}<Sparkline id={s.id} duration={s.duration_s} label="Peak current over {s.name}" />{/if}</td>
@@ -248,7 +245,7 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="14" class="empty">{loaded ? (mine.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
+          <tr><td colspan="12" class="empty">{loaded ? (mine.length ? 'No sessions match.' : 'No sessions yet. Press Record, or Save… live data.') : 'Loading…'}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -282,21 +279,30 @@
   .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 38px; border: 1px solid var(--line); border-radius: var(--r-control); color: var(--muted); background: var(--panel); }
   .search input { width: 220px; border: 0; background: transparent; outline: none; }
   .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
-  .tablewrap { overflow-x: auto; }
-  table { width: 100%; min-width: 1280px; border-collapse: collapse; }
+  /* relative: its screen-reader texts scroll with it instead of making the page wider */
+  .tablewrap { position: relative; overflow-x: auto; container-type: inline-size; }
+  table { width: 100%; border-collapse: collapse; }
+  /* The name gets the room that's left; the board and its firmware wrap instead of pushing the rest off the page. */
+  .what { min-width: 240px; }
   th { text-align: left; font-size: var(--fs-small); font-weight: 600; color: var(--muted); padding: 12px 8px; }
   td { padding: 10px 8px; border-top: 1px solid var(--line); vertical-align: middle; font-size: var(--fs-body); }
   th:first-child, td:first-child { padding-left: 16px; }
   .num { text-align: right; }
   .strong { font-weight: 600; }
+  .one { white-space: nowrap; }
+  .started { min-width: 66px; }
   .sel { width: 32px; }
   .sel input { width: 18px; height: 18px; accent-color: var(--accent); }
-  .spark { width: 220px; }
+  .spark { width: 220px; min-width: 90px; }
+  @container (max-width: 1080px) { .spark { display: none; } }
   .name { font-weight: 600; color: var(--text); text-decoration: none; font-size: var(--fs-body); }
   .name:hover { text-decoration: underline; }
   .notes { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
+  .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .recd { font-size: var(--fs-small); color: var(--muted); }
-  .board { white-space: nowrap; }
+  .recd > div { margin-top: 2px; }
+  .board { min-width: 130px; max-width: 220px; }
+  .board .fw { display: inline-block; margin-top: 4px; white-space: normal; }
   .board .ctl { font-weight: 500; }
   .faint { color: var(--faint); }
   .devsel { min-height: 34px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 8px; }
@@ -314,6 +320,8 @@
   .bar a { color: var(--accent); }
   .bar a.btn.primary { color: var(--on-accent); }
   .act { width: 1%; white-space: nowrap; text-align: right; padding-right: 16px; }
+  /* Too narrow for all columns (not on phones): the rest scrolls, the buttons stay in view. */
+  @container (min-width: 600px) { td.act { position: sticky; right: 0; background: var(--panel); } }
   .act .btn + .btn { margin-left: 4px; }
   .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); }
   :global(.btn.danger) { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }

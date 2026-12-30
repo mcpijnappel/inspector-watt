@@ -781,11 +781,19 @@ export type AgentRequest = {
   expires_at: number | null;
 };
 export type AgentGrant = { session: string; client: string; host: string; via: 'local' | 'lan'; since: number; until: number; actions: number; last_action: string | null };
-export type AgentState = { hardware: boolean; lan: boolean; pending: AgentRequest[]; grants: AgentGrant[]; max_grant_s: number; ask_wait_s: number };
+export type AgentState = { hardware: boolean; lan: boolean; pending: AgentRequest[]; grants: AgentGrant[]; max_grant_s: number; ask_wait_s: number; deletions: AgentDeletion[] };
+/** An agent asks to delete these sessions: a person says yes to exactly this list, or no. */
+export type AgentDeletion = {
+  id: number; client: string; host: string; via: 'local' | 'lan';
+  sessions: { id: number; name: string; started_at: string; duration_s: number | null; bytes: number; project_id: number | null; project: string | null; scratch: boolean; kept: boolean; archived: boolean }[];
+  refused: { id: number; name: string | null; why: string }[];
+  status: 'pending' | 'deleting' | 'done' | 'denied' | 'expired'; expires_at: number | null;
+  deleted: { id: number; name: string; bytes: number }[]; freed_bytes: number;
+};
 export type AgentAction = { id: number; at: string; session: string; client: string | null; host: string | null; tool: string; args: Record<string, unknown>; result: 'ok' | 'error' | 'denied'; detail: string | null };
 
 export type McpToken = { id: number; name: string; token: string; created: string | null };
-export type McpStatus = { lan: boolean; hardware: boolean; library: boolean; tokens: McpToken[]; server: { up: boolean; error?: string; tools?: { name: string; description: string }[] } };
+export type McpStatus = { lan: boolean; hardware: boolean; library: boolean; delete: boolean; tokens: McpToken[]; server: { up: boolean; error?: string; tools?: { name: string; description: string }[] } };
 export type Health = { db: boolean; capture: boolean; mcp: boolean };
 
 /** Sensor library: how a chip talks on I2C and SPI (see api/src/api/chips.py) */
@@ -1300,9 +1308,11 @@ export const api = {
   mcp: () => req<McpStatus>('GET', '/api/mcp'),
   setMcpLan: (lan: boolean) => req<McpStatus>('PUT', '/api/mcp', { lan }),
   setMcpHardware: (hardware: boolean) => req<McpStatus>('PUT', '/api/mcp', { hardware }),
+  setMcpDelete: (on: boolean) => req<McpStatus>('PUT', '/api/mcp', { delete: on }),
   setMcpLibrary: (library: boolean) => req<McpStatus>('PUT', '/api/mcp', { library }),
   agents: () => req<AgentState>('GET', '/api/agents'),
   agentAnswer: (id: number, allow: boolean) => req<AgentRequest>('POST', `/api/agents/requests/${id}/answer`, { allow }),
+  agentDeletionAnswer: (id: number, allow: boolean) => req<AgentDeletion>('POST', `/api/agents/deletions/${id}/answer`, { allow }),
   agentRevoke: (session: string | null = null) => req<{ revoked: number }>('POST', '/api/agents/revoke', { session }),
   agentActions: (limit = 50) => req<AgentAction[]>('GET', `/api/agents/actions?limit=${limit}`),
   addMcpToken: (name: string) => req<McpStatus>('POST', '/api/mcp/tokens', { name }),

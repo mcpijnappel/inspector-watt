@@ -1,6 +1,6 @@
 <script lang="ts">
   // Agents (MCP): is the server up and who is allowed now; how to connect (this machine / LAN, named tokens);
-  // hardware control; what agents did to the hardware; and the tools, folded.
+  // hardware control, the library, deleting sessions; what agents did; and the tools, folded.
   import { agents, clientName } from '../../lib/agents.svelte';
   import { api, type AgentAction, type McpStatus } from '../../lib/api';
   import { bus } from '../../lib/bus.svelte';
@@ -50,6 +50,11 @@
 
   async function setLibrary(on: boolean) {
     await run(() => api.setMcpLibrary(on));
+  }
+
+  async function setDelete(on: boolean) {
+    await run(() => api.setMcpDelete(on));
+    await agents.poll();
   }
 
   async function setHardware(on: boolean) {
@@ -184,6 +189,16 @@
         </div>
       </section>
 
+      <h3 class="s-sub">Sessions</h3>
+      <section class="panel s-card">
+        <div class="s-row single">
+          <div class="txt"><strong class="state">Agents may ask to delete sessions</strong>
+            <span class="hint">Every time, a banner here names the sessions, and nothing goes until you press Delete. A session that's still recording can't go.</span></div>
+          <input type="checkbox" checked={st.delete} disabled={busy} aria-label="Agents may ask to delete sessions"
+            onchange={(e) => setDelete((e.target as HTMLInputElement).checked)} />
+        </div>
+      </section>
+
       <h3 class="s-sub">Recent agent actions</h3>
       <section class="panel">
         {#if actions.length}
@@ -207,7 +222,7 @@
               <button class="linkbtn" type="button" onclick={() => (allActions = !allActions)}>{allActions ? 'Show 10' : `Show all ${actions.length}`}</button></div>
           {/if}
         {:else}
-          <p class="s-empty">No hardware actions by agents yet.</p>
+          <p class="s-empty">No actions by agents yet.</p>
         {/if}
       </section>
 
