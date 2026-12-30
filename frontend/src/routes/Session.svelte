@@ -11,6 +11,7 @@
   import { library } from '../lib/chips.svelte';
   import { lanesFor, lanesPref, setLanesPref, type ChartScale, type LaneWindow } from '../lib/lanes';
   import LogPanel from '../components/LogPanel.svelte';
+  import MagnifierButton from '../components/MagnifierButton.svelte';
   import MoveSession from '../components/MoveSession.svelte';
   import PhaseTable from '../components/PhaseTable.svelte';
   import RulesEditor from '../components/RulesEditor.svelte';
@@ -23,6 +24,8 @@
   import { markBanner } from '../lib/computerwords';
   import { binNote } from '../lib/backupwords';
   import { archive } from '../lib/archive.svelte';
+  import { fromTrace, lensTime, type Loader } from '../lib/lens';
+  import { magnifier } from '../lib/magnifier.svelte';
   import { archivedOf, gb, whyNot } from '../lib/archivewords';
   import { computer } from '../lib/computer.svelte';
   import { scratchProject } from '../lib/scratch.svelte';
@@ -540,6 +543,12 @@
     return res + from;
   });
 
+  /** The samples around the pointer, for the magnifier on the chart. */
+  const loadLens = $derived.by<Loader>(() => {
+    const sid = id;
+    return (a, b, points, signal) => api.trace(sid, a, b, points, signal).then(fromTrace);
+  });
+
   // the archive (archive.py): one button, Archive or Fetch back all; the page follows the step and reloads after it
   $effect(() => archive.watch(() => { void loadSession(); void loadView(); }));
   const archived = $derived(s ? archivedOf(s.config) : null);
@@ -783,7 +792,8 @@
         </div>
         <!-- Row 2: how it's drawn -->
         {#if cur || cycles.length}<div class="dispbar">
-          {#if cur}<div class="seg" role="group" aria-label="Scale">
+          {#if cur}<MagnifierButton />
+          <div class="seg" role="group" aria-label="Scale">
             <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
             <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
           </div>{/if}
@@ -818,7 +828,8 @@
         {/if}
         <div class="chartwrap">
           {#if cur}<CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} {gaps} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
-            onselect={select} height={420} xLabel={(v) => fmtSessionTime(v, span)} label="Current in the selected time range" onscale={(sc) => (scale = sc)} />
+            onselect={select} height={420} xLabel={(v) => fmtSessionTime(v, span)} label="Current in the selected time range" onscale={(sc) => (scale = sc)}
+            lens={magnifier.on ? { load: loadLens, timeOf: lensTime } : null} />
           {:else}<TimelineStrip rows={stripRows} view={{ a: view.a, b: Math.max(view.b, view.a + 0.001) }} {version} {selection} onselect={select} alerts={resetTimes}
             highlights={[...flashHighlights, ...busHighlights]} {cursor} xLabel={(v) => fmtSessionTime(v, span)} label="Phases and log lines in the selected time range" onscale={(sc) => (scale = sc)} rowH={34} />{/if}
           {#if lanes.length}<ChipLanes {lanes} {scale} windows={laneWindows} lit={busShade} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in view" />{/if}

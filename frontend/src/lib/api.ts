@@ -1145,8 +1145,8 @@ export const api = {
   setStream: (on: boolean) => req<MeterStatus>('POST', '/api/device/meter/stream', { on }),
   chemistries: () => req<Chemistry[]>('GET', '/api/device/battery/chemistries'),
   setBaud: (source: string, baud: number) => req<SerialPortStatus>('PUT', `/api/device/sources/${source}/config`, { baud }),
-  window: (start: number, end: number, points: number) =>
-    req<BufferWindow>('GET', `/api/device/buffer/window?start=${start}&end=${end}&points=${points}`),
+  window: (start: number, end: number, points: number, signal?: AbortSignal) =>
+    req<BufferWindow>('GET', `/api/device/buffer/window?start=${start}&end=${end}&points=${points}`, undefined, signal),
   sourceLines: (source: string, afterSeq: number, limit = 1000) =>
     req<LogLine[]>('GET', `/api/device/sources/${source}/lines?after_seq=${afterSeq}&limit=${limit}`),
   rangeStats: (start: number, end: number) => req<RangeStats>('GET', `/api/device/buffer/stats?start=${start}&end=${end}`),
@@ -1167,8 +1167,8 @@ export const api = {
   deleteSession: (id: number) => req<{ deleted: number }>('DELETE', `/api/sessions/${id}`),
   /** The recording as one zip file (a plain link: the browser downloads it and shows the progress). */
   exportHref: (id: number) => `/api/sessions/${id}/export`,
-  trace: (id: number, start: number, end: number, points: number) =>
-    req<Trace>('GET', `/api/sessions/${id}/trace?start_s=${start}&end_s=${end}&points=${points}`),
+  trace: (id: number, start: number, end: number, points: number, signal?: AbortSignal) =>
+    req<Trace>('GET', `/api/sessions/${id}/trace?start_s=${start}&end_s=${end}&points=${points}`, undefined, signal),
   sessionStats: (id: number, start?: number, end?: number) =>
     req<SessionStats>('GET', `/api/sessions/${id}/stats${start == null ? '' : `?start_s=${start}&end_s=${end}`}`),
   events: (id: number, kind?: string) => req<SessionEvent[]>('GET', `/api/sessions/${id}/events?limit=20000${kind ? `&kind=${kind}` : ''}`),

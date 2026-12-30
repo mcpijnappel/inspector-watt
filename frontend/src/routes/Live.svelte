@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { bench } from '../lib/bench.svelte';
   import { sessionHref, tabHref } from '../lib/router.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
   import LogPanel from '../components/LogPanel.svelte';
+  import MagnifierButton from '../components/MagnifierButton.svelte';
   import UsbConsole from '../components/UsbConsole.svelte';
   import BusPanel from '../components/BusPanel.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
@@ -21,6 +23,8 @@
   import { hasCurrent, lateMeter, recordsNoCurrent } from '../lib/signals';
   import { gapSpans } from '../lib/loggaps';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
+  import { decimals, fromWindow, type Loader } from '../lib/lens';
+  import { magnifier } from '../lib/magnifier.svelte';
   import { usb } from '../lib/usb.svelte';
   import type { ChartBand, ChartCursor, StripRow } from '../lib/types';
 
@@ -52,6 +56,31 @@
     scale = sc;
     // a pause freezes what the smooth chart shows, not the newest data it hasn't scrolled to yet
     live.shown = smoothing ? { a: sc.min, b: sc.max } : null;
+  }
+
+  // The magnifier: the chart holds still while the glass is on it, and goes on from now when it leaves. What it shows
+  // meanwhile is live.held; the numbers above it and the log go on.
+  let glass = $state(false);
+  $effect(() => {
+    if (!glass) return untrack(() => live.release());
+    if (!live.held && !live.paused) {
+      void live.version; // nothing to hold yet (it reconnects): with the first data
+      untrack(() => live.hold());
+    }
+  });
+  $effect(() => () => live.release());
+  const chart = $derived.by(() => {
+    if (live.held) return live.held;
+    const version = live.version;
+    return { x: live.x, mn: live.mn, mx: live.mx, avg: live.avg, version };
+  });
+  const loadLens: Loader = (a, b, points, signal) =>
+    api.window(Math.floor(a / PERIOD), Math.ceil(b / PERIOD), points, signal).then((w) => fromWindow(w, PERIOD));
+  /** Clock time, as fine as the chart can tell apart. */
+  function lensClock(t: number, scale: number): string {
+    const d = Math.min(3, decimals(scale));
+    const text = clock(t);
+    return live.wallOf(t) == null ? text : text.slice(0, d ? 9 + d : 8);
   }
 
   // Unexpected board resets in the recording, from the api (re-read every 15 s while recording).
@@ -105,9 +134,8 @@
   });
   const gaps = $derived(gapSpans(live.lines));
   const markers = $derived.by(() => {
-    void live.version;
-    const x0 = live.x[0] ?? Infinity;
-    const x1 = live.x[live.x.length - 1] ?? -Infinity;
+    const x0 = chart.x[0] ?? Infinity;
+    const x1 = chart.x[chart.x.length - 1] ?? -Infinity;
     const out: number[] = [];
     for (const l of live.lines) if (!l.gap && l.x != null && l.x >= x0 && l.x <= x1) out.push(l.x);
     return out;
@@ -144,10 +172,9 @@
   const hasBusEvents = $derived(bus.analyzer && bus.events.length > 0);
 
   const cursor = $derived.by<ChartCursor>(() => {
-    void live.version;
     if (!selected || selected.x == null) return null;
-    const i = indexAt(live.x, selected.x);
-    return { x: selected.x, title: strip ? fmtClock(selected.wall) : `${fmtClock(selected.wall)} · ${fmtAmps(i >= 0 ? live.avg[i] : null)}`, text: selected.text };
+    const i = indexAt(chart.x, selected.x);
+    return { x: selected.x, title: strip ? fmtClock(selected.wall) : `${fmtClock(selected.wall)} · ${fmtAmps(i >= 0 ? chart.avg[i] : null)}`, text: selected.text };
   });
 
   const clock = (s: number) => {
@@ -319,6 +346,7 @@
           {/each}
           <button type="button" aria-pressed={!live.paused && !presetWindow} title="Find the time between the last two wakes (current above {wakeThresholdA * 1e3} mA) and show one cycle" onclick={oneCycle}>1 cycle</button>
         </div>
+        <MagnifierButton />
         <div class="seg" role="group" aria-label="Scale">
           <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
           <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
@@ -349,9 +377,10 @@
       {#if live.message}<div class="info">{live.message}</div>{/if}
 
       <div class="chartwrap">
-        <CurrentChart x={live.x} mn={live.mn} mx={live.mx} avg={live.avg} version={live.version} {log} {markers} {gaps} {cursor} {showBand} {showAvg} highlights={[...flashHighlights, ...busHighlight]}
-          selection={live.selection} onselect={(r) => live.select(r)} endLabel={live.paused ? 'end' : 'now'} height={400}
-          smooth={smoothing ? live.windowS : 0} label="Current over time" onscale={chartScale} />
+        <CurrentChart x={chart.x} mn={chart.mn} mx={chart.mx} avg={chart.avg} version={chart.version} {log} {markers} {gaps} {cursor} {showBand} {showAvg} highlights={[...flashHighlights, ...busHighlight]}
+          selection={live.selection} onselect={(r) => live.select(r)} endLabel={live.paused || live.held ? 'end' : 'now'} height={400}
+          smooth={smoothing ? live.windowS : 0} hold={live.held != null} label="Current over time" onscale={chartScale}
+          lens={magnifier.on ? { load: loadLens, timeOf: lensClock, onactive: (on) => (glass = on), holding: live.held ? `Holding still · ${session ? 'recording' : 'measuring'} goes on` : undefined } : null} />
         {#if lanes.length}<ChipLanes {lanes} {scale} lit={busLit} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in this window" />{/if}
       </div>
       <div class="legend">

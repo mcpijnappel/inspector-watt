@@ -57,6 +57,9 @@ class LiveStore {
   loading = $state(false);
   message = $state('');
 
+  /** The magnifier is on the chart: it keeps showing this, while new data goes on coming in behind it. */
+  held = $state.raw<{ x: number[]; mn: (number | null)[]; mx: (number | null)[]; avg: (number | null)[]; version: number } | null>(null);
+
   x: number[] = [];
   mn: (number | null)[] = [];
   mx: (number | null)[] = [];
@@ -133,6 +136,7 @@ class LiveStore {
   // window, pause, zoom -------------------------------------------------------------------------------------
   setWindow(seconds: number) {
     this.windowS = seconds;
+    this.held = null;
     saveWindow(seconds);
     this.zoomStack = [];
     this.zoomDepth = 0;
@@ -145,9 +149,27 @@ class LiveStore {
     saveSmooth(on);
   }
 
+  /** Keep the chart as it is while someone looks closely. Nothing else stops. */
+  hold() {
+    if (this.paused || this.held || !this.x.length) return;
+    // a version of its own: the chart takes these arrays, not the ones that go on
+    this.held = { x: this.x.slice(), mn: this.mn.slice(), mx: this.mx.slice(), avg: this.avg.slice(), version: this.version + 0.5 };
+  }
+
+  release() {
+    if (!this.held) return;
+    this.held = null;
+    this.version++;
+  }
+
   pause() {
     if (this.paused) return;
     this.paused = true;
+    if (this.held) {
+      // what's on the screen, not what came in behind it
+      ({ x: this.x, mn: this.mn, mx: this.mx, avg: this.avg } = this.held);
+      this.release();
+    }
     const s = this.shown;
     this.shown = null;
     if (s && this.x.length) {
@@ -271,6 +293,7 @@ class LiveStore {
     if (this.paused) void this.loadView({ a, b: a + period });
     else {
       this.windowS = Math.ceil(period * 1.02);
+      this.held = null;
       saveWindow(this.windowS);
       void this.connect();
     }
