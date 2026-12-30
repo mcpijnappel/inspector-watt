@@ -8,6 +8,7 @@
   import { fmtAmps, fmtAmpsAxis } from '../lib/format';
   import { theme } from '../lib/theme.svelte';
   import { drawGlow, seriesOutline } from '../lib/glow';
+  import { joined, nearest } from '../lib/joined';
   import type { Range } from '../lib/live.svelte';
   import type { ChartBand, Series } from '../lib/types';
   import type { ChartScale } from '../lib/lanes';
@@ -43,9 +44,8 @@
   const clamp = (v: number | null | undefined) => (v == null ? v : log ? Math.max(v, FLOOR) : v);
 
   function data(): uPlot.AlignedData {
-    // Join both onto one x axis; points only one series has become `undefined` there (spanned, not a gap).
-    const j = uPlot.join([[a.x, a.y] as uPlot.AlignedData, [b.x, b.y] as uPlot.AlignedData]);
-    return [j[0], (j[1] as (number | null)[]).map(clamp), (j[2] as (number | null)[]).map(clamp)] as uPlot.AlignedData;
+    const [x, ya, yb] = joined(a, b);
+    return [x, ya.map(clamp), yb.map(clamp)] as uPlot.AlignedData;
   }
 
   let lastScale = '';
@@ -190,15 +190,7 @@
               return;
             }
             onhover?.(u.posToVal(u.cursor.left, 'x'));
-            const near = (k: 1 | 2) => {
-              // the joined data has gaps where only the other series has a point: look around
-              const ys = u.data[k] as (number | null | undefined)[];
-              for (let d = 0; d < 40; d++) {
-                if (ys[i - d] != null) return ys[i - d] as number;
-                if (ys[i + d] != null) return ys[i + d] as number;
-              }
-              return null;
-            };
+            const near = (k: 1 | 2) => nearest(u.data[k] as (number | null | undefined)[], i);
             const left = u.cursor.left + u.over.offsetLeft;
             hover = { left, flip: left > host.clientWidth - 200, x: u.data[0][i], va: near(1), vb: near(2) };
           },
