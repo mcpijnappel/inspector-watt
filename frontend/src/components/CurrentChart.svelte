@@ -55,6 +55,8 @@
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
   let cursorLeft = $state<number | null>(null);
+  /** The cursor's distance from the right edge when it's in the right half: its tooltip then goes to its left. */
+  let cursorRight = $state<number | null>(null);
   let tipEl = $state<HTMLDivElement>();
   const FLOOR = 1e-8; // log scale can't show 0
 
@@ -199,6 +201,7 @@
     }
     ctx.restore();
     cursorLeft = pos;
+    cursorRight = pos != null && pos > host.clientWidth / 2 ? host.clientWidth - pos : null;
     // Keep the selection box attached to its time range when the data or zoom changes.
     if (selection) {
       const l = u.valToPos(selection.a, 'x');
@@ -465,7 +468,7 @@
 <div class="chart" role="img" aria-label={label}>
   <div bind:this={host} class:smooth={smooth > 0}></div>
   {#if cursor && cursorLeft != null}
-    <div class="tip" style:left="{cursorLeft}px" bind:this={tipEl}>
+    <div class="tip" style:left={cursorRight == null ? `${cursorLeft}px` : null} style:right={cursorRight == null ? null : `${cursorRight}px`} bind:this={tipEl}>
       <div class="mono muted small">{cursor.title}</div>
       <div class="mono text">{cursor.text}</div>
     </div>
@@ -476,7 +479,7 @@
   .chart { position: relative; min-width: 0; }
   .smooth { overflow: hidden; } /* the part drawn past the right edge */
   .tip {
-    position: absolute; top: 14px; margin-left: 10px; max-width: min(340px, 45%);
+    position: absolute; top: 14px; margin: 0 10px; max-width: min(340px, 45%);
     background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 10px;
     box-shadow: var(--shadow); pointer-events: none;
   }

@@ -165,7 +165,7 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg>
     </button>
     {#if moreOpen}
-      <div class="popover moremenu" role="menu" aria-label="More" use:outside={() => (moreOpen = false)}>
+      <div class="popover moremenu" role="menu" aria-label="More" use:place use:outside={() => (moreOpen = false)}>
         <a class="mi phone" role="menuitem" href="#/library" onclick={() => (moreOpen = false)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"></path></svg>Library
         </a>
@@ -274,7 +274,6 @@
     .devices .anchor, .bench { min-width: 0; max-width: 100%; }
     /* a chip that needs you goes on a row of its own under the switcher and the bench chip */
     .alerts { order: 1; flex-basis: 100%; }
-    .wpop { left: 0; right: auto; }
     .error.full { order: 2; }
     .ib { width: 44px; height: 44px; }
     .moremenu .phone { display: flex; }

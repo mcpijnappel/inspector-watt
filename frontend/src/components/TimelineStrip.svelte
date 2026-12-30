@@ -5,6 +5,7 @@
   import type { ChartScale } from '../lib/lanes';
   import type { Range } from '../lib/live.svelte';
   import { hatch } from '../lib/hatch';
+  import { place } from '../lib/place';
   import { theme } from '../lib/theme.svelte';
   import type { ChartBand, ChartCursor, StripRow } from '../lib/types';
 
@@ -185,7 +186,7 @@
     const t = at(x);
     const row = x >= LEFT ? rows[Math.floor((y - 2) / rowH)] : undefined;
     const band = row?.spans?.find((b) => b.label && b.a <= t && t < b.b);
-    tip = band ? { x, y, band } : null;
+    tip = band ? { x: e.clientX + 12, y: e.clientY + 12, band } : null;
   }
   function up() {
     const d = drag;
@@ -204,7 +205,7 @@
   <canvas bind:this={canvas} style:height="{height}px" class:drag={!!onselect} aria-label="{label}: {rows.map((r) => `${r.label} ${r.spans?.length ?? r.ticks?.length ?? 0}`).join(', ')}"
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={() => (drag = null)} onpointerleave={leave}></canvas>
   {#if tip}
-    <div class="tip" style:left="{Math.min(tip.x + 12, Math.max(0, w - 200))}px" style:top="{tip.y + 12}px">
+    <div class="tip" use:place={{ x: tip.x, y: tip.y }}>
       <b><i class="sq" style:background={tip.band.color}></i>{tip.band.label}</b> <span class="mono">{fmtSpanMs(tip.band.b - tip.band.a)}</span>
     </div>
   {:else if cursor && cursor.x >= view.a && cursor.x <= view.b}
@@ -219,8 +220,8 @@
   .strip { position: relative; min-width: 0; }
   canvas { display: block; width: 100%; touch-action: pan-y; }
   canvas.drag { cursor: crosshair; }
-  .tip { position: absolute; z-index: 3; pointer-events: none; max-width: 260px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-control); padding: 6px 9px; font-size: var(--fs-small); box-shadow: var(--shadow); white-space: nowrap; }
-  .cur { top: 4px; }
+  .tip { position: absolute; z-index: 50; pointer-events: none; max-width: 260px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-control); padding: 6px 9px; font-size: var(--fs-small); box-shadow: var(--shadow); white-space: nowrap; }
+  .cur { top: 4px; z-index: 3; }
   .text { overflow: hidden; text-overflow: ellipsis; }
   .sq { display: inline-block; width: 9px; height: 9px; border-radius: var(--r-tag); margin-right: 5px; vertical-align: -1px; }
 </style>

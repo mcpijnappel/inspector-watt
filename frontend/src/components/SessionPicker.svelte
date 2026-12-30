@@ -4,6 +4,7 @@
   import type { ProjectSummary, SessionSummary } from '../lib/api';
   import { fmtStarted } from '../lib/format';
   import { outside } from '../lib/outside';
+  import { place } from '../lib/place';
   import { STATUS_NAMES } from '../lib/projects';
 
   let { side, sessions, project, value, onpick }: {
@@ -75,7 +76,7 @@
   </button>
   {#if open}
     <!-- svelte-ignore a11y_interactive_supports_focus -->
-    <div class="popover list" role="listbox" tabindex="-1" aria-label="Session {side}" bind:this={list} use:outside={() => (open = false)} onkeydown={onkey}>
+    <div class="popover list" role="listbox" tabindex="-1" aria-label="Session {side}" bind:this={list} use:place={'left'} use:outside={() => (open = false)} onkeydown={onkey}>
       {#if searching}
         <label class="search">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4-4"></path></svg>
@@ -124,6 +125,6 @@
   .pad { margin: 0; padding: 8px 14px; }
   @media (max-width: 720px) {
     .sel { max-width: 200px; }
-    .list { position: fixed; left: 12px; right: 12px; top: 64px; width: auto; max-width: none; }
+    .list { width: calc(100vw - 24px); }
   }
 </style>

@@ -9,6 +9,8 @@
   // be picked: the checks then say why (the api's `cant` per board, from the chip's feature data).
   import { api, type PinKind, type PinMapView, type PinPoint, type PinUse, type Revision } from '../../lib/api';
   import { BUS_OF, KIND_GROUPS, KIND_NAMES, POWER_SIGNALS, signalChoice } from '../../lib/pinmap';
+  import { outside } from '../../lib/outside';
+  import { place } from '../../lib/place';
 
   const autoGroup = (at: string) => at.match(/^(.+?)[-.:/][0-9A-Za-z]+$/)?.[1] ?? '';
 
@@ -26,6 +28,8 @@
   // svelte-ignore state_referenced_locally
   let picks = $state<string[]>(startPoints.map((p) => signalChoice(p, start)));
   let busy = $state(false);
+  /** A click outside or Escape closes a row's list of parts. */
+  const shut = (node: HTMLDetailsElement) => outside(node, () => (node.open = false));
   let error = $state('');
 
   /** Every pin name of the revision's boards, in the first board's order. */
@@ -122,9 +126,9 @@
           </td>
           <td>
             {#if map.sensors.length}
-              <details class="for">
+              <details class="for" use:shut>
                 <summary class="input sm">{forText(r) || '–'}</summary>
-                <div class="popover menu">
+                <div class="popover menu" use:place={'left'}>
                   {#each map.sensors as s (s.id)}<label class="check"><input type="checkbox" checked={r.for.includes(s.id)} onchange={(e) => toggle(r, s.id, (e.target as HTMLInputElement).checked)} /> {s.label}</label>{/each}
                 </div>
               </details>
