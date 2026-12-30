@@ -13,6 +13,8 @@
   --faint: #8e8e94;
   /* signal (10 %): measured current, and what you can click or have selected */
   --current: #ffb020;
+  --current-low: #d98200; /* the line at a sleep current, and at a peak (lib/glow.ts) */
+  --current-high: #fff3d2;
   --accent: #4c8dff;
   --on-accent: #0b0d12;
   /* status */
@@ -50,6 +52,8 @@
   --muted: #54545b;
   --faint: #6b6b72;
   --current: #b34d00;
+  --current-low: #c96600;
+  --current-high: #702b00;
   --accent: #1a56f0;
   --on-accent: #ffffff;
   --rec: #c0282a;
