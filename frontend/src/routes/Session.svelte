@@ -723,7 +723,7 @@
           </label>
         {/if}
       </div>
-      {#if cur}<CurrentChart x={ox} mn={omn} mx={omx} avg={oavg} version={oversion} log={true} showAvg={false} selection={wholeView ? null : view} highlights={flashHighlights}
+      {#if cur}<CurrentChart x={ox} mn={omn} mx={omx} avg={oavg} version={oversion} log={true} peaks selection={wholeView ? null : view} highlights={flashHighlights}
         onselect={(r) => setView(r)} height={110} xLabel={(v) => fmtSessionTime(v, duration)} label="Peak current over the whole session"
         bands={overviewBands} bandStyle="ticks" alerts={resetTimes} />
       {:else}<TimelineStrip rows={[{ label: 'phases', spans: overviewBands }]} view={{ a: 0, b: Math.max(duration, 0.001) }} selection={wholeView ? null : view}

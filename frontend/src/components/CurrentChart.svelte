@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Current over time with uPlot: mean line + min/max band, optional log scale,
+  // Current over time with uPlot: glowing mean line (lib/glow.ts) + min/max band, optional log scale,
   // log-line "rug" ticks along the top and a cursor with a small label.
   //
   // Smooth mode (Live while following, lib/smooth.ts): the right edge follows the clock instead of the newest data.
@@ -16,6 +16,7 @@
   import type { ChartScale } from '../lib/lanes';
   import type { GapSpan } from '../lib/loggaps';
   import type { Range } from '../lib/live.svelte';
+  import { drawGlow, fadeFill, rampStroke, seriesOutline, type Ramp } from '../lib/glow';
   import { AHEAD_S, LAG_S, slidePx, smoothRange, StreamClock } from '../lib/smooth';
 
   type Props = {
@@ -33,6 +34,8 @@
     cursor?: ChartCursor;
     showBand?: boolean;
     showAvg?: boolean;
+    /** Draw the line along the peaks instead of the average (a whole session, where the average hides the wakes). */
+    peaks?: boolean;
     selection?: Range | null;
     bands?: ChartBand[];
     /** bands: light wash + bottom strip · lines: thin line at each phase start + thin strip · ticks: only the lines */
@@ -50,7 +53,7 @@
     smooth?: number;
   };
 
-  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0 }: Props = $props();
+  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, peaks = false, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0 }: Props = $props();
 
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
@@ -248,6 +251,9 @@
     return out;
   }
 
+  /** The glowing line: the average, or the peaks (series 1). Null when the average is switched off. */
+  const lineAt = () => (peaks ? 1 : showAvg ? 3 : null);
+
   function build() {
     destroy();
     sm = null;
@@ -256,6 +262,12 @@
     const faint = css('--faint');
     const font = `11px ${css('--mono') || 'monospace'}`;
     const axis = { stroke: faint, font, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1 } };
+    const at = lineAt();
+    const current = css('--current');
+    const ramp: Ramp = [css('--current-low'), current, css('--current-high')];
+    const stroke = (u: uPlot) => rampStroke(u.ctx, u.bbox, (f) => u.posToVal(f * u.bbox.height, 'y', true), ramp);
+    const none = { stroke: 'transparent', points: { show: false } };
+    const line = (width: number) => ({ stroke, width, points: { show: false } });
     const opts: uPlot.Options = {
       width: (host.clientWidth || 600) + ahead,
       height,
@@ -270,9 +282,9 @@
       },
       series: [
         {},
-        { stroke: 'transparent', points: { show: false } },
-        { stroke: 'transparent', points: { show: false } },
-        { stroke: showAvg ? css('--current') : 'transparent', width: 1.5, points: { show: false } },
+        at === 1 ? line(1) : none,
+        none,
+        at === 3 ? line(1.5) : none,
       ],
       bands: showBand ? [{ series: [1, 2], fill: css('--current-band') }] : [],
       axes: [
@@ -291,6 +303,13 @@
       hooks: {
         // smooth: the axes and grid are copied to the still canvas before the bands go on (they slide)
         ...(smooth > 0 ? { drawAxes: [copyStill, drawBands, drawHighlights] } : { drawClear: [drawBands, drawHighlights] }),
+        drawSeries: [
+          (u, i) => {
+            if (i !== 3 || at == null) return; // the glow goes behind the lines and the band, once they're all drawn
+            const dpr = devicePixelRatio || 1;
+            drawGlow(u.ctx, u.bbox, dpr, seriesOutline(u, at, dpr), stroke(u), fadeFill(u.ctx, u.bbox, current));
+          },
+        ],
         draw: [drawOverlay],
         setSelect: [
           (u) => {
@@ -414,6 +433,7 @@
     void height;
     void showBand;
     void showAvg;
+    void peaks;
     void smooth;
     untrack(build);
     return destroy;
