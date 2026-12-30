@@ -178,6 +178,20 @@ Shared classes live in `app.css`. Use them before you write a new style.
 - **Glow:** the trace glows softly, with a fill under it that fades out downwards. The glow is a few wide, faint strokes
   behind everything else on the chart (`lib/glow.ts`), never a canvas blur: Live redraws many times a second. A small
   step in sleep current must stay readable in it. Only a current trace glows.
+- **Magnifier:** pointing at the current line on Session or Live shows a round glass like the one in the logo, with the
+  line 3 times larger in both directions (`lib/lens.ts`, `Magnifier.svelte`). Not on Compare or the whole-session strip.
+  - Radius 74 px (84 px under a finger), a 5 px ring and a 10 px handle in `--text`, the handle with an edge in `--bg`.
+    Inside: `--panel`, the line at 2.6 px with its glow, the min/max band at 28 %, and a thin `--line` line at the moment
+    itself. The line's own value there is always in the middle, whatever height the pointer is at. A selection and the
+    selected log line show in it too, nothing else.
+  - A pill on top of the ring gives the current and the time: `--bg` letters on `--text`, mono, small size.
+  - It shows real samples, about one per pixel, and the chart's own points until those are in. Where less was kept, a
+    small label on the ring says so ("Only 10 ms averages"). Missing data stays a gap ("No data").
+  - It stays inside the chart. At its sides the glass stops, and a thin `--muted` line on the chart marks the moment.
+    By touch: hold a finger on the line, and the glass sits 44 px above it, over what's above the chart if it has to.
+    Up and down still scrolls the page.
+  - It only shows while someone points: never parked on the line. The Magnifier button switches it, and it starts on.
+  - On Live the chart holds still under it and says so; the numbers and the log go on.
 - **Whole session:** the overview draws its line along the peaks (1 px), because the average hides short wakes.
 - **Phases:** a category-colour wash over the chart plus a thin strip along the bottom. Sleep and idle get a grey strip
   (`--faint` at 35 %) and no wash.
