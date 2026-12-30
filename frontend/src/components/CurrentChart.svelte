@@ -14,6 +14,8 @@
   import type { ChartBand, ChartCursor } from '../lib/types';
   import { hatch } from '../lib/hatch';
   import type { ChartScale } from '../lib/lanes';
+  import type { LensColors, LensView } from '../lib/lens';
+  import Magnifier, { type Lens } from './Magnifier.svelte';
   import type { GapSpan } from '../lib/loggaps';
   import type { Range } from '../lib/live.svelte';
   import { drawGlow, fadeFill, rampStroke, seriesOutline, type Ramp } from '../lib/glow';
@@ -51,11 +53,18 @@
     onscale?: (s: ChartScale) => void;
     /** Follow the clock and slide smoothly between updates, showing this many seconds (Live while following); 0 draws as before. */
     smooth?: number;
+    /** Smooth mode: stop sliding for now (the magnifier is on it). The page gives it the same data meanwhile. */
+    hold?: boolean;
+    /** The magnifying glass; null: none. */
+    lens?: Lens | null;
   };
 
-  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, peaks = false, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0 }: Props = $props();
+  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, peaks = false, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0, hold = false, lens = null }: Props = $props();
 
   let host: HTMLDivElement;
+  let root = $state<HTMLDivElement>();
+  let glass = $state<Magnifier>();
+  let look: LensColors;
   let plot: uPlot | null = null;
   let cursorLeft = $state<number | null>(null);
   /** The cursor's distance from the right edge when it's in the right half: its tooltip then goes to its left. */
@@ -74,6 +83,8 @@
   let still: HTMLCanvasElement | null = null;
   let clip: HTMLDivElement | null = null;
   let raf = 0;
+  /** The moment at the right edge in the last frame (s): where a chart that holds still stays. */
+  let edgeNow: number | null = null;
   let layoutKey = '';
   /** Plot width shown (device px): in smooth mode the part drawn past the right edge is hidden. */
   const shownW = (u: uPlot) => (sm ? sm.visPx : u.bbox.width);
@@ -203,6 +214,7 @@
       }
     }
     ctx.restore();
+    glass?.refresh();
     cursorLeft = pos;
     cursorRight = pos != null && pos > host.clientWidth / 2 ? host.clientWidth - pos : null;
     // Keep the selection box attached to its time range when the data or zoom changes.
@@ -210,7 +222,8 @@
       const l = u.valToPos(selection.a, 'x');
       const r = u.valToPos(selection.b, 'x');
       u.setSelect({ left: Math.max(0, l), width: Math.max(0, Math.min(u.bbox.width / dpr, r) - Math.max(0, l)), top: 0, height: u.bbox.height / dpr }, false);
-    } else if (u.select.width > 0) {
+    } else if (u.select.width > 0 && !(u.cursor.drag as { _x?: boolean })._x) {
+      // (not the one that's being dragged now: Live redraws in the middle of it)
       u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
     }
   }
@@ -251,6 +264,29 @@
     return out;
   }
 
+  /** What the magnifying glass sees: the part that's shown, as it is on the screen now. */
+  function lensView(): LensView | null {
+    const u = plot;
+    if (!u || !x.length) return null;
+    const dpr = devicePixelRatio || 1;
+    const shift = sm ? slide * sm.pxS : 0;
+    const [min, max] = sm ? [sm.min + shift, sm.edge + shift] : [u.scales.x.min ?? 0, u.scales.x.max ?? 1];
+    const [left, top, width] = [u.bbox.left / dpr, u.bbox.top / dpr, shownW(u) / dpr];
+    const at = (px: number) => min + (px / width) * (max - min);
+    return {
+      x, mn, mx, avg, min, max, left, top, width,
+      height: u.bbox.height / dpr,
+      outer: { width: host.clientWidth, height },
+      yOf: (a) => top + u.valToPos(log ? Math.max(a, FLOOR) : a, 'y'),
+      ampsAt: (y) => u.posToVal(y - top, 'y'),
+      selection: u.select.width > 0 ? { a: at(u.select.left), b: at(u.select.left + u.select.width) } : null,
+      cursor: cursor?.x ?? null,
+      band: showBand,
+      line: lineAt() != null,
+      colors: look,
+    };
+  }
+
   /** The glowing line: the average, or the peaks (series 1). Null when the average is switched off. */
   const lineAt = () => (peaks ? 1 : showAvg ? 3 : null);
 
@@ -265,6 +301,7 @@
     const at = lineAt();
     const current = css('--current');
     const ramp: Ramp = [css('--current-low'), current, css('--current-high')];
+    look = { text: css('--text'), bg: css('--bg'), panel: css('--panel'), line: css('--line'), accent: css('--accent'), selection: css('--sel'), current, ramp };
     const stroke = (u: uPlot) => rampStroke(u.ctx, u.bbox, (f) => u.posToVal(f * u.bbox.height, 'y', true), ramp);
     const none = { stroke: 'transparent', points: { show: false } };
     const line = (width: number) => ({ stroke, width, points: { show: false } });
@@ -345,8 +382,9 @@
       smoothRedraw();
       const frame = () => {
         raf = requestAnimationFrame(frame);
+        if (hold) return;
         const now = sm && clock.at(performance.now());
-        if (now != null && sm) setSlide(slidePx(now - LAG_S, sm.edge, sm.pxS));
+        if (now != null && sm) setSlide(slidePx((edgeNow = now - LAG_S), sm.edge, sm.pxS));
       };
       raf = requestAnimationFrame(frame);
     }
@@ -368,7 +406,10 @@
     const now = clock.at(performance.now());
     const totalPx = plot.bbox.width;
     const visPx = Math.max(1, totalPx - Math.round(ahead * dpr));
-    const right = now != null ? now - LAG_S : latest();
+    // holding still: where it was, as long as that's in the data (after a pause it starts again somewhere else)
+    const kept = hold && edgeNow != null && x.length > 0 && edgeNow > x[0] && edgeNow < latest() + 1 ? edgeNow : null;
+    const right = kept ?? (now != null ? now - LAG_S : latest());
+    edgeNow = right;
     const r = smoothRange(right, smooth, visPx, totalPx);
     sm = { ...r, visPx, totalPx };
     setSlide(now != null ? slidePx(right, r.edge, r.pxS) : 0);
@@ -443,6 +484,7 @@
   $effect(() => {
     void version;
     untrack(() => {
+      glass?.invalidate();
       if (!plot) return;
       if (!(smooth > 0)) return plot.setData(data());
       if (x.length) clock.update(x[x.length - 1], performance.now());
@@ -485,7 +527,7 @@
   });
 </script>
 
-<div class="chart" role="img" aria-label={label}>
+<div class="chart" class:lens={lens != null} role="img" aria-label={label} bind:this={root}>
   <div bind:this={host} class:smooth={smooth > 0}></div>
   {#if cursor && cursorLeft != null}
     <div class="tip" style:left={cursorRight == null ? `${cursorLeft}px` : null} style:right={cursorRight == null ? null : `${cursorRight}px`} bind:this={tipEl}>
@@ -493,10 +535,13 @@
       <div class="mono text">{cursor.text}</div>
     </div>
   {/if}
+  {#if lens && root}<Magnifier bind:this={glass} {root} view={lensView} {lens} />{/if}
 </div>
 
 <style>
   .chart { position: relative; min-width: 0; }
+  /* a finger held on the line gets the magnifier; up and down scrolls the page as ever */
+  .lens { touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   .smooth { overflow: hidden; } /* the part drawn past the right edge */
   .tip {
     position: absolute; top: 14px; margin: 0 10px; max-width: min(340px, 45%);
