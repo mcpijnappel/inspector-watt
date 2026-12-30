@@ -30,7 +30,7 @@ a dot, a pill, a banner. A screen with nothing going wrong is grey, blue and amb
 
 ### Tokens
 
-There are 13 colours to choose, plus 2 paired colours and 6 category colours. Dark is the default theme, and the app follows the system setting
+There are 15 colours to choose, plus 2 paired colours and 6 category colours. Dark is the default theme, and the app follows the system setting
 (`theme.svelte.ts` sets `data-theme` on `<html>`; the user can pin dark or light).
 
 | Token | Means | Where | Dark | Light |
@@ -43,6 +43,8 @@ There are 13 colours to choose, plus 2 paired colours and 6 category colours. Da
 | `--muted` | Secondary text | Labels, inactive tabs, chip text | `#a4a4a9` | `#54545b` |
 | `--faint` | Least important text | Hints, axis labels, timestamps | `#8e8e94` | `#6b6b72` |
 | `--current` | Measured current | The trace and its band, the logo's trace, cycle A in Compare, "uses more" | `#ffb020` | `#b34d00` |
+| `--current-low` | The trace at 3 µA and below | Only the trace on a chart (see Charts) | `#d98200` | `#c96600` |
+| `--current-high` | The trace at 200 mA and above | Only the trace on a chart (see Charts) | `#fff3d2` | `#702b00` |
 | `--accent` | Something you can click or have selected | Primary button, links, focus ring, selection, log markers, cycle B in Compare, "uses less" | `#4c8dff` | `#1a56f0` |
 | `--rec` | Recording, error, offline | REC pill, error text, a red dot | `#ff5f57` | `#c0282a` |
 | `--ok` | Connected, on, done | Green dots, "Saved" | `#4cc38a` | `#1a7a4a` |
@@ -169,14 +171,21 @@ Shared classes live in `app.css`. Use them before you write a new style.
 
 ## Charts
 
-- **Current trace:** `--current`, 1.5 px line for the average, the min/max band in the current band mix (see Mixed colours).
+- **Current trace:** a 1.5 px line for the average, the min/max band in the current band mix (see Mixed colours).
+  The line runs from `--current-low` through `--current` to `--current-high` as the current rises, in even steps per
+  decade from 3 µA to 200 mA. The range is fixed, so one colour means the same current on every chart and scale.
   Log scale by default, with ticks on whole decades (10 µA, 1 mA, 100 mA).
+- **Glow:** the trace glows softly, with a fill under it that fades out downwards. The glow is a few wide, faint strokes
+  behind everything else on the chart (`lib/glow.ts`), never a canvas blur: Live redraws many times a second. A small
+  step in sleep current must stay readable in it. Only a current trace glows.
+- **Whole session:** the overview draws its line along the peaks (1 px), because the average hides short wakes.
 - **Phases:** a category-colour wash over the chart plus a thin strip along the bottom. Sleep and idle get a grey strip
   (`--faint` at 35 %) and no wash.
 - **Markers** (log lines on the chart): 1 px dashed `--accent` line, with the label in a `--raised` box.
 - **Selection:** the selection mix with a 1 px `--accent` edge.
 - **Alerts:** `--warn`.
 - **Compare:** cycle A in `--current`, cycle B in `--accent`. "Uses more" in `--current`, "uses less" in `--accent`.
+  Both glow in that one plain colour, without the lighter peaks and the fill, so A and B can't be mixed up.
 - **Axis text:** `--faint`, mono, caption size. The grid is the chart grid mix.
 - **Tooltips:** `--raised` box, `--line` border, 8 px corners, `--shadow`.
 

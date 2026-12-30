@@ -1,11 +1,13 @@
 <script lang="ts">
-  // Two cycles on one time axis: A and B average current, B shifted by the alignment offset.
+  // Two cycles on one time axis: A and B average current, B shifted by the alignment offset. Both lines glow in one
+  // plain colour each (no lighter peaks as on the other charts), so A and B can't be mixed up.
   // Phase strips of both along the bottom (A above B). Drag to zoom; hover shows both values.
   import uPlot from 'uplot';
   import 'uplot/dist/uPlot.min.css';
   import { untrack } from 'svelte';
   import { fmtAmps, fmtAmpsAxis } from '../lib/format';
   import { theme } from '../lib/theme.svelte';
+  import { drawGlow, seriesOutline } from '../lib/glow';
   import type { Range } from '../lib/live.svelte';
   import type { ChartBand, Series } from '../lib/types';
   import type { ChartScale } from '../lib/lanes';
@@ -148,6 +150,7 @@
     const faint = css('--faint');
     const font = `11px ${css('--mono') || 'monospace'}`;
     const axis = { stroke: faint, font, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1 } };
+    const colors = ['', css('--current'), css('--accent')];
     plot = new uPlot({
       width: host.clientWidth || 600,
       height,
@@ -161,8 +164,8 @@
       },
       series: [
         {},
-        { stroke: css('--current'), width: 1.5, points: { show: false } },
-        { stroke: css('--accent'), width: 1.5, points: { show: false } },
+        { stroke: colors[1], width: 1.5, points: { show: false } },
+        { stroke: colors[2], width: 1.5, points: { show: false } },
       ],
       axes: [
         { ...axis, splits, values: (_u, s) => s.map(tick) },
@@ -170,6 +173,13 @@
       ],
       hooks: {
         drawClear: [drawShade],
+        drawSeries: [
+          (u, i) => {
+            if (i !== 2) return; // both lines are drawn: their glow goes behind them
+            const dpr = devicePixelRatio || 1;
+            for (const k of [2, 1]) drawGlow(u.ctx, u.bbox, dpr, seriesOutline(u, k, dpr), colors[k]);
+          },
+        ],
         draw: [drawStrips],
         setCursor: [
           (u) => {
