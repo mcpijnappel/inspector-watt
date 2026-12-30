@@ -8,6 +8,7 @@
   import { bus } from '../lib/bus.svelte';
   import { instruments, overall } from '../lib/instruments';
   import { outside } from '../lib/outside';
+  import { place } from '../lib/place';
   import { projects } from '../lib/projectlist.svelte';
   import { router, TABS, tabHref, tabOf, type Tab } from '../lib/router.svelte';
   import BenchMenu from './BenchMenu.svelte';
@@ -130,7 +131,7 @@
       {/each}
       {#if openWarn}
         {@const w = openWarn}
-        <div class="popover wpop" role="dialog" aria-label={warningTitle(w)} use:outside={(e) => { if (e instanceof KeyboardEvent || !(e?.target as Element | null)?.closest?.('.wchip')) warnOpen = null; }}>
+        <div class="popover wpop" role="dialog" aria-label={warningTitle(w)} use:place use:outside={(e) => { if (e instanceof KeyboardEvent || !(e?.target as Element | null)?.closest?.('.wchip')) warnOpen = null; }}>
           <span class="wlevel {w.level === 'urgent' ? 'bad' : 'warn'}">{@render warnIcon(w.id)}{w.level === 'urgent' ? 'Urgent' : 'Warning'}</span>
           <span class="wwhat">{warningTitle(w)}</span>
           <span class="wdetail">{warningDetail(w)}</span>

@@ -12,6 +12,7 @@ import asyncio
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from .client import Api, ApiError
@@ -36,6 +37,10 @@ Hardware (board power, voltage, measuring, recording, the board's USB console) o
 The first hardware call of a session waits until the user allows this session in the tracker's web UI (tell
 them to look there), and Claude Code asks them before every call. The board's USB console: while it's open the
 board can't deep-sleep, so close it when done. Firmware is flashed with PlatformIO, never through MCP.
+
+Deleting recorded sessions (delete_sessions) only when the user has switched on "Agents may ask to delete sessions"
+(Settings → Agents). It's for good. Tell the user which sessions, by name, before you call it; the tracker's web UI
+then asks them to confirm, every time. Never pick sessions to delete that the user didn't ask to clean up.
 
 Units: current in A (1e-3 = 1 mA, 1e-6 = 1 µA), charge in C (3.6 C = 1 mAh), time in seconds. Times in a
 session are seconds since the session started (start_s/end_s); wall-clock times are ISO 8601.
@@ -124,10 +129,13 @@ LIBRARY_TOOLS = {"chips_list", "chip_get", "chip_save", "bus_decode", "session_b
 
 class TrackerMCP(FastMCP):
     async def list_tools(self):
-        """The hardware tools only while Settings → Agents → Hardware control is on; the sensor library's tools only
+        """The hardware tools only while Settings → Agents → Hardware control is on, delete_sessions only while its own
+        switch there is; the sensor library's tools only
         while a bus-decoding module is installed, the power and measuring tools only on a bench that can."""
         tools = await super().list_tools()
         hidden = (await jobs.hidden() if await hw.enabled() else HARDWARE_TOOLS) | (set() if await modules.bus_decoding() else LIBRARY_TOOLS)
+        if not await hw.may_delete():
+            hidden = hidden | {"delete_sessions"}
         return [t for t in tools if t.name not in hidden]
 
     async def call_tool(self, name, arguments):
@@ -1510,6 +1518,20 @@ async def list_uploads(
         j = await api.get(f"/api/flash/{job_id}")
         return {**flash_brief(j), "log": j.get("log", [])}
     return {"uploads": [flash_brief(j) for j in await api.get("/api/flash/jobs")]}
+
+
+# deleting sessions (only when switched on in Settings → Agents; the web UI asks the user every time) -----------
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False))
+async def delete_sessions(
+    session_ids: Annotated[list[int], Field(min_length=1, max_length=50, description="Session ids (from list_sessions)")],
+    ctx: Context | None = None,
+) -> dict:
+    """Delete recorded sessions for good: their current, logs, events and files. First tell the user which ones, by name
+    and id. The call then waits (up to 2 minutes) until the user confirms in the tracker's web UI, where a banner names
+    them; tell them to look there. A session that's still recording is refused, the others still go. Returns what was
+    deleted, how much disk space that freed (freed_mb: the files; rows in the database aren't counted) and what wasn't
+    deleted and why."""
+    return await hw.delete_sessions(ctx, session_ids)
 
 
 # hardware (only when switched on in Settings → Agents; every call needs the user's OK) ------------------------
