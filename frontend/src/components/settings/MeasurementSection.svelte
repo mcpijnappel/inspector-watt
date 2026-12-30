@@ -180,7 +180,7 @@
 <style>
   .limit { font-size: var(--fs-heading); font-weight: 600; }
   .bits { width: auto; min-height: 34px; }
-  .backdrop { position: fixed; inset: 0; z-index: 60; background: var(--backdrop); display: grid; place-items: center; padding: 16px; }
+  .backdrop { position: fixed; inset: 0; z-index: 60; background: var(--backdrop); display: grid; place-items: safe center; padding: 16px; overflow: auto; }
   .dialog { width: min(440px, 100%); padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--shadow); }
   .dialog h3 { margin: 0; font-size: var(--fs-heading); }
   .warn { color: var(--warn); }

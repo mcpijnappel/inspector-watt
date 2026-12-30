@@ -4,6 +4,7 @@
   // Compare: its Sessions tab).
   import { bench } from '../lib/bench.svelte';
   import { outside } from '../lib/outside';
+  import { place } from '../lib/place';
   import { projects } from '../lib/projectlist.svelte';
   import { router, tabHref, tabOf } from '../lib/router.svelte';
 
@@ -30,7 +31,7 @@
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d={open ? 'M18 15l-6-6-6 6' : 'M6 9l6 6 6-6'}></path></svg>
   </button>
   {#if open}
-    <div class="popover menu" role="menu" aria-label="Projects" use:outside={() => (open = false)}>
+    <div class="popover menu" role="menu" aria-label="Projects" use:place={'left'} use:outside={() => (open = false)}>
       {#if bench.now}
         <div class="sec">On the bench</div>
         <a class="item" role="menuitem" href={tabHref(bench.now.project.id, tab)} onclick={() => (open = false)}>
@@ -82,6 +83,6 @@
   .pad { margin: 0; padding: 4px 14px; }
   @media (max-width: 720px) {
     .rev { display: none; }
-    .menu { position: fixed; left: 12px; right: 12px; top: 64px; width: auto; max-width: none; }
+    .menu { width: calc(100vw - 24px); }
   }
 </style>

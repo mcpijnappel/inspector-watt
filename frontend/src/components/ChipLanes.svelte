@@ -5,6 +5,7 @@
   // the bus is closed. Hover a tick: what it was, and its moment shades in the chart. Decoded stretches of a
   // recording show as a light wash, ones the analyzer missed as hatching. Compare draws A's row over B's.
   import { hatch } from '../lib/hatch';
+  import { place } from '../lib/place';
   import { theme } from '../lib/theme.svelte';
   import { rows as toRows, type ChartScale, type Lane, type LaneMark, type LaneWindow, type Row } from '../lib/lanes';
 
@@ -128,8 +129,7 @@
       if (tip) { tip = null; onhover?.(null); }
       return;
     }
-    const rc = canvas!.getBoundingClientRect();
-    tip = { x: e.clientX - rc.left, y: e.clientY - rc.top, row: hit.row, m: hit.m };
+    tip = { x: e.clientX + 12, y: e.clientY + 14, row: hit.row, m: hit.m };
     onhover?.({ a: hit.m.x, b: hit.m.x2, label: `${hit.m.who.split(' (')[0]}: ${hit.m.text}` });
   }
   function leave() {
@@ -150,7 +150,7 @@
     <canvas bind:this={canvas} style:height="{height}px" aria-label="{label}: {lanes.map((l) => `${l.title}${l.side ? ` ${l.side.toUpperCase()}` : ''} ${l.marks.length}`).join(', ')}"
       onmousemove={move} onmouseleave={leave} onclick={click}></canvas>
     {#if tip}
-      <div class="tip" style:left="{Math.min(tip.x + 12, Math.max(0, w - 260))}px" style:top="{tip.y + 14}px">
+      <div class="tip" use:place={{ x: tip.x, y: tip.y }}>
         <b><i class="sq" style:background={tip.m.color}></i>{tip.m.who}</b>{#if tip.row.side} <span class="faint">{tip.row.side.toUpperCase()}</span>{/if}
         <div class="mono">{fmtMs(tip.m.x2 - tip.m.x)} · {tip.m.text}</div>
       </div>
@@ -169,7 +169,7 @@
 <style>
   .lanes { position: relative; padding-top: 2px; }
   canvas { display: block; width: 100%; }
-  .tip { position: absolute; z-index: 3; pointer-events: none; max-width: 300px; background: var(--raised); border: 1px solid var(--line);
+  .tip { position: absolute; z-index: 50; pointer-events: none; max-width: 300px; background: var(--raised); border: 1px solid var(--line);
     border-radius: var(--r-control); padding: 6px 9px; font-size: var(--fs-small); box-shadow: var(--shadow); line-height: 1.45; }
   .tip .mono { font-size: var(--fs-small); overflow-wrap: anywhere; }
   .foot { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 3px 0 2px 72px; font-size: var(--fs-small); color: var(--faint); align-items: center; }
