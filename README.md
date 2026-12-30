@@ -376,7 +376,7 @@ The gear icon in the top bar:
 
 The `mcp` service lets AI agents (Claude Code, other MCP clients) list and analyse sessions, search the
 serial log, summarise cycles, estimate battery life, look at the live measurement, read the board's USB console
-and recent firmware uploads, and edit phase rules and cycle types. Hardware control is off unless you switch
+and recent firmware uploads, and edit phase rules and cycle types. Deleting sessions and hardware control are off unless you switch
 it on (below). It never flashes firmware and can't see the upload tokens.
 
 - This machine: `claude mcp add --transport http inspector-watt http://localhost:8300/mcp`
@@ -416,6 +416,12 @@ copies one (Form or JSON); a changed built-in can go *Back to built in*, and bui
 it with `controllers_list` / `controller_get`, and with the library switch on add or fill entries with
 `controller_save` (marked *not checked*). The library is the base for projects: a project's controller (a real
 board) points at one of its entries.
+
+**Deleting sessions** (Settings → Agents → *Agents may ask to delete sessions*, off by default, separate from hardware
+control) adds `delete_sessions`: up to 50 session ids at once. The agent only asks: a banner in the web UI names each
+session with its size, and nothing goes until you press *Delete*. That yes is for that list only; the next request asks
+again, and one nobody answers in 2 minutes deletes nothing. A session that's still recording is refused. The agent hears
+which sessions went, how much disk space their files took, and what stayed and why.
 
 **Hardware control** (Settings → Agents, off by default) adds `dut_power`, `power_cycle`, `set_voltage`, `measuring`,
 `start_recording`, `stop_recording`, `save_live_range`, `usb_console`, `usb_key` and `usb_send`. Three locks:

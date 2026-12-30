@@ -1,5 +1,6 @@
 <script lang="ts">
   import AgentBanner from './components/AgentBanner.svelte';
+  import AgentDeletions from './components/AgentDeletions.svelte';
   import ComputerBanner from './components/ComputerBanner.svelte';
   import BenchStrip from './components/BenchStrip.svelte';
   import FlashBanner from './components/FlashBanner.svelte';
@@ -35,6 +36,7 @@
 <ComputerBanner />
 <BenchStrip />
 <AgentBanner />
+<AgentDeletions />
 <FlashBanner />
 {#if 'id' in r}
   {#key r.id}<Project id={r.id} />{/key}

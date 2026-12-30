@@ -2,7 +2,8 @@
 `hardware()`, a fixed list of calls the hardware tools make after hardware.py allowed them.
 
 The capture service (power, voltage, recording) is behind the api's /api/device/* proxy. Never: flashing, the
-upload token, answering or revoking an agent's own hardware-control request."""
+upload token, answering or revoking an agent's own hardware-control request, or deleting a session: it asks for that
+(/api/agents/deletions), and the api deletes once a person said yes in the web UI."""
 
 from __future__ import annotations
 
@@ -34,11 +35,11 @@ def allowed(method: str, path: str) -> bool:
         # the upload list and a job's log; never flashing or the upload token
         return method == "GET" and bool(re.fullmatch(r"/api/flash/(jobs|\d+)", path))
     if path.startswith("/api/agents"):
-        # ask for hardware control, see the answer, log actions; never answer or revoke
-        return (method == "POST" and path in ("/api/agents/requests", "/api/agents/actions")) or \
-            (method == "GET" and bool(re.fullmatch(r"/api/agents/requests/\d+", path)))
+        # ask for hardware control or to delete sessions, see the answer, log actions; never answer or revoke
+        return (method == "POST" and path in ("/api/agents/requests", "/api/agents/deletions", "/api/agents/actions")) or \
+            (method == "GET" and bool(re.fullmatch(r"/api/agents/(requests|deletions)/\d+", path)))
     if path.startswith("/api/mcp"):
-        return method == "GET"  # never add, renew or delete tokens, or switch LAN / hardware control
+        return method == "GET"  # never add, renew or delete tokens, or switch LAN / hardware control / deleting
     if method == "GET":
         return True
     # The chip library and a board's chip list (the api refuses these unless Settings → Agents allows them);

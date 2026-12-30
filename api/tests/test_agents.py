@@ -1,6 +1,6 @@
 import pytest
 
-from api.agents import ASK_WAIT_S, DENY_HOLD_S, MAX_GRANT_S, AgentAccess
+from api.agents import ASK_WAIT_S, DENY_HOLD_S, MAX_GRANT_S, AgentAccess, Deletions
 
 
 class Clock:
@@ -60,3 +60,30 @@ def test_revoke_one_or_all():
     assert ask(a, session="session-a-xxxxxx")["status"] == "pending"
     assert a.revoke() == 1  # session b; the pending request of a expires too
     assert a.state() ["grants"] == [] and a.state()["pending"] == []
+
+
+def test_deleting_is_asked_every_time_one_list_at_a_time():
+    clock = Clock()
+    d = Deletions(clock)
+
+    def want(session="s1" * 8):
+        return d.ask(session, "claude-code 2.1", "this machine", "local", [{"id": 1, "name": "a"}], [])
+    first = want()
+    with pytest.raises(ValueError):
+        want()  # not a second list on top of the first
+    assert want("another-session").status == "pending"
+    assert d.answer(first.id, True).status == "deleting"
+    with pytest.raises(ValueError):
+        d.answer(first.id, True)  # clicked twice
+    first.status = "done"
+    second = want()
+    assert second.id != first.id and second.status == "pending"  # the yes was for that list only
+    clock.t += ASK_WAIT_S + 1
+    assert d.get(second.id).status == "expired" and d.pending() == []
+    with pytest.raises(ValueError):
+        d.answer(second.id, True)
+    third = want()
+    d.cancel()  # switched off
+    assert third.status == "expired"
+    with pytest.raises(KeyError):
+        d.get(99)
