@@ -70,7 +70,7 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: flex; align-items: flex-start; justify-content: center; padding: 12vh 12px; }
+  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: flex; align-items: flex-start; justify-content: center; padding: 12vh 12px; overflow: auto; }
   .dialog { width: min(480px, 100%); display: flex; flex-direction: column; box-shadow: var(--shadow); }
   .panel-head h2 { font-family: var(--display); font-size: var(--fs-title); }
   .body { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; font-size: var(--fs-body); }

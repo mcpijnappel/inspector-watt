@@ -33,6 +33,7 @@
   import type { ChartBand, ChartCursor, DraftRule, StripRow } from '../lib/types';
   import { ruleOf } from '../lib/rules';
   import { outside as outsideClose } from '../lib/outside';
+  import { place } from '../lib/place';
   import { otherColor } from '../lib/palette';
 
   let { id }: { id: number } = $props();
@@ -919,7 +920,7 @@
 
     {#if ctx}
       {@const c = ctx}
-      <div class="ctx popover" role="menu" style:left="{Math.min(c.x, innerWidth - 260)}px" style:top="{c.y}px" use:outsideClose={() => (ctx = null)}>
+      <div class="ctx popover" role="menu" use:place={{ x: c.x, y: c.y }} use:outsideClose={() => (ctx = null)}>
         <button type="button" role="menuitem" disabled={!canEditRules} onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
         <button type="button" role="menuitem" onclick={() => { selected = c.line; ctx = null; }}>Put the cursor here</button>
       </div>

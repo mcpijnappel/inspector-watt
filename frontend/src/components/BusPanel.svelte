@@ -230,7 +230,7 @@
     {#if editing?.key === key}
       {@const a = editing.addr}
       {@const fits = a == null ? library.spi : library.at(a)}
-      <form class="popover menu" use:place use:outside={() => (editing = null)} onsubmit={(e) => { e.preventDefault(); void save(); }}>
+      <form class="popover menu" use:place={'left'} use:outside={() => (editing = null)} onsubmit={(e) => { e.preventDefault(); void save(); }}>
         <p class="ttl">{a == null ? 'SPI chip on the analyzer\'s chip select' : `${ax(a)} ${editing.port != null ? `on switch port ${editing.port}` : 'on the main bus'}`}</p>
         <label class="field" for="chip-type">Type, from the sensor library
           <select id="chip-type" class="input" bind:value={draftType}>

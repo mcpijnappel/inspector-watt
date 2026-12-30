@@ -157,7 +157,7 @@ Shared classes live in `app.css`. Use them before you write a new style.
 | `.chip` + `.dot` | A pill that shows the state of a device or source | The dot is `ok`, `bad` (rec), `warn`, `flash` (firmware) or grey; the text always says the state too. A `button.chip` opens a menu. |
 | `.field`, `.input`, `.input-unit`, `.hint` | Form fields: label on top, input, hint below | Units sit inside the field (`.input-unit`); numbers are mono |
 | `.kpi` | A number tile: label, value, sub-line | The value is mono at number size; a current value may use `--current` |
-| `.popover` | Floating menu | 12 px corners and `--shadow`; closes on Escape and on a click outside |
+| `.popover` | Floating menu | 12 px corners and `--shadow`; always with `use:place` (`lib/place.ts`), which keeps it inside the window; closes on Escape and on a click outside |
 | `.fw` | A firmware version tag | `--firmware` on its soft background |
 
 ## Icons
