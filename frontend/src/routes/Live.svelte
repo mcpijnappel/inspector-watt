@@ -3,7 +3,9 @@
   import { bench } from '../lib/bench.svelte';
   import { sessionHref, tabHref } from '../lib/router.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
+  import LogAxis, { type AxisLog } from '../components/LogAxis.svelte';
   import LogPanel from '../components/LogPanel.svelte';
+  import LogViewSwitch from '../components/LogViewSwitch.svelte';
   import MagnifierButton from '../components/MagnifierButton.svelte';
   import UsbConsole from '../components/UsbConsole.svelte';
   import BusPanel from '../components/BusPanel.svelte';
@@ -16,12 +18,14 @@
   import WireWarnings from '../components/WireWarnings.svelte';
   import TimelineStrip from '../components/TimelineStrip.svelte';
   import ControlStrip from '../components/ControlStrip.svelte';
-  import { api, type ResetGroup } from '../lib/api';
+  import { api, type ResetGroup, type Rule } from '../lib/api';
   import { fmtAmps, fmtClock, fmtDuration, fmtLife, fmtSpanMs, plural } from '../lib/format';
   import { liveCycles } from '../lib/livecycles.svelte';
   import { otherColor } from '../lib/palette';
   import { hasCurrent, lateMeter, recordsNoCurrent } from '../lib/signals';
   import { gapSpans } from '../lib/loggaps';
+  import { sameLine, startsPhase, toneOf, type Line } from '../lib/logrows';
+  import { logview } from '../lib/logview.svelte';
   import { sinceText } from '../lib/lost';
   import { afterClear, escapesSelection, OVERLAYS } from '../lib/pause';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
@@ -29,7 +33,7 @@
   import { decimals, fromWindow, type Loader } from '../lib/lens';
   import { magnifier } from '../lib/magnifier.svelte';
   import { usb } from '../lib/usb.svelte';
-  import type { ChartBand, ChartCursor, StripRow } from '../lib/types';
+  import type { ChartBand, ChartCursor, ChartMark, StripRow } from '../lib/types';
 
   const WINDOWS: [number, string][] = [[10, '10 s'], [30, '30 s'], [60, '1 min'], [120, '2 min'], [300, '5 min']];
 
@@ -135,13 +139,14 @@
     return [{ a: f.start_idx * PERIOD, b: (f.end_idx ?? end) * PERIOD, label: running ? 'flashing…' : `flash ${f.meta.version ?? ''}`.trim() }];
   });
   const gaps = $derived(gapSpans(live.lines));
-  const markers = $derived.by(() => {
+  /** The main log's lines under the chart. */
+  const inView = $derived.by(() => {
     const x0 = chart.x[0] ?? Infinity;
     const x1 = chart.x[chart.x.length - 1] ?? -Infinity;
-    const out: number[] = [];
-    for (const l of live.lines) if (!l.gap && l.x != null && l.x >= x0 && l.x <= x1) out.push(l.x);
-    return out;
+    return live.lines.filter((l) => !l.gap && l.x != null && l.x >= x0 && l.x <= x1);
   });
+  let rowMarks = $state.raw<ChartMark[]>([]);
+  const markers = $derived<ChartMark[]>(logview.shown === 'rows' ? rowMarks : inView.map((l) => ({ x: l.x!, tone: toneOf(l) })));
 
   // the timeline strip: phases and cycles from the log (the api reads it with the project's rules)
   $effect(() => (strip ? liveCycles.use() : undefined));
@@ -162,8 +167,8 @@
       });
     }
     const ticksOf = (lines: LiveLine[]) => lines.filter((l) => !l.gap && l.x != null && l.x >= v.a && l.x <= v.b).map((l) => l.x as number);
-    return [...(lc?.rules.length ? [{ label: 'phases', spans }] : []), { label: 'log', ticks: markers, gaps },
-      ...otherLogs.filter((s) => s.use === 'extra').map((s) => ({ label: s.label, ticks: ticksOf(live.logs[s.id] ?? []), gaps: gapSpans(live.logs[s.id] ?? []) }))];
+    return [...(lc?.rules.length ? [{ label: 'phases', spans }] : []), ...(lc?.rules.length && logview.shown === 'rows' ? [] : [{ label: 'log', ticks: inView.map((l) => l.x!), gaps, tick: '--muted' },
+      ...otherLogs.filter((s) => s.use === 'extra').map((s) => ({ label: s.label, tick: '--muted', ticks: ticksOf(live.logs[s.id] ?? []), gaps: gapSpans(live.logs[s.id] ?? []) }))])];
   });
   const cyclesInView = $derived(lc?.profile ? lc.cycles.filter((c) => c.end_t > stripView.a && c.t < stripView.b).length : null);
   const linesIn = (a: number, b: number) => live.lines.filter((l) => l.x != null && l.x >= a && l.x < b).length;
@@ -249,12 +254,29 @@
   // The tab actually shown: a saved tab falls back to the main log when its source isn't there (or is the main log).
   const shownTab = $derived(usb.tab === 'usb' && st?.sources.usb ? 'usb' : otherLogs.some((s) => s.id === usb.tab) ? usb.tab : 'main');
   const shownSrc = $derived(shownTab === 'main' || shownTab === 'usb' ? mainSrc : st?.sources[shownTab]);
-  function pickLine(l: LiveLine) {
+  function pickLine(l: Line) {
     if (l.gap && l.x != null) void live.select({ a: l.x, b: l.gap.end });
-    else selected = selected?.seq === l.seq && selected.source === l.source ? null : l;
+    else selected = sameLine(selected, l) ? null : (l as LiveLine);
   }
   const shownLines = $derived(shownTab === 'main' || shownTab === 'usb' ? live.lines : live.logs[shownTab] ?? []);
   $effect(() => { if (shownTab !== 'main' && shownTab !== 'usb') void live.fill(shownTab); });
+  // the rows under the chart: the main log, then every other one that's stored
+  const axisLogs = $derived<AxisLog[]>([{ id: st?.main_log ?? 'main', label: `${mainSrc?.label ?? 'Log'} · main log`, main: true, lines: live.lines },
+    ...otherLogs.filter((s) => s.use === 'extra').map((s) => ({ id: s.id, label: s.label, lines: live.logs[s.id] ?? NONE }))]);
+  const NONE: LiveLine[] = [];
+  $effect(() => { if (logview.shown === 'rows') for (const l of axisLogs.slice(1)) void live.fill(l.id); });
+  // the lines that start a phase, from the rules of the board on the bench
+  let rules = $state.raw<Rule[]>([]);
+  $effect(() => {
+    const id = bench.now?.settings?.profile_id;
+    rules = [];
+    if (id != null) api.profiles().then((all) => { if (bench.now?.settings?.profile_id === id) rules = all.find((p) => p.id === id)?.rules ?? []; }).catch(() => {});
+  });
+  const startsRule = $derived(startsPhase(rules));
+  /** The moment under the magnifier. */
+  let moment = $state<number | null>(null);
+  const holding = $derived(frame.phone && moment != null);
+  const usbWaits = $derived(!!(st?.sources.usb?.wanted && st.sources.usb.menu));
   const manyTabs = $derived(!!st?.sources.usb || otherLogs.length > 0);
   // The logic analyzer module: the Bus panel shows when it's installed and switched on.
   $effect(() => bus.watch());
@@ -334,6 +356,7 @@
         {/each}
         <button type="button" aria-pressed={!live.paused && !presetWindow} disabled={!lastClosed} title="Show as much as the last cycle takes" onclick={oneLogCycle}>1 cycle</button>
       </div>
+      <LogViewSwitch waiting={usbWaits} />
       <span class="spacer"></span>
       {#if live.zoomDepth > 0}
         <button class="btn small ghost" type="button" onclick={() => live.zoomOut()}>Zoom out</button>
@@ -355,10 +378,11 @@
       <TimelineStrip rows={stripRows} view={stripView} version={live.version} selection={live.selection} onselect={(r) => live.select(r)} {cursor}
         highlights={[...flashHighlights, ...busHighlight]} endLabel={live.paused ? 'end' : 'now'} label="Phases and log lines over time" onscale={(sc) => (scale = sc)} />
       {#if lanes.length}<ChipLanes {lanes} {scale} lit={busLit} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in this window" />{/if}
+      {@render logRows()}
     </div>
     <div class="legend">
       {#each lc?.rules ?? [] as r, i (i)}<span><i class="sw ph" style:background={r.color}></i>{r.name}</span>{/each}
-      <span><i class="sw tick acc"></i>log line</span>
+      <span><i class="sw tick"></i>log line</span>
       {#if flashHighlights.length}<span><i class="sw flash"></i>firmware flash</span>{/if}
       {#if hasBusEvents}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
       <span class="faint">Drag to select a range · click a log line to put the cursor there</span>
@@ -382,6 +406,7 @@
           <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
           <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
         </div>
+        <LogViewSwitch waiting={usbWaits} />
         <span class="spacer"></span>
         {#if live.zoomDepth > 0}
           <button class="btn small ghost" type="button" onclick={() => live.zoomOut()}>Zoom out</button>
@@ -407,14 +432,15 @@
       {/if}
       {#if live.message}<div class="info">{live.message}</div>{/if}
 
-      <div class="chartwrap">
+      <div class="chartwrap" class:holding>
         <CurrentChart x={chart.x} mn={chart.mn} mx={chart.mx} avg={chart.avg} version={chart.version} {log} {markers} {gaps} {cursor} {showBand} {showAvg} highlights={[...flashHighlights, ...busHighlight]}
           selection={live.selection} onselect={(r) => live.select(r)} endLabel={live.paused || live.held ? 'end' : 'now'} height={400}
           smooth={smoothing ? live.windowS : 0} hold={live.held != null} label="Current over time" onscale={chartScale}
-          lens={magnifier.on ? { load: loadLens, timeOf: lensClock, onactive: (on) => (glass = on), holding: live.held ? `Holding still · ${session ? 'recording' : 'measuring'} goes on` : undefined } : null} />
+          lens={magnifier.on ? { load: loadLens, timeOf: lensClock, onactive: (on) => (glass = on), onmoment: (t) => (moment = t), holding: live.held ? `Holding still · ${session ? 'recording' : 'measuring'} goes on` : undefined } : null} />
         {#if lanes.length}<ChipLanes {lanes} {scale} lit={busLit} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in this window" />{/if}
+        {@render logRows()}
       </div>
-      <div class="legend">
+      <div class="legend" class:away={holding}>
         <button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
         <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>
         <button type="button" class="toggle" aria-pressed={live.smooth} title="Scroll by the clock, 0.2 s behind, instead of jumping with each update. Off: moves with the data as it comes in."
@@ -425,20 +451,27 @@
         <span class="faint">Drag to select a range · click a log line to put the cursor there</span>
       </div>
     </section>{/if}
-    {#if busPanel}<BusPanel />{/if}
+    {#if busPanel}<div class="bus" class:away={holding}><BusPanel /></div>{/if}
     </div>{/if}
 
-    <div class="logwrap">
+    {#if logview.shown === 'list'}<div class="logwrap" class:holding>
       {#if shownTab === 'usb'}
         <UsbConsole head={logTabs} />
       {:else}
       <LogPanel lines={shownLines} selected={selected && selected.source === shownLines[0]?.source ? selected.seq : null} onselect={pickLine}
-        timeOf={(l) => fmtClock(l.wall)} follow={!live.paused} status={statusOf(shownSrc, shownLines.length)} head={manyTabs ? logTabs : undefined}
+        timeOf={(l) => fmtClock(l.wall)} follow={!live.paused} near={holding ? moment : null} status={statusOf(shownSrc, shownLines.length)} head={manyTabs ? logTabs : undefined}
         empty={shownTab === 'main' ? 'No serial data yet' : 'No lines from this source yet'} />
       {/if}
-    </div>
+    </div>{/if}
   </div>
 </div>
+
+{#snippet logRows()}
+  {#if logview.shown === 'rows'}
+    <LogAxis logs={axisLogs} {scale} {selected} onselect={pickLine} timeOf={(l) => fmtClock((l as LiveLine).wall)} live selection={live.selection}
+      phase={startsRule} empty={live.lines.length ? 'No log lines in this window' : 'No serial data yet'} bind:marks={rowMarks} />
+  {/if}
+{/snippet}
 
 {#snippet pausedBar()}
   {#if live.paused}
@@ -499,7 +532,11 @@
   .sel-bar { background: var(--sel); }
   .info { color: var(--muted); }
   .warn { color: var(--warn); }
-  .chartwrap { padding: 8px 12px 0 4px; }
+  .chartwrap { position: relative; isolation: isolate; padding: 8px 12px 0 4px; }
+  /* a finger holds the chart: the closest log lines stand right under it, and the page doesn't get shorter meanwhile */
+  .legend.away, .bus.away, .chartwrap.holding :global(.lanes .foot) { display: none; }
+  .logwrap.holding { margin-bottom: 100vh; }
+  .bus:not(.away) { display: contents; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
   .legend span, .toggle { display: inline-flex; align-items: center; gap: 6px; }
   .toggle { border: 1px solid var(--line); border-radius: var(--r-control); background: transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font-size: var(--fs-small); }
@@ -511,7 +548,6 @@
   .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
   .sw.ph { width: 10px; height: 10px; border-radius: var(--r-tag); }
-  .sw.tick.acc { background: var(--accent); }
   .sw.flash { width: 12px; height: 10px; background: var(--firmware-bg); border-left: 2px solid var(--firmware); }
   /* As tall as the chart (and the Bus panel under it), never taller: its lines scroll */
   .logwrap { flex: 1 1 380px; min-width: 0; display: flex; min-height: 600px; contain: size; }

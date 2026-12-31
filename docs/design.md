@@ -45,7 +45,7 @@ There are 15 colours to choose, plus 2 paired colours and 6 category colours. Da
 | `--current` | Measured current | The trace and its band, the logo's trace, cycle A in Compare, "uses more" | `#ffb020` | `#b34d00` |
 | `--current-low` | The trace at 3 µA and below | Only the trace on a chart (see Charts) | `#d98200` | `#c96600` |
 | `--current-high` | The trace at 200 mA and above | Only the trace on a chart (see Charts) | `#fff3d2` | `#702b00` |
-| `--accent` | Something you can click or have selected | Primary button, links, focus ring, selection, log markers, cycle B in Compare, "uses less" | `#4c8dff` | `#1a56f0` |
+| `--accent` | Something you can click or have selected | Primary button, links, focus ring, selection, the selected log line, cycle B in Compare, "uses less" | `#4c8dff` | `#1a56f0` |
 | `--rec` | Recording, error, offline | REC pill, error text, a red dot | `#ff5f57` | `#c0282a` |
 | `--ok` | Connected, on, done | Green dots, "Saved" | `#4cc38a` | `#1a7a4a` |
 | `--warn` | Needs attention | Warnings, alerts on the chart, low battery | `#e8c547` | `#856500` |
@@ -195,7 +195,24 @@ Shared classes live in `app.css`. Use them before you write a new style.
 - **Whole session:** the overview draws its line along the peaks (1 px), because the average hides short wakes.
 - **Phases:** a category-colour wash over the chart plus a thin strip along the bottom. Sleep and idle get a grey strip
   (`--faint` at 35 %) and no wash.
-- **Markers** (log lines on the chart): 1 px dashed `--accent` line, with the label in a `--raised` box.
+- **Markers** (log lines on the chart): a 1 px `--faint` line from the trace down, `--warn` for a warning and `--rec` for an
+  error. Where they'd run together they're short marks along the bottom. Only the selected line is `--accent`, 2 px, over
+  the whole height, with its label in a `--raised` box. The magnifier's glass goes over it.
+- **Log under the line** (`LogAxis.svelte`, `lib/logrows.ts`): on Session and Live each log line stands at its own moment on
+  the chart's time axis. "Log as a list" next to Log / Lin brings the list back; the browser remembers it. The list is
+  where every line can be read, searched and copied.
+  - A few lines in view: a row each, with a dot, its text and time, and a thin line up to the trace. The text goes on the
+    side of the dot where it fits.
+  - More than 12 (4 for each other log): the telling ones have a row, the rest are ticks on a last row, "+ 46 more", which
+    opens them all. Telling: errors and warnings, a line that starts a phase, the first of a wake, the first after a silence.
+  - When lines come back wake after wake, the ones that say the same share a row, with a dot each and `#` where their numbers
+    differ. Errors and warnings are on top, as triangles. A dashed ring: it didn't come in that wake.
+  - Between the chart and the rows: the time axis and the chip lanes. More than one log: a small heading above each.
+  - In a session shared rows have their names in front of the chart, in 34 % of the width (160 to 262 px). On Live the chart
+    never changes width: the name is next to the newest dot, and a row keeps its place while others come and go.
+  - Rows are 24 px, 36 px for touch. Every name is a button; left and right arrow go along the dots of its row.
+  - On a phone it's always the list. While a finger holds the chart, the "Closest log lines" stand right under it
+    and the legend, filters and Bus panel step aside.
 - **Selection:** the selection mix with a 1 px `--accent` edge.
 - **Alerts:** `--warn`.
 - **Compare:** cycle A in `--current`, cycle B in `--accent`. "Uses more" in `--current`, "uses less" in `--accent`.
@@ -224,7 +241,8 @@ The frame is three parts side by side: the **menu**, the **second column**, and 
 - **Phone (720 px and below):** the menu's five tabs are a bar at the bottom. On top the mark, the page's or session's name and REC
   stay; a second row with the bench chip, ⋯ (Library, Settings and the rest of More) and the warnings scrolls away. One column:
   the log goes below the chart, and chips wrap.
-- On Live and Session the log sits to the right of the chart when it fits. Wide pages stop at 1680 px.
+- On Live and Session the log is under the line, over the width of the chart. As a list it sits to the right of the chart when
+  it fits, else below it. Wide pages stop at 1680 px.
 - **Sticky things** in a page start below `--topbar-h` (0 without a top row) and end above `--bottom-h` (0 except on a phone).
 - **Popups** (`use:place`) stay inside the window and never go behind the menu.
 - **Focus never gets lost:** folding or closing the column puts it on the button that does the opposite. Picking a session in the

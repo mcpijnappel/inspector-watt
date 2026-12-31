@@ -9,6 +9,8 @@
     timeOf: (t: number, scale: number) => string;
     /** The glass came or went. */
     onactive?: (on: boolean) => void;
+    /** The moment under the glass (null: it left). */
+    onmoment?: (t: number | null) => void;
     /** Shown next to the glass while the chart holds still for it. */
     holding?: string;
   };
@@ -84,6 +86,7 @@
     drawGlass(ctx, dpr, v, g, s, value ?? nearestValue(s, g.t));
     if (!glass) lens.onactive?.(true);
     glass = g;
+    lens.onmoment?.(g.t);
   }
 
   function conceal() {
@@ -91,6 +94,7 @@
     if (!glass) return;
     glass = null;
     lens.onactive?.(false);
+    lens.onmoment?.(null);
   }
   /** The pointer left. */
   function hide() {

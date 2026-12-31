@@ -1,6 +1,6 @@
 <script lang="ts">
   // Current over time with uPlot: glowing mean line (lib/glow.ts) + min/max band, optional log scale,
-  // log-line "rug" ticks along the top and a cursor with a small label.
+  // log lines as thin marks from the line down, and a cursor with a small label.
   //
   // Smooth mode (Live while following, lib/smooth.ts): the right edge follows the clock instead of the newest data.
   // The chart is redrawn when data arrives, a little wider than shown, and slid along between updates with a CSS
@@ -11,7 +11,7 @@
   import { untrack } from 'svelte';
   import { fmtAmpsAxis, fmtRel } from '../lib/format';
   import { theme } from '../lib/theme.svelte';
-  import type { ChartBand, ChartCursor } from '../lib/types';
+  import type { ChartBand, ChartCursor, ChartMark } from '../lib/types';
   import { hatch } from '../lib/hatch';
   import type { ChartScale } from '../lib/lanes';
   import type { LensColors, LensView } from '../lib/lens';
@@ -28,8 +28,11 @@
     avg: (number | null)[];
     version: number;
     log?: boolean;
-    markers?: number[];
-    /** Where lines of the log were lost: hatching in the band of the markers. */
+    /** Log lines to mark (lib/logrows.ts picks them when they have rows under the chart). */
+    markers?: ChartMark[];
+    /** Room for the value axis (px): wider when the log's rows have their names there. */
+    gutter?: number;
+    /** Where lines of the log were lost: hatching along the top. */
     gaps?: GapSpan[];
     /** Times of something that went wrong (unexpected resets): a red line over the full height. */
     alerts?: number[];
@@ -59,7 +62,7 @@
     lens?: Lens | null;
   };
 
-  let { x, mn, mx, avg, version, log = true, markers = [], gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, peaks = false, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0, hold = false, lens = null }: Props = $props();
+  let { x, mn, mx, avg, version, log = true, markers = [], gutter = 72, gaps = [], alerts = [], cursor = null, showBand = true, showAvg = true, peaks = false, selection = null, bands = [], bandStyle = 'bands', highlights = [], onselect, endLabel = 'now', height = 360, xLabel, label = 'Current over time', onscale, smooth = 0, hold = false, lens = null }: Props = $props();
 
   let host: HTMLDivElement;
   let root = $state<HTMLDivElement>();
@@ -153,15 +156,58 @@
     ctx.restore();
   }
 
+  /** Where the line is at a moment (device px); the bottom when there's no data. */
+  function lineY(u: uPlot, t: number): number {
+    const bottom = u.bbox.top + u.bbox.height;
+    const i = u.valToIdx(t);
+    const v = (lineAt() === 3 ? avg : mx)[i] ?? mx[i];
+    return v == null ? bottom - 12 * (devicePixelRatio || 1) : Math.min(bottom, Math.max(u.bbox.top, u.valToPos(log ? Math.max(v, FLOOR) : v, 'y', true)));
+  }
+
+  /** Log lines: thin and grey, from the current down, behind the line; only the selected one is blue. When they'd turn
+   *  into a grey field they're short marks along the bottom. */
+  function drawMarks(u: uPlot) {
+    if (!markers.length && !cursor) return;
+    const ctx = u.ctx;
+    const dpr = devicePixelRatio || 1;
+    const { top, left, width, height: h } = u.bbox;
+    const at = new Map<number, ChartMark>();
+    for (const m of markers) {
+      const px = Math.round(u.valToPos(m.x, 'x', true));
+      if (px < left || px > left + width) continue;
+      const was = at.get(px);
+      if (was == null || (was.tone !== 'E' && m.tone)) at.set(px, m);
+    }
+    const short = at.size > width / dpr / 8;
+    ctx.save();
+    for (const [px, { x: t, tone }] of at) {
+      ctx.fillStyle = css(tone === 'E' ? '--rec' : tone === 'W' ? '--warn' : '--faint');
+      ctx.globalAlpha = tone ? 0.8 : 0.45;
+      const y = short ? top + h - 10 * dpr : lineY(u, t);
+      ctx.fillRect(px, y, Math.max(1, Math.round(dpr)), top + h - y);
+    }
+    if (cursor) {
+      const px = Math.round(u.valToPos(cursor.x, 'x', true));
+      if (px >= left && px <= left + width) {
+        const w = Math.round(2 * dpr);
+        const y = lineY(u, cursor.x);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = css('--accent');
+        ctx.fillRect(px - Math.floor(w / 2), y, w, top + h - y);
+      }
+    }
+    ctx.restore();
+  }
+
   let lastScale = '';
   function tellScale(u: uPlot) {
     if (!onscale) return;
     const dpr = devicePixelRatio || 1;
     const shift = sm ? slide * sm.pxS : 0;
     const s = sm
-      ? { min: sm.min + shift, max: sm.edge + shift, left: u.bbox.left / dpr, width: sm.visPx / dpr }
-      : { min: u.scales.x.min ?? 0, max: u.scales.x.max ?? 1, left: u.bbox.left / dpr, width: u.bbox.width / dpr };
-    const key = `${s.min}|${s.max}|${s.left}|${s.width}`;
+      ? { min: sm.min + shift, max: sm.edge + shift, left: u.bbox.left / dpr, width: sm.visPx / dpr, bottom: (u.bbox.top + u.bbox.height) / dpr }
+      : { min: u.scales.x.min ?? 0, max: u.scales.x.max ?? 1, left: u.bbox.left / dpr, width: u.bbox.width / dpr, bottom: (u.bbox.top + u.bbox.height) / dpr };
+    const key = `${s.min}|${s.max}|${s.left}|${s.width}|${s.bottom}`;
     if (key !== lastScale) {
       lastScale = key;
       onscale(s);
@@ -179,16 +225,6 @@
       const b = Math.min(left + width, Math.max(u.valToPos(g.b, 'x', true), a + 3 * dpr));
       if (b > a) hatch(ctx, a, top, b - a, 9 * dpr, css('--rec'), dpr);
     }
-    ctx.strokeStyle = css('--muted');
-    ctx.lineWidth = dpr;
-    for (const m of markers) {
-      const px = u.valToPos(m, 'x', true);
-      if (px < left || px > left + width) continue;
-      ctx.beginPath();
-      ctx.moveTo(px, top);
-      ctx.lineTo(px, top + 7 * dpr);
-      ctx.stroke();
-    }
     ctx.strokeStyle = css('--rec');
     ctx.lineWidth = 1.5 * dpr;
     for (const m of alerts) {
@@ -204,12 +240,6 @@
     if (cursor) {
       const px = u.valToPos(cursor.x, 'x', true);
       if (px >= left && px <= left + shownW(u)) {
-        ctx.strokeStyle = css('--accent');
-        ctx.setLineDash([4 * dpr, 3 * dpr]);
-        ctx.beginPath();
-        ctx.moveTo(px, top);
-        ctx.lineTo(px, top + h);
-        ctx.stroke();
         pos = px / dpr;
       }
     }
@@ -243,7 +273,7 @@
   }
 
   // Time axis relative to the newest sample: ticks at round steps back from "now".
-  const STEPS = [1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  const STEPS = [1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
   function relativeSplits(u: uPlot, _i: number, min: number, max: number): number[] {
     const end = endOf();
     // smooth: ticks only where the chart is shown, at round times back from its right edge (they stay still)
@@ -258,7 +288,7 @@
   // Absolute time axis (xLabel given): ticks at round multiples of a step.
   function absoluteSplits(u: uPlot, _i: number, min: number, max: number): number[] {
     const maxTicks = Math.max(2, Math.floor(u.bbox.width / (devicePixelRatio || 1) / 90));
-    const step = STEPS.find((s) => (max - min) / s <= maxTicks) ?? 3600;
+    const step = STEPS.find((s) => (max - min) / s <= maxTicks) ?? 86400;
     const out: number[] = [];
     for (let t = Math.ceil(min / step - 1e-9) * step; t <= max + 1e-9 && out.length < 200; t += step) out.push(t);
     return out;
@@ -332,14 +362,14 @@
         },
         {
           ...axis,
-          size: 72,
+          size: gutter,
           ...(log ? { splits: decades } : {}),
           values: (_u, splits) => (log && decadeTicks.length === splits.length ? decadeTicks : splits).map((v) => fmtAmpsAxis(v)),
         },
       ],
       hooks: {
         // smooth: the axes and grid are copied to the still canvas before the bands go on (they slide)
-        ...(smooth > 0 ? { drawAxes: [copyStill, drawBands, drawHighlights] } : { drawClear: [drawBands, drawHighlights] }),
+        ...(smooth > 0 ? { drawAxes: [copyStill, drawBands, drawHighlights, drawMarks] } : { drawClear: [drawBands, drawHighlights], drawAxes: [drawMarks] }),
         drawSeries: [
           (u, i) => {
             if (i !== 3 || at == null) return; // the glow goes behind the lines and the band, once they're all drawn
@@ -476,6 +506,7 @@
     void showAvg;
     void peaks;
     void smooth;
+    void gutter;
     untrack(build);
     return destroy;
   });
