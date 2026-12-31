@@ -3,7 +3,7 @@
 A bundle is one recording with everything needed to open it again on another Inspector Watt: its full-rate files,
 its rows from the database, and the names of the project, revision and board it was recorded with.
 
-- **Export** (Session page, or the download icon in the Sessions list) downloads it as one `.zip` file.
+- **Export** (under **More** on the Session page, or the download icon in the Sessions list) downloads it as one `.zip` file.
 - **Import** (Sessions list header) uploads such a file into this install as a new recording.
 
 Backups to a share store each recording as the same bundle, as a folder (`docs/backups.md`). The code is

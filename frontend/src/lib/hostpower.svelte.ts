@@ -1,5 +1,5 @@
 // Restart and shut down the computer the tracker runs on (api hostpower.py). One confirmation for both ways in
-// (Settings → Health → This computer, the top bar's ⋯ menu), and the full screen after the request: shutting down
+// (Settings → Health → This computer, the menu's More), and the full screen after the request: shutting down
 // waits until the api stops answering; restarting reloads the page once the computer is back (a new boot time, or
 // the api answering again after it was gone).
 

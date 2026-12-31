@@ -68,7 +68,7 @@ empties. (Before this, the bin kept them 30 days or a number of days you set; th
 
 ## Warnings
 
-Chips in the top bar, and the Backups line in Settings → Health:
+Chips on every page, and the Backups line in Settings → Health:
 
 | Chip | When | What to do |
 |---|---|---|

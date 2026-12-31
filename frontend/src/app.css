@@ -95,7 +95,14 @@
   --r-panel: 10px;
   --r-popover: 12px;
   --r-pill: 999px;
+  /* the frame (docs/design.md, Layout): the menu, the second column, the phone's bar; TopRow sets --topbar-h */
+  --rail-w: 78px;
+  --col-w: 252px;
+  --bottom-h: 0px;
+  --topbar-h: 0px;
 }
+@media (max-width: 1000px) { :root { --rail-w: 70px; } }
+@media (max-width: 720px) { :root { --rail-w: 0px; --bottom-h: calc(60px + env(safe-area-inset-bottom)); } }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: var(--fs-body); }

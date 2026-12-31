@@ -203,7 +203,7 @@ current is over the time that was measured, not over the gaps. If the database i
 The session page shows the whole session at the top and a detailed chart with the serial log below. The
 **Time** view scrolls through the session; the **Cycles** view steps from wake-up to wake-up.
 
-**Phase rules** (the project's **Phases** tab, or the button on the session page) turn log lines into phases. A project
+**Phase rules** (the project's **Phases** tab, or **More** on the session page) turn log lines into phases. A project
 has its own rules, copied from a preset in **Library › Phase profiles**, and all its sessions are read with them. The
 **Default** preset needs no setup when the firmware prints `Measuring`, `Connecting…`, `Uploading…` and
 `Going to deep sleep…` at the start of those phases: see [Logging for Inspector Watt](docs/firmware-logging.md),
@@ -228,7 +228,7 @@ name kinds of cycles.
 **Battery life** uses the real mix of wake-ups, with what-ifs: another sleep time, a phase left out, a
 type every N wakes, or another battery.
 
-**Export and import.** **Export** on a session's page (or the download icon in the Sessions list) downloads the whole
+**Export and import.** **Export** under **More** on a session's page (or the download icon in the Sessions list) downloads the whole
 recording as one `.zip`: its full-rate files, summaries, logs, bus messages, events, and the names of its project,
 revision and board. **Import…** in the Sessions list adds such a file to this tracker or another one, under a new
 number, with the project, revision and board of the same names (else under Scratch). Neither runs during a recording.
@@ -264,7 +264,7 @@ instead of a fixed voltage.
 
 ### Projects
 
-Everything lives in a **project** (the switcher in the top bar): one sensor node each, across its life.
+Everything lives in a **project** (its name, on top, switches between them): one sensor node each, across its life.
 
 - A project has **hardware revisions** (Rev A on breakouts, Rev B on a carrier PCB, …): one is current, old ones
   stay, a retired one stays readable with its sessions but can't go on the bench. A new revision starts as a copy
@@ -326,7 +326,7 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 - The **Hardware** tab: the revisions (current on top) and the batteries; per revision its battery, controllers, pins
   (drawn where they sit on the board, or a table), logs and buses, and sensors (with the analyzer: whether each
   answered, and its last readings).
-- The **bench menu** in the top bar ("Garden node · C6 #1") picks the controller being measured: a powered board is
+- The **bench menu** behind the bench chip ("Garden node · C6 #1") picks the controller being measured: a powered board is
   switched off first, it's refused while recording, and the new limit applies at once. Sessions remember project,
   revision and controller, and keep the settings used in `config.bench`.
 - The **Overview** tab: the board on the bench with its current now, Record and Open Live; per controller the firmware
@@ -335,7 +335,7 @@ Everything lives in a **project** (the switcher in the top bar): one sensor node
 
 ### Library
 
-The book icon in the top bar: what every project picks from.
+**Library** in the menu: what every project picks from.
 
 - **Controllers:** the controller library (MCUs, modules, dev boards with their pinouts).
 - **Chips and sensors:** the sensor library (with the logic analyzer).
@@ -345,12 +345,12 @@ The book icon in the top bar: what every project picks from.
 
 ### Settings
 
-The gear icon in the top bar:
+**Settings** in the menu:
 
 - **Measurement & safety:** idle power-off, spike filter (smooths the PPK2's range-switch spikes), record presets.
 - **Instruments:** what is on this bench, one line each, with a guide per instrument: its live state, its port, wiring
   and a test. Taking one off or giving it another port applies at once, without a restart; not while recording or
-  flashing, and the PPK2 not while it powers the board (or may). The red chip in the top bar leads to the guide.
+  flashing, and the PPK2 not while it powers the board (or may). Its red chip leads to the guide.
 - **Firmware upload:** uploads, a token per board, the build setup.
 - **Modules:** the logic analyzer and other extras.
 - **Storage:** disk space and data per session.
@@ -364,7 +364,7 @@ The gear icon in the top bar:
   **Back up to the share** (a switch) writes a settings snapshot and one bundle per recording (`docs/bundle.md`),
   after each recording, on a schedule, before an update or a restart, and with **Back up now**. It waits while a
   recording runs, never takes Scratch recordings, and keeps a deleted recording's copy in the share's bin for a day (to undo it).
-  **Last runs** shows each run, and problems show as chips in the top bar. **Archive when the disk runs low** (its
+  **Last runs** shows each run, and problems show as chips on every page. **Archive when the disk runs low** (its
   own switch, with or without backup) moves the oldest recordings' full-rate files to the share when free space drops
   below a set amount; their summaries, logs and phases stay, and zooming below 10 ms reads from the share. Also by
   hand (a recording's page, ticked rows in Sessions, next to the disk warning), and **Fetch back all**. Never the
@@ -372,8 +372,8 @@ The gear icon in the top bar:
 - **Agents (MCP):** see below.
 - **System health:** services, this computer (power on a Raspberry Pi, CPU slowed, temperature, disk left), PPK2 stream
   counters (lost samples, gaps, clock drift), UART, live buffer. A problem with the computer that needs you (a better
-  power supply, air, disk space) also shows as a chip in the top bar while it lasts, an urgent one as a banner, and a
-  recording it happened during keeps a mark. **Restart…** and **Shut down…** (also in the top bar's ⋯ menu) stop a
+  power supply, air, disk space) also shows as a chip on every page while it lasts, an urgent one as a banner, and a
+  recording it happened during keeps a mark. **Restart…** and **Shut down…** (also under **More** in the menu) stop a
   running recording (saved as it is) and switch the board's power off first; refused while firmware is flashing. They
   need `sudo sh setup.sh power` once on the computer (until then they show that command). People only, never agents.
 
@@ -435,7 +435,7 @@ which sessions went, how much disk space their files took, and what stayed and w
 2. A one-time allow per agent session. The first hardware call waits (up to 2 minutes) for a banner in the web
    UI: *Allow for this session* or *Deny*. The allow belongs to that MCP connection (its `Mcp-Session-Id`), so
    a new Claude Code session, `/mcp` reconnect or MCP service restart asks again. It ends after 8 h at the
-   latest; *Agent control* in the top bar revokes it. A deny holds for 5 minutes.
+   latest; the *Agent control* chip revokes it. A deny holds for 5 minutes.
 3. Every hardware tool carries `_meta["anthropic/requiresUserInteraction"]`: Claude Code asks you before every
    call, in every permission mode (auto and bypassPermissions too), never offers "don't ask again", and
    refuses it in `dontAsk` / headless runs. Other MCP clients ignore this; for them the session allow is the
@@ -531,7 +531,7 @@ What happens:
   `custom_tracker_full_flash = yes` / `--full-flash` writes everything.
 - If esptool fails, the sensor is power-cycled and it's tried once more.
 
-In the web UI: the **USB** chip in the top bar shows the port (asleep, closed, console open, flashing), a
+In the web UI: the bench menu's **Board USB** shows the port (asleep, closed, console open, flashing), a
 banner asks about a running recording and shows progress, the serial log has a **UART | USB** switch for
 the console (a firmware key menu becomes buttons), and a flash shows on the charts and under a session's
 Other events, with a *Compare before / after* link.
@@ -656,7 +656,7 @@ With backups to a share, [Restore from the backup share](#restore-from-the-backu
 | A CH340 or CP210x adapter doesn't show up at all | `brltty` (for braille displays) takes some of them: remove it if you don't use one. |
 | "bind source path does not exist: …/data" | Make the folder next to `compose.yaml`: `mkdir data`. |
 | Lost samples or gaps | Settings → System health. Plug the PPK2 straight into the computer (no hub, short cable) and keep heavy work off that machine. |
-| "Under-voltage" or "Power dropped" in the top bar (Raspberry Pi) | The Pi's supply dropped below 4.63 V: it can freeze or lose USB devices. Use a 5.1 V / 3 A supply and a short, thick cable; check HATs and USB devices that draw from the Pi. |
+| An "Under-voltage" or "Power dropped" chip (Raspberry Pi) | The Pi's supply dropped below 4.63 V: it can freeze or lose USB devices. Use a 5.1 V / 3 A supply and a short, thick cable; check HATs and USB devices that draw from the Pi. |
 | Board power shows "unknown" | Normal after the capture service restarted: it's known again after the next switch. The sensor keeps running. |
 | A recording stops writing raw files or bus messages | The disk reached the free space to keep (Settings → Storage). Free space or delete old sessions. |
 | "I2C SDA and SCL look swapped" | The analyzer's two I2C clips are the other way round than its settings say. Press *Swap in the settings*, or swap the clips. What was recorded before stays as it was decoded. |

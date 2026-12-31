@@ -1,6 +1,6 @@
 <script lang="ts">
   import { compareHref as compareLink, router, tabHref } from '../lib/router.svelte';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import BatteryPanel from '../components/BatteryPanel.svelte';
   import CurrentChart from '../components/CurrentChart.svelte';
   import BusPanel from '../components/BusPanel.svelte';
@@ -11,6 +11,7 @@
   import { library } from '../lib/chips.svelte';
   import { lanesFor, lanesPref, setLanesPref, type ChartScale, type LaneWindow } from '../lib/lanes';
   import LogPanel from '../components/LogPanel.svelte';
+  import SessionMore from '../components/frame/SessionMore.svelte';
   import MagnifierButton from '../components/MagnifierButton.svelte';
   import MoveSession from '../components/MoveSession.svelte';
   import PhaseTable from '../components/PhaseTable.svelte';
@@ -22,15 +23,13 @@
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
   import { gapSpans, withGaps } from '../lib/loggaps';
   import { markBanner } from '../lib/computerwords';
-  import { binNote } from '../lib/backupwords';
   import { archive } from '../lib/archive.svelte';
   import { fromTrace, lensTime, type Loader } from '../lib/lens';
+  import { frame } from '../lib/frame.svelte';
   import { magnifier } from '../lib/magnifier.svelte';
-  import { archivedOf, gb, whyNot } from '../lib/archivewords';
-  import { computer } from '../lib/computer.svelte';
-  import { scratchProject } from '../lib/scratch.svelte';
+  import { sessionList } from '../lib/sessionlist.svelte';
+  import { archivedOf } from '../lib/archivewords';
   import { indexAt, live, type LiveLine, type Range } from '../lib/live.svelte';
-  import { WHILE_RECORDING } from '../lib/bundlewords';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import { hasCurrent } from '../lib/signals';
   import type { ChartBand, ChartCursor, DraftRule, StripRow } from '../lib/types';
@@ -96,7 +95,6 @@
   let editing = $state(false);
   let editName = $state('');
   let editNotes = $state('');
-  let confirmDelete = $state(false);
   let moving = $state(false);
 
   // phases
@@ -550,11 +548,9 @@
   });
 
   // the archive (archive.py): one button, Archive or Fetch back all; the page follows the step and reloads after it
-  $effect(() => archive.watch(() => { void loadSession(); void loadView(); }));
+  $effect(() => archive.watch(() => { void loadSession(); void loadView(); void sessionList.load(); }));
   const archived = $derived(s ? archivedOf(s.config) : null);
   const archiving = $derived(s ? archive.pending(s.id) : null);
-  const rawBytes = $derived(Object.values(s?.raw ?? {}).reduce((a, r) => a + (r.bytes ?? 0), 0));
-  const cantArchive = $derived(s && !archived ? whyNot({ ...s, raw_bytes: rawBytes }, scratchProject()?.id) : null);
   let archiveMsg = $state('');
   async function archiveOrFetch() {
     if (!s) return;
@@ -568,6 +564,26 @@
     }
   }
 
+  // the phone's top row has the session's name
+  $effect(() => {
+    frame.sessionName = s?.name ?? '';
+    return () => (frame.sessionName = '');
+  });
+
+  let top = $state<HTMLElement>();
+  /** Focus goes along to what "More" opened. */
+  const focusIn = (sel: string) => tick().then(() => top?.querySelector<HTMLElement>(sel)?.focus());
+  function edit() {
+    editName = s?.name ?? '';
+    editNotes = s?.notes ?? '';
+    editing = true;
+    void focusIn('.edit input');
+  }
+  function move() {
+    moving = true;
+    void focusIn('.move select');
+  }
+
   async function saveEdit(e: SubmitEvent) {
     e.preventDefault();
     try {
@@ -575,6 +591,7 @@
       editing = false;
       await loadSession();
       s = await api.session(id);
+      void sessionList.load();
     } catch (err) {
       error = (err as Error).message;
     }
@@ -583,6 +600,7 @@
   async function remove() {
     try {
       await api.deleteSession(id);
+      void sessionList.load();
       location.hash = router.projectId != null ? tabHref(router.projectId, 'sessions') : '#/';
     } catch (err) {
       error = (err as Error).message;
@@ -601,12 +619,11 @@
   const computerBanner = $derived(markBanner(computerMarks, () => null));
 </script>
 
-<div class="page">
+<div class="page" bind:this={top}>
   {#if error}<div class="banner bad">{error}</div>{/if}
   {#if s}
     <div class="titlebar">
       <div class="title">
-        <div class="crumb"><a href={router.projectId != null ? tabHref(router.projectId, 'sessions') : '#/'}>Sessions</a> / #{s.id}</div>
         {#if editing}
           <form class="edit" onsubmit={saveEdit}>
             <input class="input" type="text" bind:value={editName} aria-label="Session name" />
@@ -615,52 +632,24 @@
             <button class="btn ghost" type="button" onclick={() => (editing = false)}>Cancel</button>
           </form>
         {:else}
-          <h1>{s.name} {#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{:else}<span class="badge mod">without current</span>{/if}
+          <h1><span class="nm">{s.name}</span> {#if s.kind}<span class="badge {s.kind}">{s.kind}</span>{:else}<span class="badge mod">without current</span>{/if}
             {#if s.status === 'running'}<span class="badge rec">recording</span>{/if}
             {#if s.status === 'interrupted'}<span class="badge warn">interrupted</span>{/if}
             {#if archived}<span class="badge arch" title="Its full-rate files are on the share">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"></rect><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"></path></svg>archived</span>{/if}
+            {#if archiving}<span class="badge mod" role="status">{archiving === 'fetch' ? 'fetching back…' : archiving === 'step_down' ? 'dropping 10 ms…' : 'archiving…'}</span>{/if}
             {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
           </h1>
-          <div class="meta">{#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name && s.revision_name !== s.project_name ? ` (${s.revision_name})` : ''} · {/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{voltage ? ` · ${voltage}` : ''}{s.notes ? ` · ${s.notes}` : ''}</div>
+          <div class="meta">#{s.id} · {#if boardOf(s) && s.project_id != null}<a class="board" href={tabHref(s.project_id, 'hardware', s.revision_id)}>{boardOf(s)}</a>{s.revision_name && s.revision_name !== s.project_name ? ` (${s.revision_name})` : ''}{' · '}{/if}{fmtStarted(s.started_at)} · {fmtSpan(s.duration_s)}{voltage ? ` · ${voltage}` : ''}{s.notes ? ` · ${s.notes}` : ''}</div>
         {/if}
       </div>
       {#if !editing}
-        <button class="btn ghost" type="button" disabled={!canEditRules} title={canEditRules || !phasesRes ? '' : 'Move the session to a project first: the rules are a project’s'}
-          onclick={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }}>Phase rules</button>
-        <button class="btn ghost" type="button" onclick={() => { editName = s?.name ?? ''; editNotes = s?.notes ?? ''; editing = true; }}>Edit name / notes</button>
-        <button class="btn ghost" type="button" aria-expanded={moving} disabled={s.status === 'running'} title={s.status === 'running' ? 'Stop the recording first' : 'Move it to another project, revision or controller'}
-          onclick={() => (moving = !moving)}>Move…</button>
-        {#if archiving}
-          <button class="btn ghost" type="button" disabled>{archiving === 'fetch' ? 'Fetching back…' : archiving === 'step_down' ? 'Dropping 10 ms…' : 'Archiving…'}</button>
-        {:else if archived}
-          <button class="btn ghost" type="button" onclick={archiveOrFetch}
-            title="Copy its full-rate files{archived.only_1s === true ? ' and 10 ms summary' : ''} back from the share ({gb(archived.bytes)})">Fetch back all</button>
-        {:else}
-          <button class="btn ghost" type="button" disabled={!!cantArchive || (archive.now != null && !archive.now.settings.enabled)}
-            title={cantArchive ?? (archive.now && !archive.now.settings.enabled ? 'The archive is off: switch it on in Settings → Backups' : `Move its full-rate files to the share: frees ${gb(rawBytes)}. Summaries, logs and phases stay.`)}
-            onclick={archiveOrFetch}>Archive</button>
-        {/if}
-        {#if s.status === 'running' || live.status?.session?.active || archived}
-          <button class="btn ghost" type="button" disabled title={archived ? 'Its full-rate files are on the share: Fetch back all first' : WHILE_RECORDING}>Export</button>
-        {:else}
-          <a class="btn ghost" href={api.exportHref(s.id)} download title="Download it as one .zip file, to import on another tracker or keep">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>
-            Export</a>
-        {/if}
-        {#if confirmDelete}
-          {@const bin = binNote(computer.now?.backup, s.project_id != null && s.project_id === scratchProject()?.id, !!archived)}
-          <span class="confirm">Delete for good?{#if bin} <span class="binnote">{bin}</span>{/if} <button class="btn danger" type="button" onclick={remove}>Delete</button><button class="btn ghost" type="button" onclick={() => (confirmDelete = false)}>Cancel</button></span>
-        {:else}
-          <button class="btn ghost" type="button" disabled={s.status === 'running'} onclick={() => (confirmDelete = true)}>Delete</button>
-        {/if}
+        <SessionMore {s} rulesWhy={canEditRules ? '' : phasesRes ? 'Move the session to a project first: the rules are a project’s' : 'Loading…'}
+          onrules={() => { draft = null; rulesTab = 'phases'; rulesOpen = true; }} onedit={edit} onmove={move} onarchive={archiveOrFetch} ondelete={remove} />
       {/if}
     </div>
 
     {#if moving}<MoveSession session={s} onclose={() => (moving = false)} />{/if}
-    {#if !archived && !archiving && archive.now && !archive.now.settings.enabled && !cantArchive}
-      <p class="archnote small muted">Archive is off: switch it on in <a href="#/settings/backups">Settings → Backups</a>.</p>
-    {/if}
     {#if archiving && archive.now?.busy?.id === s.id && archive.now.busy.step === 'waiting'}
       <p class="archnote small muted" role="status">{archiving === 'fetch' ? 'Fetch back' : 'Archive'} waits until the recording has ended.</p>
     {/if}
@@ -951,17 +940,13 @@
   .banner.warn { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--warn); background: var(--warn-bg); }
   .banner.bad { padding: 10px 14px; border-radius: var(--r-panel); border: 1px solid var(--rec); color: var(--rec); background: var(--rec-bg); }
   .titlebar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
-  .title { flex: 1 1 420px; min-width: 0; }
-  .crumb { font-size: var(--fs-body); color: var(--muted); }
-  .crumb a { color: var(--muted); }
-  h1 { margin: 4px 0 0; font-size: var(--fs-title); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .title { flex: 1 1 200px; min-width: 0; }
+  h1 { margin: 0; font-size: var(--fs-title); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .meta { font-size: var(--fs-body); color: var(--muted); margin-top: 4px; }
   .meta .board { color: var(--text); text-decoration: none; font-weight: 500; }
   .meta .board:hover { text-decoration: underline; }
   .edit { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .edit .input { width: auto; flex: 1 1 200px; }
-  .binnote { font-size: var(--fs-small); color: var(--muted); }
-  .confirm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-body); }
   .badge { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill); font-size: var(--fs-small); font-weight: 600; }
   .badge.detail { color: var(--cat-5); background: color-mix(in srgb, var(--cat-5) 12%, transparent); }
   .badge.soak { color: var(--cat-1); background: color-mix(in srgb, var(--cat-1) 12%, transparent); }
@@ -970,7 +955,6 @@
   .badge.mod { color: var(--muted); background: var(--raised); font-weight: 500; }
   .badge.arch { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; color: var(--muted); background: var(--raised); font-weight: 500; }
   .archnote { margin: 0; }
-  .archnote a { color: var(--accent); }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .overview { padding: 8px 12px 6px 4px; }
   .ovhead { display: flex; align-items: center; gap: 10px; padding: 4px 10px 2px; }
@@ -979,7 +963,7 @@
   .ovhead h2 { margin: 0; font-size: var(--fs-heading); font-weight: 600; }
   .ovhead span { font-size: var(--fs-small); }
   .body { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
-  .left { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .left { flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .main { min-width: 0; display: flex; flex-direction: column; }
   .dispbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
   .inc { display: inline-flex; vertical-align: -1px; margin-left: 4px; }
@@ -1014,7 +998,7 @@
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
   .sw.hatch { width: 14px; height: 9px; background: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); }
   .sw.tick.acc { background: var(--accent); }
-  .side { flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .side { flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .logwrap { display: flex; height: 460px; }
   .logwrap > :global(*) { flex: 1 1 0; }
   .events { display: flex; flex-direction: column; max-height: 360px; }
@@ -1036,6 +1020,8 @@
   :global(.u-select) { background: var(--sel) !important; box-shadow: inset 1px 0 0 var(--accent), inset -1px 0 0 var(--accent); }
   @media (max-width: 720px) {
     .page { padding: 12px; gap: 12px; }
+    .titlebar { flex-wrap: nowrap; align-items: flex-start; }
+    .titlebar .nm { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } /* it's in the top row */
     .logwrap { height: 400px; }
   }
 </style>

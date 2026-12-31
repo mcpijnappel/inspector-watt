@@ -81,7 +81,7 @@ class Bus {
   private watchers = 0;
   private stopWatch: (() => void) | undefined;
 
-  /** Look for the module now and then while a page needs it (the top bar's bench chip, the Live page for the Bus
+  /** Look for the module now and then while a page needs it (the bench chip, the Live page for the Bus
    * panel, the Library for the sensor library); more often while one isn't fine, so plugging it in shows within seconds. */
   watch() {
     if (this.watchers++ === 0) {
@@ -175,7 +175,7 @@ class Bus {
    * board's revision (nothing left: the chip comes off the list). */
   async setChip(key: string, chip: Chip) {
     const id = bench.revisionId;
-    if (id == null) throw new Error('Pick the board on the bench first (top bar)');
+    if (id == null) throw new Error('Pick the board on the bench first (the bench chip)');
     const next = { ...this.chips };
     const name = (chip.name ?? '').trim();
     const c = { ...(name ? { name } : {}), ...(chip.type ? { type: chip.type } : {}), ...(chip.switch != null ? { switch: chip.switch } : {}) };

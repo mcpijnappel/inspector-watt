@@ -9,7 +9,7 @@
   import { place } from '../lib/place';
   import { recordMode } from '../lib/signals';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { align = 'right', onclose }: { align?: 'left' | 'right'; onclose: () => void } = $props();
 
   type Choice = { id: string; label: string; a: number; b: number };
   const endS = $derived((live.status?.buffer.end_idx ?? 0) * PERIOD);
@@ -51,7 +51,7 @@
   }
 </script>
 
-<div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="Save live data">
+<div class="popover menu" use:outside={onclose} use:place={align} role="dialog" aria-label="Save live data">
   {#if recording}
     <p class="muted">A session is recording, so this data is already being stored.</p>
   {:else if saved}

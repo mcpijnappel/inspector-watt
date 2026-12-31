@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The strip under the top bar while you look at a project that isn't the one on the bench, on every tab:
+  // The strip above the page while you look at a project that isn't the one on the bench, on every tab:
   // "You're looking at X. The bench has Y · board, powered." with a link back to Y (the same tab).
   import { bench } from '../lib/bench.svelte';
   import { projects } from '../lib/projectlist.svelte';

@@ -1,6 +1,6 @@
 <script lang="ts">
   // "Shut down the Pi?" / "Restart this computer?": the one confirmation for Settings → Health → This computer and the
-  // top bar's ⋯ menu. While a recording runs it names it and offers to stop it first; while firmware is flashing it
+  // menu's More. While a recording runs it names it and offers to stop it first; while firmware is flashing it
   // only says so; when the helper isn't set up on the computer it shows the one command that sets it up.
   import { api, type ComputerPower } from '../lib/api';
   import { hostPower } from '../lib/hostpower.svelte';

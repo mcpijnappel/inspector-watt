@@ -108,7 +108,7 @@
     </div>
     <div class="s-row">
       <div class="txt"><label for="bk-late">Warn when the last good backup is older than</label>
-        <span class="hint">A chip in the top bar, and a line in Settings → Health</span></div>
+        <span class="hint">A chip on every page, and a line in Settings → Health</span></div>
       <span class="input-unit n"><input id="bk-late" type="number" min="1" max="365" value={s.overdue_days} disabled={off} onchange={(e) => days(e, 'overdue_days', 1)} />days</span>
     </div>
     {#if error}<div class="s-banner" role="alert">{error}</div>{/if}
