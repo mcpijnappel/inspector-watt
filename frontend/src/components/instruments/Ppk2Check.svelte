@@ -2,6 +2,7 @@
   // One second of samples: they come in at the right rate, none lost. Doesn't touch the board's power.
   import { api } from '../../lib/api';
   import { fmtAmps } from '../../lib/format';
+  import { lostBetween } from '../../lib/lost';
   import { live } from '../../lib/live.svelte';
 
   let { onok }: { onok: () => void } = $props();
@@ -18,7 +19,7 @@
       const b = await api.status();
       if (!a.meter?.streaming || !b.meter) throw new Error("it isn't measuring");
       const end = b.buffer.end_idx;
-      const lost = b.meter.stream.lost - a.meter.stream.lost;
+      const lost = lostBetween(a.meter.stream, b.meter.stream);
       const n = b.meter.stream.samples - a.meter.stream.samples;
       const s = await api.rangeStats(end - 100_000, end);
       const rate = n / (b.time - a.time);

@@ -350,7 +350,9 @@ async def live_status() -> dict:
                          "provides": [x["kind"] if x["kind"] == x["id"] else f"{x['kind']}: {x['label']}" for x in i["provides"]]}
                         for i in await api.get("/api/instruments") if i.get("on_bench")],
         "meter": {"instrument": m.get("label"), "connected": m.get("connected"), "measuring": m.get("streaming"),
-                  "error": m.get("error"), "lost_samples": (m.get("stream") or {}).get("lost")} if m else None,
+                  "error": m.get("error"), "lost_samples": (m.get("stream") or {}).get("lost"),
+                  # someone reset the count on the website: it runs from then, not from when measuring started
+                  **({"lost_samples_since": iso(m["stream"]["lost_since"])} if (m.get("stream") or {}).get("lost_since") else {})} if m else None,
         "power": {"by": p.get("by"), "can_switch": p.get("can_switch"), "on": p.get("on"), "voltage_mv": p.get("voltage_mv"),
                   "limit_mv": p.get("max_mv"), "mode": p.get("mode"),
                   # after a dropout during a recording: why the board didn't get its power back, or what it will get

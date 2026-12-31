@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addCharge, asCycleRow, cycleRows, typeViews, typicalByDuration, typicalIndex } from '../src/lib/cycletypes.ts';
 import { fmtSpanMs } from '../src/lib/format.ts';
-import { hasCurrent, lateMeter, recordMode, recordsNoCurrent, recordsText, showsStrip } from '../src/lib/signals.ts';
+import { hasCurrent, lateMeter, nothingComesIn, recordMode, recordsNoCurrent, recordsText, showsStrip } from '../src/lib/signals.ts';
 
 const CUR = { kind: 'current', id: 'ppk2', label: 'PPK2' };
 const LOG = { kind: 'serial', id: 'uart', label: 'UART' };
@@ -35,6 +35,15 @@ test('bench A keeps its chart, also while the PPK2 is gone', () => {
   assert.deepEqual([ON, OFF, GONE].map((m) => recordMode(status(m))), ['current', 'current', 'offline']);
   assert.equal(recordMode(null), 'current'); // not known yet: as it was
   assert.equal(showsStrip(null), false);
+});
+
+test('nothing comes in: the board or measuring is off, or the meter is away', () => {
+  const on = (m, power, signals) => ({ ...status(m, signals), power: { on: power } });
+  assert.equal(nothingComesIn(on(ON, true)), false);
+  assert.equal(nothingComesIn(on(ON, null)), false); // not known: it may be on
+  for (const st of [on(ON, false), on(OFF, true), on(GONE, true)]) assert.equal(nothingComesIn(st), true);
+  // the log keeps coming: no meter on this bench, or a recording without current
+  for (const st of [on(null, false), on(GONE, false, [LOG]), null, undefined]) assert.equal(nothingComesIn(st), false);
 });
 
 test('benches C and D, and a recording without current', () => {

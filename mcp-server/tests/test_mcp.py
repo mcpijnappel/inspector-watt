@@ -295,6 +295,20 @@ def test_live_status_names_the_serial_logs(calls):
     assert r["usb"]["present"] is True and "uart" not in r
 
 
+def test_live_status_says_since_when_lost_samples_count(calls, monkeypatch):
+    assert "lost_samples_since" not in run(server.live_status())["meter"]
+    orig = Api.get
+
+    async def reset(self, path, **params):
+        r = await orig(self, path, **params)
+        if path == "/api/device/status":
+            r["meter"]["stream"] = {"lost": 3, "lost_since": 1000.0}
+        return r
+    monkeypatch.setattr(Api, "get", reset)
+    m = run(server.live_status())["meter"]
+    assert m["lost_samples"] == 3 and m["lost_samples_since"] == "1970-01-01T00:16:40.000+00:00"
+
+
 def test_bus_modules_come_from_the_manifests():
     assert modules.decodes_buses({"installed": True, "module": {"provides": [{"kind": "bus", "id": "i2c"}]}})
     assert not modules.decodes_buses({"installed": False, "module": {"provides": [{"kind": "bus", "id": "i2c"}]}})

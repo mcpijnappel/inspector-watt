@@ -5,7 +5,6 @@
   import { bench, VOLTS_KEY } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
   import { canSwitchOff, powerNote } from '../lib/instruments';
-  import { recordsNoCurrent } from '../lib/signals';
   import RecordMenu from './RecordMenu.svelte';
   import SaveMenu from './SaveMenu.svelte';
 
@@ -14,7 +13,6 @@
 
   const st = $derived(live.status);
   const p = $derived(st?.power);
-  const m = $derived(st?.meter);
   const session = $derived(st?.session?.active ? st.session.session : undefined);
   const on = $derived(p?.on);
   const maxV = $derived((p?.max_mv ?? 4200) / 1000);
@@ -54,27 +52,17 @@
   // Nothing comes in while the board is off or measuring is off: the live view is paused then, also when you
   // open the page or something else switches it off (idle timer, battery cutoff, another browser). It goes
   // back to live when power comes back, unless you paused it yourself.
-  let autoPaused = false;
   let prevIdle: boolean | null = null;
   $effect(() => {
     if (!p) return;
-    // without a current meter, or in a recording without current, there's only the log, and it keeps coming
-    const idle = m != null && !recordsNoCurrent(st) && (!m.connected || !m.streaming || p.on === false);
+    const idle = live.idle;
     if (idle === prevIdle) return;
     prevIdle = idle;
-    if (idle && !live.paused) {
-      live.pause();
-      autoPaused = true;
-    } else if (!idle && autoPaused) {
-      autoPaused = false;
-      if (live.paused) live.resume();
-    }
+    if (idle) live.pause('off');
+    else if (live.pausedBy === 'off') live.resume();
   });
-  function backToLive() {
-    offNotice = false;
-    autoPaused = false;
-    live.resume();
-  }
+  // Back to live, from here or from the chart
+  $effect(() => { if (!live.paused) offNotice = false; });
 
   const wantMv = $derived.by(() => {
     const v = parseFloat(volts.replace(',', '.'));
@@ -138,7 +126,7 @@
       else await api.power({ on: false });
     });
     if (ok) {
-      live.pause();
+      live.pause(live.idle ? 'off' : 'user');
       offNotice = true;
     }
   }
@@ -197,9 +185,9 @@
 
   <div class="group">
     {#if live.paused}
-      <button class="btn" type="button" onclick={backToLive}><span class="dot ok"></span>Back to live</button>
+      <button class="btn" type="button" onclick={() => live.resume()}><span class="dot ok"></span>Back to live</button>
     {:else}
-      <button class="btn ghost" type="button" onclick={() => { autoPaused = false; live.pause(); }}>
+      <button class="btn ghost" type="button" onclick={() => live.pause()}>
         <span class="dot" class:ok={live.wsOpen}></span>{live.wsOpen ? 'Live · Pause' : 'Connecting…'}
       </button>
     {/if}
@@ -239,7 +227,7 @@
       <span>Board off · live view paused.</span>
       <span class="spacer"></span>
       <button class="btn small ghost" type="button" disabled={busy} onclick={stopMeasuring}>Stop measuring too</button>
-      <button class="btn small ghost" type="button" onclick={backToLive}>Back to live</button>
+      <button class="btn small ghost" type="button" onclick={() => live.resume()}>Back to live</button>
       <button class="btn small ghost icon" type="button" aria-label="Close" onclick={() => (offNotice = false)}>×</button>
     </div>
   {:else if offReason}

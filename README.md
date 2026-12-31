@@ -166,6 +166,11 @@ The cards show the current now, the average of the visible window, a battery-lif
 samples. Drag across the chart to select a range; click a log line to put the cursor there. The log
 filter **W+** shows warnings and errors, **E** only errors.
 
+Dragging pauses the view. **Back to live** (above the chart, or in the control strip) goes on from now, and so does the
+selection's **×** or the Escape key. If you had pressed Pause yourself, zoomed in, or the board is off, × and Escape only
+clear the selection. **Reset** next to the lost count starts it again from now, for every browser: measuring simply runs
+on, and a recording keeps its own gaps.
+
 Not recording, but something interesting just happened? **Save...** stores the last 1, 2 or 5 minutes (or
 a selected range) as a session: the live buffer keeps the last 5 minutes at full resolution.
 
@@ -897,6 +902,7 @@ Without a current meter only `name`, `notes` and `max_duration_s` apply (with on
 | POST | `/power` `{"voltage_mv": 3700, "on": true}` | the board's power: set the voltage, switch it, or both (the voltage first; it must be set before the first on) |
 | PUT | `/bench` `{"id", "name", "max_mv"}` | the board on the bench and its voltage limit (set by the api) |
 | POST | `/meter/stream` `{"on": true}` | start/stop measuring (a recording goes on, with a gap) |
+| POST | `/meter/reset-lost` | count lost samples from now on (`stream.lost_since`); measuring and a recording go on, and a recording keeps its own gaps |
 | POST | `/meter/spike-filter` `{"on": true}` | filter for range-switch spikes |
 | GET | `/meter/metadata` | calibration table read from the PPK2 |
 | GET, PUT | `/settings` | idle power-off, spike filter |
