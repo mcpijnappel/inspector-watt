@@ -10,8 +10,8 @@ The tokens live in `frontend/src/app.css`. This file says what they mean and how
 
 - **Name:** Inspector Watt, the same as the public repo `mcpijnappel/inspector-watt`.
 - **Mark:** a magnifier with a current trace inside (`docs/img/logo.svg`). The ring and handle use the text colour,
-  and the trace uses the current colour. The mark stays as it is. Use the same SVG in the top bar and the favicon. Never put it in a box or a badge.
-- **Wordmark:** "Inspector Watt" in Space Grotesk 600, next to the mark. On phones the top bar shows only the mark.
+  and the trace uses the current colour. The mark stays as it is. Use the same SVG in the menu and the favicon. Never put it in a box or a badge.
+- **Wordmark:** "Inspector Watt" in Space Grotesk 600, next to the mark, where the brand introduces itself (README, the brand page). In the app the menu shows only the mark.
 - **The idea:** *current is the colour.* The interface is grey and neutral, so the eye goes to the trace first.
   One strong blue accent marks what you can click or have selected. Everything else is a status colour that only shows up when there is a state to show.
 
@@ -36,7 +36,7 @@ There are 15 colours to choose, plus 2 paired colours and 6 category colours. Da
 | Token | Means | Where | Dark | Light |
 |---|---|---|---|---|
 | `--bg` | Page background | Behind everything; inputs | `#0e0e10` | `#f7f7f8` |
-| `--panel` | Panels and the top bar | Cards, chart panels, popovers | `#161618` | `#ffffff` |
+| `--panel` | Panels and the frame | Cards, chart panels, popovers; the menu, the second column, the top row | `#161618` | `#ffffff` |
 | `--raised` | Raised surface | Default buttons, active tab or segment, hover | `#202023` | `#efeff1` |
 | `--line` | Borders and dividers | Panel edges, table rules; the chart grid is mixed from it | `#2f2f34` | `#dadade` |
 | `--text` | Main text and the logo ring | Headings, values | `#f2f2f0` | `#141416` |
@@ -205,8 +205,30 @@ Shared classes live in `app.css`. Use them before you write a new style.
 
 ## Layout
 
-- **Desktop:** the top bar, then the page. On Live and Session the log sits to the right of the chart. Wide pages stop at 1680 px.
-- **Phone (below 720 px):** one column. The log goes below the chart, the top bar shows only the mark, and chips wrap.
+The frame is three parts side by side: the **menu**, the **second column**, and the page. There is no bar across the top.
+
+- **Menu** (`components/frame/Menu.svelte`): 78 px, icons with their word, always there. The project's five tabs; at the bottom
+  Library, Settings and More (theme, system health, restart, shut down). The tab you're on is filled with the accent. Outside a
+  project the tabs lead to the one opened last.
+- **Second column** (`Column.svelte`): 252 px, from 1400 px on. The project's name on top (switching project and revision is behind
+  it). Next to a session it holds the project's sessions, with REC above them and the bench and its warnings at the bottom.
+  On Live it holds the controls in blocks: Board power, Recording, View, Bench. « folds it, and the browser remembers that.
+  - Below 1400 px, or folded: a Sessions button brings the list back, over the page when there's no room next to it. Live has its
+    controls in a strip above the chart.
+  - Every other page has no column: the width is for the page.
+- **Top row** (`TopRow.svelte`): only where there's no column. The project's name, REC with Stop, the bench and its warnings.
+  It stays in sight while the page scrolls.
+- **Always in sight:** while something records, REC with its time and Stop, on every page. Warnings (computer, backups, an
+  instrument that needs you, an agent in control) are chips, never hidden behind a menu.
+- **What you can do with a session** is in More next to its title. What isn't possible now is grey and says why.
+- **Phone (720 px and below):** the menu's five tabs are a bar at the bottom. On top the mark, the page's or session's name and REC
+  stay; a second row with the bench chip, ⋯ (Library, Settings and the rest of More) and the warnings scrolls away. One column:
+  the log goes below the chart, and chips wrap.
+- On Live and Session the log sits to the right of the chart when it fits. Wide pages stop at 1680 px.
+- **Sticky things** in a page start below `--topbar-h` (0 without a top row) and end above `--bottom-h` (0 except on a phone).
+- **Popups** (`use:place`) stay inside the window and never go behind the menu.
+- **Focus never gets lost:** folding or closing the column puts it on the button that does the opposite. Picking a session in the
+  list over the page puts it on the page.
 - **Theme:** follow the system dark/light setting. The user can pin dark or light with the theme button. Design every screen in both themes.
 - **The Live view is for a quick look.** The value of the app is analysing afterwards, so Session and Compare may be dense, but Live shows a few big things.
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Under the top bar, on every page: an agent (MCP) asks to control the hardware. Allow it for its session, or deny.
+  // Above the page, on every page: an agent (MCP) asks to control the hardware. Allow it for its session, or deny.
   import { agents, clientName } from '../lib/agents.svelte';
   import { live } from '../lib/live.svelte';
 
@@ -37,7 +37,7 @@
       <button class="btn small ghost" type="button" disabled={busy} onclick={() => answer(r.id, false)}>Deny</button>
     </div>
     <span class="faint small full">
-      Lasts until that agent session ends, at most {hours} h; revoke any time from the top bar. Claude Code still asks before every action.
+      Lasts until that agent session ends, at most {hours} h; revoke any time with the Agent control chip. Claude Code still asks before every action.
       The agent waits {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} more.
     </span>
   </div>

@@ -44,7 +44,7 @@
     return () => d.clear();
   });
 
-  /** The bar that stays on top of the page (TopBar sets it): no room for the glass there. */
+  /** The bar that stays on top of the page (TopRow sets it): no room for the glass there. */
   const topbar = () => parseFloat(document.documentElement.style.getPropertyValue('--topbar-h')) || 0;
 
   /** Draw at the next frame: by then the chart knows how far a selection is dragged. */

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Under the top bar, on every page: an urgent problem with the computer the tracker runs on (under-voltage now, the
-  // CPU at its heat limit, the disk margin reached). It stays until the problem is gone; the top bar's chip has more.
+  // Above the page, on every page: an urgent problem with the computer the tracker runs on (under-voltage now, the
+  // CPU at its heat limit, the disk margin reached). It stays until the problem is gone; its chip has more.
   import { computer } from '../lib/computer.svelte';
 
   const urgent = $derived(computer.warnings.filter((w) => w.level === 'urgent' && w.banner));

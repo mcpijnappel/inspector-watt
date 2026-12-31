@@ -81,7 +81,7 @@
       out.push({ k: 'Disk', v: NOT, state: 'off' });
     }
     if (!c.pi) out.push(...(power.length ? power : [{ k: 'Power', v: NOT, state: 'off' as State }]));
-    // the one Health line for backups: the warnings themselves are chips in the top bar
+    // the one Health line for backups: the warnings themselves are chips on every page
     const b = healthLine(c.backup);
     const bw = c.warnings.find((w) => w.id.startsWith('backup_'));
     out.push({ k: 'Backups', v: bw ? `${bw.title.toLowerCase()}` : b.text, state: bw ? 'warn' : b.state,
@@ -109,7 +109,7 @@
         </dd>
       {/each}
     </dl>
-    <!-- restart and shut down: the same confirmation as the top bar's ⋯ menu (PowerDialog) -->
+    <!-- restart and shut down: the same confirmation as the menu's More (PowerDialog) -->
     <div class="actions">
       {#if c.booted_at}<span class="since">Up since {upSince(c.booted_at)}</span>{/if}
       <span class="spacer"></span>

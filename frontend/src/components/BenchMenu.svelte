@@ -17,7 +17,7 @@
   import { scratchDialog } from '../lib/scratch.svelte';
   import { usb } from '../lib/usb.svelte';
 
-  let { onclose, list, onLive }: { onclose: () => void; list: Instrument[]; onLive: boolean } = $props();
+  let { onclose, list, onLive, align = 'right' }: { onclose: (e?: Event) => void; list: Instrument[]; onLive: boolean; align?: 'left' | 'right' } = $props();
 
   type Pick = { id: number; label: string };
   let view = $state<'main' | 'pick'>('main');
@@ -82,7 +82,7 @@
   }
 </script>
 
-<div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="On the bench">
+<div class="popover menu" use:outside={onclose} use:place={align} role="dialog" aria-label="On the bench">
   {#if view === 'pick'}
     <div class="sec row"><button class="btn small ghost" type="button" onclick={() => { view = 'main'; confirm = null; }} aria-label="Back">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg></button>Change board</div>

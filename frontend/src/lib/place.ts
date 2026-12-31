@@ -11,10 +11,11 @@ export type Place = 'left' | 'right' | Point;
 type Box = { left: number; right: number; top: number; bottom: number };
 type Size = { w: number; h: number };
 
-/** Where a popup of this size goes: under its anchor, or above it when there's more room there; never past an edge. */
-export function placed(anchor: Box, size: Size, win: Size, align: 'left' | 'right' = 'right', gap = GAP) {
+/** Where a popup of this size goes: under its anchor, or above it when there's more room there; never past an edge. One
+ *  that lines up right but doesn't fit between `from` (the menu's right edge) and there lines up left. */
+export function placed(anchor: Box, size: Size, win: Size, align: 'left' | 'right' = 'right', gap = GAP, from = MARGIN) {
   const w = Math.min(size.w, win.w - 2 * MARGIN);
-  const left = Math.max(MARGIN, Math.min(align === 'left' ? anchor.left : anchor.right - w, win.w - MARGIN - w));
+  const left = Math.max(MARGIN, Math.min(align === 'left' || anchor.right - w < from ? anchor.left : anchor.right - w, win.w - MARGIN - w));
   // an anchor scrolled out of the window counts as being at its edge
   const under = Math.max(MARGIN, Math.min(anchor.bottom + gap, win.h - MARGIN));
   const over = Math.max(MARGIN, Math.min(anchor.top - gap, win.h - MARGIN));
@@ -24,6 +25,9 @@ export function placed(anchor: Box, size: Size, win: Size, align: 'left' | 'righ
   const height = Math.min(size.h, above);
   return { left, top: over - height, width: w, height };
 }
+
+/** The frame's menu at the left (0 on a phone). */
+const menuWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w')) || 0;
 
 export function place(node: HTMLElement, how: Place = 'right') {
   const anchor = (node.offsetParent ?? node.parentElement) as HTMLElement | null;
@@ -40,7 +44,7 @@ export function place(node: HTMLElement, how: Place = 'right') {
     const win = { w: document.documentElement.clientWidth, h: window.innerHeight };
     const to = typeof how === 'object'
       ? placed({ left: how.x, right: how.x, top: how.y, bottom: how.y }, size, win, 'left', 0)
-      : placed(anchor!.getBoundingClientRect(), size, win, how);
+      : placed(anchor!.getBoundingClientRect(), size, win, how, GAP, MARGIN + menuWidth());
     // r.left and r.top are 0, unless something around the popup holds fixed boxes (a container or a transform)
     s.left = `${to.left - r.left}px`;
     s.top = `${to.top - r.top}px`;

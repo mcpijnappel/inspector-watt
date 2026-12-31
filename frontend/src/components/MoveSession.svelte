@@ -5,6 +5,7 @@
   // was recorded stays in its settings. Not while it records. Afterwards the session opens in its new project.
   import { api, type Project, type SessionDetail } from '../lib/api';
   import { projects } from '../lib/projectlist.svelte';
+  import { sessionList } from '../lib/sessionlist.svelte';
   import { sessionHref } from '../lib/router.svelte';
 
   let { session, onclose }: { session: SessionDetail; onclose: () => void } = $props();
@@ -55,6 +56,7 @@
     try {
       const s = await api.moveSession(s0.id, { project_id: pid, revision_id: rid, controller_id: cid });
       projects.refresh();
+      void sessionList.load();
       onclose();
       location.hash = sessionHref(s);
     } catch (err) {

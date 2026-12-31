@@ -913,7 +913,7 @@ export type ComputerWarning = {
     | 'backup_overdue' | 'backup_share' | 'backup_full' | 'backup_failed';
   level: 'warning' | 'urgent';
   chip: string; title: string; detail: string; todo: string;
-  /** Urgent ones: the bold start of the banner under the top bar. */
+  /** Urgent ones: the bold start of the banner above the page. */
   banner: string | null;
   /** Unix time that ends the title ("… since 14:02"). */
   since: number | null;

@@ -51,7 +51,7 @@ test('whatever closes on Escape can be seen to be open (OVERLAYS)', () => {
     const text = readFileSync(new URL(f, root), 'utf8');
     if (!/'Escape'|use:outside/.test(text)) continue;
     seen++;
-    assert.match(text, /class="popover|role="(alert)?dialog"|role="listbox"/, f);
+    assert.match(text, /class="popover|role=("|\{\w+ \? ')(alert)?dialog|role="listbox"/, f);
   }
   assert.ok(seen > 5);
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Under the top bar, on every page: a firmware upload that needs an answer (a recording is running, or it's for
+  // Above the page, on every page: a firmware upload that needs an answer (a recording is running, or it's for
   // another board than the one on the bench: switch the bench?), one that is flashing, and how it ended. Uploads come
   // from PlatformIO on another machine; each board's upload token says which board one is for.
   import { api, type FlashChoice, type FlashJob } from '../lib/api';

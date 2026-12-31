@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Under the top bar, on every page: an agent (MCP) asks to delete recorded sessions. It names each one; nothing goes
+  // Above the page, on every page: an agent (MCP) asks to delete recorded sessions. It names each one; nothing goes
   // until you press Delete, and that yes is for this list only. Afterwards one line says what went.
   import { agents, clientName } from '../lib/agents.svelte';
   import { api, type AgentDeletion } from '../lib/api';

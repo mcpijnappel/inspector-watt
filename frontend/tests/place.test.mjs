@@ -13,7 +13,7 @@ test('room enough: under the anchor, on the side asked for', () => {
 });
 
 test('the ⋯ menu wrapped to the left edge opens inside the window', () => {
-  assert.equal(placed(at(24, 40), { w: 220, h: 200 }, WIN).left, MARGIN);
+  assert.equal(placed(at(24, 40), { w: 220, h: 200 }, WIN).left, 24); // no room to line up right: left, at its button
 });
 
 test('low in the window: above the anchor, and it scrolls when neither side has the room', () => {
@@ -48,4 +48,11 @@ test('every popover uses it', () => {
     }
   }
   assert.ok(found >= 11, `only ${found} popovers found: does the search still match them?`);
+});
+
+test('no room to line up right (the menu is in the way): it lines up left', () => {
+  const chip = { left: 94, right: 210, top: 50, bottom: 84 };
+  assert.equal(placed(chip, { w: 400, h: 300 }, { w: 1000, h: 800 }, 'right', 6, 82).left, 94);
+  assert.equal(placed({ ...chip, left: 500, right: 616 }, { w: 400, h: 300 }, { w: 1000, h: 800 }, 'right', 6, 82).left, 216);
+  assert.equal(placed(chip, { w: 340, h: 300 }, { w: 360, h: 800 }).left, 12); // a phone: from edge to edge
 });

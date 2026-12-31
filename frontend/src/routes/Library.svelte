@@ -31,12 +31,12 @@
   <nav class="ltabs" aria-label="Library">
     {#each TABS as t (t.id)}<a href="#/library/{t.id}" aria-current={current === t.id ? 'page' : undefined}>{t.label}</a>{/each}
   </nav>
-  <main class="settings">
+  <div class="body settings">
     {#if current === 'chips'}{#if chips}<ChipsTab />{/if}
     {:else if current === 'phase-profiles'}<ProfilesTab />
     {:else if current === 'batteries'}<BatteriesTab />
     {:else}<ControllersTab />{/if}
-  </main>
+  </div>
   {#if current === 'controllers'}<p class="muted small">Your real boards are in their projects, on the Hardware tab: <a href="#/projects">All projects</a>.</p>{/if}
 </div>
 
@@ -50,7 +50,7 @@
   .ltabs a { display: inline-flex; align-items: center; min-height: 36px; border-bottom: 2px solid transparent; color: var(--muted); font-size: var(--fs-body); text-decoration: none; white-space: nowrap; }
   .ltabs a:hover { color: var(--text); }
   .ltabs a[aria-current='page'] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
-  main { min-width: 0; }
+  .body { min-width: 0; }
   @media (pointer: coarse) { .ltabs a { min-height: 44px; } }
   @media (max-width: 720px) { .page { padding: 12px; } .ltabs { gap: 4px 12px; } }
 </style>

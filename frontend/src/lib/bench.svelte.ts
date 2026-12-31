@@ -1,4 +1,4 @@
-// The board on the bench (a project's controller) and the bench menu's choices. Shared by the top bar, Live, Record,
+// The board on the bench (a project's controller) and the bench menu's choices. Shared by the frame, Live, Record,
 // the Bus panel and the Projects pages.
 import { api, type Bench, type BenchChoice } from './api';
 import { powerWords } from './instruments';
@@ -32,7 +32,7 @@ class BenchStore {
     this.loaded = true;
   }
 
-  /** Load once (the top bar does this at start); errors are left to whoever shows them. */
+  /** Load once (the frame does this at start); errors are left to whoever shows them. */
   ensure() {
     if (!this.loaded) this.load().catch(() => {});
   }
