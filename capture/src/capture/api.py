@@ -384,6 +384,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         device_call(svc.meter.start_stream if body.on else svc.meter.stop_stream)
         return svc.meter.status()
 
+    @app.post("/meter/reset-lost")
+    def reset_lost():
+        """Count the lost samples (and gaps, reconnects, …) from now on, while measuring and recording simply go on."""
+        device_call(svc.meter.reset_losses)
+        return svc.meter.status()
+
     @app.post("/meter/spike-filter")
     def set_spike_filter(body: OnOffIn):
         svc.meter.set_spike_filter(body.on)

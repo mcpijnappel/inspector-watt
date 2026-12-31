@@ -4,6 +4,7 @@
   import { api, type Health } from '../../lib/api';
   import { devPath, fmtBytes, fmtClock, fmtDuration, fmtSpan } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
+  import { sinceText } from '../../lib/lost';
   import ModulesHealth from './ModulesHealth.svelte';
   import ResourcesPanel from './ResourcesPanel.svelte';
   import SectionHead from './SectionHead.svelte';
@@ -81,7 +82,7 @@
         ['Connected', m.connected ? 'yes' : `no${m.error ? ` (${m.error})` : ''}`, m.connected ? 'ok' : 'bad'],
         ['Measuring', m.streaming ? 'yes' : 'no', m.streaming ? 'ok' : 'warn'],
         ['Sample rate', s?.rate_sps ? `${n(s.rate_sps / 1000, 2)} kS/s of ${n((s.nominal_rate_sps ?? 100000) / 1000)}` : '–'],
-        ['Lost samples', `${n(s?.lost)} of ${n(s?.samples)}`, s?.lost ? 'warn' : 'ok'],
+        ['Lost samples', `${n(s?.lost)} ${sinceText(s) || `of ${n(s?.samples)}`}`, s?.lost ? 'warn' : 'ok'],
         ['Gaps · corrupt · dropped', `${n(s?.gaps)} · ${n(s?.corrupt)} · ${s?.dropped_bytes ? fmtBytes(s.dropped_bytes) : '0'}`, s?.gaps || s?.corrupt ? 'warn' : ''],
         ['Not read in time', s?.missed ? `${fmtSpan(s.missed / (s.nominal_rate_sps ?? 100000))} in ${n(s.missed_gaps)} ${s.missed_gaps === 1 ? 'gap' : 'gaps'}` : 'none', s?.missed ? 'warn' : ''],
         ['Reconnects · stalls', `${n(s?.reconnects)} · ${n(s?.stalls)}`, s?.reconnects || s?.stalls ? 'warn' : ''],

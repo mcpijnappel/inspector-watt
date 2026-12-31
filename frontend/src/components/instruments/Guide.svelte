@@ -6,6 +6,7 @@
   import { bus } from '../../lib/bus.svelte';
   import { fmtBytes, fmtClock } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
+  import { sinceText } from '../../lib/lost';
   import { guideHref, setup } from '../../lib/setup.svelte';
   import AccessStep from './AccessStep.svelte';
   import AnalyzerCheck from './AnalyzerCheck.svelte';
@@ -83,7 +84,7 @@
     if (id === 'ppk2')
       return [state, ['Mode', st?.power.mode === 'source' ? 'powers the board' : st?.power.mode ?? '–'],
         ['Rate', stream?.rate_sps && st?.meter?.streaming ? `${Math.round(stream.rate_sps / 1000)} kS/s` : '–'],
-        ['Lost samples', stream ? String(stream.lost) : '–'],
+        ['Lost samples', stream ? `${stream.lost} ${sinceText(stream)}`.trim() : '–'],
         ['Clock', stream?.clock_drift_ppm != null ? `${stream.clock_drift_ppm.toFixed(1)} ppm` : '–']];
     if (id === 'uart')
       return [state, found, port, ['Speed', u ? `${u.baud} baud` : '–'], ['Received', !u ? '–' : u.bytes_read < 1000 ? `${u.bytes_read} B` : fmtBytes(u.bytes_read)],

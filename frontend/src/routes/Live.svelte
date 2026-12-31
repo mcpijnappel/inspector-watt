@@ -22,6 +22,8 @@
   import { otherColor } from '../lib/palette';
   import { hasCurrent, lateMeter, recordsNoCurrent } from '../lib/signals';
   import { gapSpans } from '../lib/loggaps';
+  import { sinceText } from '../lib/lost';
+  import { afterClear, escapesSelection, OVERLAYS } from '../lib/pause';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
   import { decimals, fromWindow, type Loader } from '../lib/lens';
   import { magnifier } from '../lib/magnifier.svelte';
@@ -181,6 +183,7 @@
     const w = live.wallOf(s);
     return w == null ? `${s.toFixed(3)} s` : fmtClock(w);
   };
+  const clearLabel = $derived(afterClear(live.pausedBy, live.idle) ? 'Clear selection' : 'Clear selection, back to live');
   const viewText = $derived(live.view ? `${clock(live.view.a)} – ${clock(live.view.b)} (${fmtSpanLocal(live.view.b - live.view.a)})` : '');
 
   function fmtSpanLocal(s: number): string {
@@ -198,6 +201,27 @@
     } catch (e) {
       actionError = (e as Error).message;
     }
+  }
+
+  /** Count lost samples from now on; measuring and a recording go on. */
+  let resetting = $state(false);
+  let lostEl = $state<HTMLElement>();
+  async function resetLost() {
+    actionError = '';
+    resetting = true;
+    try {
+      const meter = await api.resetLost();
+      if (live.status) live.status = { ...live.status, meter };
+      lostEl?.focus({ preventScroll: true }); // the button goes away
+    } catch (e) {
+      actionError = (e as Error).message;
+    } finally {
+      resetting = false;
+    }
+  }
+
+  function onEscape(e: KeyboardEvent) {
+    if (live.selection && escapesSelection(e, e.target as HTMLElement | null, document.querySelector(OVERLAYS) != null)) live.dismissSelection();
   }
 
   async function oneCycle() {
@@ -236,6 +260,8 @@
   $effect(() => bus.watch());
   const busPanel = $derived(bus.analyzer != null && bus.analyzer.values?.enabled !== false);
 </script>
+
+<svelte:window onkeydowncapture={onEscape} />
 
 <div class="page">
   {#if live.statusError}
@@ -288,7 +314,12 @@
     </div>
     <div class="kpi">
       <div class="label">Data</div>
-      <div class="value">{m ? `${m.stream.lost} lost` : '–'}</div>
+      <div class="lostrow">
+        <div class="value" tabindex="-1" bind:this={lostEl}>{m ? `${m.stream.lost} lost` : '–'}</div>
+        {#if m?.stream.lost}<button class="reset" type="button" aria-label="Reset the lost count" disabled={resetting}
+          title="Count lost samples from now on. Measuring goes on, and a recording keeps its own gaps." onclick={resetLost}>Reset</button>{/if}
+      </div>
+      {#if sinceText(m?.stream)}<div class="sub" role="status">{sinceText(m?.stream)}</div>{/if}
       <div class="sub">{m?.stream.rate_sps ? `${(m.stream.rate_sps / 1000).toFixed(1)} kS/s` : 'no stream'}{m?.stream.clock_drift_ppm != null ? ` · clock ${m.stream.clock_drift_ppm.toFixed(1)} ppm` : ''}</div>
     </div>
   </section>{/if}
@@ -413,6 +444,7 @@
   {#if live.paused}
     <div class="sub-bar">
       <span><strong>Paused</strong> · {viewText}{live.loading ? ' · loading…' : ''}</span>
+      <button class="btn small" type="button" onclick={() => live.resume()}><span class="dot ok"></span>Back to live</button>
       <span class="faint">Drag across the {strip ? 'timeline' : 'chart'} to select · the live buffer keeps the last 5 minutes</span>
     </div>
   {/if}
@@ -421,7 +453,7 @@
 {#snippet selButtons()}
   <button class="btn small" type="button" onclick={() => live.selection && live.zoomTo(live.selection)}>Zoom in</button>
   <button class="btn small ghost" type="button" onclick={() => (saveOpen = true)}>Save…</button>
-  <button class="btn small ghost icon" type="button" aria-label="Clear selection" onclick={() => live.clearSelection()}>×</button>
+  <button class="btn small ghost icon" type="button" aria-label={clearLabel} title="{clearLabel} (Esc)" onclick={() => live.dismissSelection()}>×</button>
 {/snippet}
 
 {#snippet resetLine()}
@@ -446,6 +478,11 @@
 <style>
   .seg button.off { font-style: italic; }
   .badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--warn); }
+  .lostrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  .lostrow .value { outline: none; }
+  .reset { border: 0; background: none; padding: 4px; margin: -4px; color: var(--accent); cursor: pointer; font-size: var(--fs-small); font-weight: 500; }
+  .reset:hover { text-decoration: underline; }
+  .reset:disabled { opacity: 0.55; cursor: default; }
   .sub.bad { color: var(--rec); display: block; text-decoration: none; }
   a.sub.bad:hover { text-decoration: underline; }
   .page { max-width: 1680px; margin: 0 auto; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 16px; }
@@ -479,7 +516,10 @@
   /* As tall as the chart (and the Bus panel under it), never taller: its lines scroll */
   .logwrap { flex: 1 1 380px; min-width: 0; display: flex; min-height: 600px; contain: size; }
   .logwrap > :global(*) { flex: 1 1 0; }
-  @media (pointer: coarse) { .toggle { min-height: 44px; } }
+  @media (pointer: coarse) {
+    .toggle { min-height: 44px; }
+    .reset { padding: 14px 12px; margin: -14px -12px; } /* a finger's size, without a taller tile */
+  }
   :global(.u-select) { background: var(--sel) !important; box-shadow: inset 1px 0 0 var(--accent), inset -1px 0 0 var(--accent); }
   @media (max-width: 720px) {
     .page { padding: 12px; gap: 12px; }
