@@ -380,6 +380,10 @@ class PPK2Meter(Meter):
             self.streaming = False
             self.box.timeline.meter_stopped(MEASURING_OFF)
 
+    def reset_losses(self) -> None:
+        with self.box.lock:  # not while a start replaces the counters, or a reconnect adds its gap
+            self.stats.reset_losses()
+
     def metadata(self) -> dict:
         cal = self.box.calibration
         if cal is None:

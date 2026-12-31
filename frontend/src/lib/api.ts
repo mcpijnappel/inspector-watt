@@ -47,6 +47,8 @@ export type MeterStatus = {
     /** Samples the meter never sent (it dropped them: the PC didn't read them in time); their time is a gap. */
     missed?: number;
     missed_gaps?: number;
+    /** When someone reset the lost count (unix s): lost, gaps, missed, … count from then. null: from when measuring started. */
+    lost_since?: number | null;
   };
 };
 
@@ -1142,6 +1144,8 @@ export const api = {
   instruments: () => req<InstrumentInfo[]>('GET', '/api/instruments'),
   /** The board's power: its voltage, on or off, or both (the voltage is set first). */
   power: (change: { voltage_mv?: number; on?: boolean }) => req<PowerStatus>('POST', '/api/device/power', change),
+  /** Count lost samples from now on; measuring and a recording go on. */
+  resetLost: () => req<MeterStatus>('POST', '/api/device/meter/reset-lost'),
   setStream: (on: boolean) => req<MeterStatus>('POST', '/api/device/meter/stream', { on }),
   chemistries: () => req<Chemistry[]>('GET', '/api/device/battery/chemistries'),
   setBaud: (source: string, baud: number) => req<SerialPortStatus>('PUT', `/api/device/sources/${source}/config`, { baud }),

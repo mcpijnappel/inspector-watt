@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .instruments import DeviceError
 
 NO_METER = "there is no current meter on this bench"
+# What a reset of the lost count sets to zero: whatever counts samples that went missing, and why. Not what the rate, the
+# measuring time or the decoder's load come from.
+LOSSES = ("lost", "gaps", "corrupt", "dropped_bytes", "reconnects", "stalls", "errors", "missed", "missed_gaps")
 
 
 @dataclass
@@ -32,9 +35,19 @@ class StreamStats:
     bytes_read: int = 0
     decode_s: float = 0.0
     started_mono: float | None = None
+    # The lost count was reset: when (unix time), and what the counters were then. They themselves only go up: the reader
+    # thread adds to them without a lock, so setting them to zero could lose what it adds at that moment.
+    lost_since: float | None = None
+    zero: dict = field(default_factory=dict)
+
+    def reset_losses(self) -> None:
+        self.zero = {k: getattr(self, k) for k in LOSSES}
+        self.lost_since = time.time()
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in self.__dict__.items() if k != "started_mono"}
+        """The losses since the last reset (lost_since; None: since measuring started)."""
+        zero = self.zero
+        return {k: v - zero.get(k, 0) if k in LOSSES else v for k, v in self.__dict__.items() if k not in ("started_mono", "zero")}
 
 
 class RateMeter:
@@ -89,6 +102,10 @@ class Meter:
 
     def want_stream(self) -> None:
         """Measure as soon as the meter is there (a recording waits for it)."""
+
+    def reset_losses(self) -> None:
+        """Count the lost samples from now on. Nothing else changes: not the stream, the timeline or a recording."""
+        raise DeviceError(NO_METER)
 
     def set_spike_filter(self, on: bool) -> None:
         self.spike_filter = on

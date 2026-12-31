@@ -9,7 +9,8 @@
 // moment from the capture service's RAM buffer (the last 5 minutes).
 
 import { api, type BufferWindow, type InstrumentInfo, type LogLine, type RangeStats, type Status } from './api';
-import { showsStrip } from './signals';
+import { afterClear, afterLook, type PauseCause } from './pause';
+import { nothingComesIn, showsStrip } from './signals';
 import { loadSmooth, MARGIN_S, saveSmooth } from './smooth';
 
 export const PERIOD = 1e-5;
@@ -49,6 +50,10 @@ class LiveStore {
   logs = $state.raw<Record<string, LiveLine[]>>({});
 
   paused = $state(false);
+  /** Why it's paused (lib/pause.ts); null while following. */
+  pausedBy = $state<PauseCause | null>(null);
+  /** Nothing comes in: the board or measuring is off. */
+  idle = $derived(nothingComesIn(this.status));
   /** The range shown while paused (stream seconds). */
   view = $state<Range | null>(null);
   zoomDepth = $state(0);
@@ -77,6 +82,8 @@ class LiveStore {
   private statusTimer: ReturnType<typeof setInterval> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private started = false;
+  /** Back to live, but the arrays still have the paused view: nothing for the magnifier to hold. */
+  private stale = false;
 
   /** The main log's recent lines. */
   get lines(): LiveLine[] {
@@ -151,7 +158,7 @@ class LiveStore {
 
   /** Keep the chart as it is while someone looks closely. Nothing else stops. */
   hold() {
-    if (this.paused || this.held || !this.x.length) return;
+    if (this.paused || this.held || this.stale || !this.x.length) return;
     // a version of its own: the chart takes these arrays, not the ones that go on
     this.held = { x: this.x.slice(), mn: this.mn.slice(), mx: this.mx.slice(), avg: this.avg.slice(), version: this.version + 0.5 };
   }
@@ -162,9 +169,10 @@ class LiveStore {
     this.version++;
   }
 
-  pause() {
+  pause(by: PauseCause = 'user') {
     if (this.paused) return;
     this.paused = true;
+    this.pausedBy = by;
     if (this.held) {
       // what's on the screen, not what came in behind it
       ({ x: this.x, mn: this.mn, mx: this.mx, avg: this.avg } = this.held);
@@ -190,6 +198,8 @@ class LiveStore {
 
   resume() {
     this.paused = false;
+    this.pausedBy = null;
+    this.stale = true;
     this.view = null;
     this.zoomStack = [];
     this.zoomDepth = 0;
@@ -200,6 +210,7 @@ class LiveStore {
   zoomTo(r: Range) {
     if (r.b - r.a < 20 * PERIOD) r = { a: (r.a + r.b) / 2 - 10 * PERIOD, b: (r.a + r.b) / 2 + 10 * PERIOD };
     this.pause();
+    this.pausedBy = afterLook(this.pausedBy);
     if (this.view) this.zoomStack.push({ ...this.view });
     this.zoomDepth = this.zoomStack.length;
     this.clearSelection();
@@ -222,6 +233,7 @@ class LiveStore {
     this.loading = true;
     try {
       const w = await api.window(idx(a), idx(r.b), POINTS);
+      if (!this.paused) return; // back to live meanwhile
       this.view = { a, b: r.b };
       this.x = [];
       this.mn = [];
@@ -238,7 +250,7 @@ class LiveStore {
 
   // selection ----------------------------------------------------------------------------------------------
   async select(r: Range) {
-    this.pause();
+    this.pause('select');
     this.selection = r;
     this.selStats = null;
     const token = ++this.selToken; // $state wraps r in a proxy, so compare tokens, not objects
@@ -248,6 +260,14 @@ class LiveStore {
     } catch (e) {
       this.message = (e as Error).message;
     }
+  }
+
+  /** The selection's × and Escape: back to live too, when only the selection paused it. */
+  dismissSelection() {
+    const next = afterClear(this.pausedBy, this.idle);
+    if (this.paused && !next) return this.resume();
+    this.clearSelection();
+    this.pausedBy = next;
   }
 
   clearSelection() {
@@ -290,8 +310,10 @@ class LiveStore {
   fitCycle(start: number, period: number) {
     // starting just before its wake
     const a = start - Math.min(1, period * 0.02);
-    if (this.paused) void this.loadView({ a, b: a + period });
-    else {
+    if (this.paused) {
+      this.pausedBy = afterLook(this.pausedBy);
+      void this.loadView({ a, b: a + period });
+    } else {
       this.windowS = Math.ceil(period * 1.02);
       this.held = null;
       saveWindow(this.windowS);
@@ -309,6 +331,7 @@ class LiveStore {
   }
 
   private clear() {
+    this.stale = false;
     this.x = [];
     this.mn = [];
     this.mx = [];

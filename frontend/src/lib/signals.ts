@@ -28,6 +28,11 @@ export const showsStrip = (st: Status | null | undefined): boolean =>
 export const lateMeter = (st: Status | null | undefined): MeterStatus | null =>
   st?.meter?.connected && recordsNoCurrent(st) ? st.meter : null;
 
+/** Nothing comes in: the meter is away or doesn't measure, or the board is off. Without a current meter, or in a
+ *  recording without current, there's only the log, and it keeps coming. */
+export const nothingComesIn = (st: Status | null | undefined): boolean =>
+  st?.meter != null && !recordsNoCurrent(st) && (!st.meter.connected || !st.meter.streaming || st.power?.on === false);
+
 /** What the Record menu can start: with current, without (no meter on this bench), or without after a warning. */
 export const recordMode = (st: Status | null | undefined): 'current' | 'none' | 'offline' =>
   st == null || st.meter?.connected ? 'current' : st.meter == null ? 'none' : 'offline';
