@@ -51,7 +51,7 @@
         {/each}
       </div>
     </nav>
-    <main class="content settings">
+    <div class="content settings">
       {#if current === 'firmware'}<FirmwareSection />
       {:else if current === 'instruments'}<InstrumentsSection {item} />
       {:else if current === 'modules'}<ModulesSection />
@@ -60,7 +60,7 @@
       {:else if current === 'agents'}<AgentsSection />
       {:else if current === 'health'}<HealthSection />
       {:else}<MeasurementSection />{/if}
-    </main>
+    </div>
   </div>
 </div>
 
@@ -68,7 +68,7 @@
   .page { max-width: 1400px; margin: 0 auto; padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
   h1 { margin: 0; font-size: var(--fs-title); }
   .layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
-  nav { position: sticky; top: 76px; }
+  nav { position: sticky; top: calc(var(--topbar-h) + 16px); }
   .wide { padding: 8px; border-radius: var(--r-panel); }
   h2 { margin: 0; padding: 8px 12px 4px; font-size: var(--fs-caption); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
   ul + h2 { padding-top: 16px; }

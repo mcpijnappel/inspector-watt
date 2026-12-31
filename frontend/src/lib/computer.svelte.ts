@@ -1,5 +1,5 @@
 // The computer the tracker runs on (GET /api/health/computer): its readings and the warnings a person has to act on
-// (power, heat, a slowed CPU, disk). Polled every 5 s while the app is open: the top bar shows the warnings on every page.
+// (power, heat, a slowed CPU, disk). Polled every 5 s while the app is open: chips show the warnings on every page.
 
 import { api, type Computer } from './api';
 

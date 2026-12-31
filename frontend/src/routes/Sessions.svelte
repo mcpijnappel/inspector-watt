@@ -12,10 +12,11 @@
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { hasCurrent } from '../lib/signals';
+  import { sessionList } from '../lib/sessionlist.svelte';
   import { compareHref, router, sessionHref } from '../lib/router.svelte';
 
-  let sessions = $state<SessionSummary[]>([]);
-  let loaded = $state(false);
+  const sessions = $derived(sessionList.all);
+  const loaded = $derived(sessionList.loaded);
   let error = $state('');
   let query = $state('');
   let kind = $state<'all' | 'detail' | 'soak'>('all');
@@ -42,22 +43,8 @@
   let confirmDelete = $state<number | null>(null);
   let importing = $state(false);
 
-  async function load() {
-    try {
-      sessions = await api.sessions();
-      error = '';
-    } catch (e) {
-      error = (e as Error).message;
-    } finally {
-      loaded = true;
-    }
-  }
-
-  $effect(() => {
-    void load();
-    const t = setInterval(() => void load(), 5000); // running sessions grow
-    return () => clearInterval(t);
-  });
+  const load = sessionList.load;
+  $effect(() => sessionList.use(true)); // running sessions grow
   $effect(() => archive.watch(() => void load())); // an archive step finished: its mark changes
 
   const shown = $derived(
@@ -161,7 +148,7 @@
 
   {#if importing}<ImportSession onclose={() => (importing = false)} ondone={() => void load()} />{/if}
 
-  {#if error}<div class="banner bad">{error}</div>{/if}
+  {#if error || sessionList.error}<div class="banner bad">{error || sessionList.error}</div>{/if}
 
   <div class="panel tablewrap">
     <table>
@@ -327,9 +314,7 @@
   :global(.btn.danger) { background: var(--rec-strong); border-color: var(--rec-strong); color: #fff; }
   .empty { text-align: center; color: var(--faint); padding: 28px; }
   .foot { font-size: var(--fs-small); }
-  .bar { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 16px; box-shadow: var(--shadow); }
+  .bar { position: sticky; bottom: calc(var(--bottom-h) + 12px); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 16px; box-shadow: var(--shadow); }
   .bar .muted { font-size: var(--fs-body); }
-  /* phone: above the bottom tab bar */
-  @media (max-width: 720px) { .bar { bottom: 72px; } }
   .binnote { display: block; font-size: var(--fs-small); color: var(--muted); white-space: normal; max-width: 260px; }
 </style>

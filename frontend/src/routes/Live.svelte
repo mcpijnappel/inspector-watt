@@ -25,6 +25,7 @@
   import { sinceText } from '../lib/lost';
   import { afterClear, escapesSelection, OVERLAYS } from '../lib/pause';
   import { indexAt, live, meanFrom, PERIOD, type LiveLine } from '../lib/live.svelte';
+  import { frame } from '../lib/frame.svelte';
   import { decimals, fromWindow, type Loader } from '../lib/lens';
   import { magnifier } from '../lib/magnifier.svelte';
   import { usb } from '../lib/usb.svelte';
@@ -36,7 +37,6 @@
   let showBand = $state(true);
   let showAvg = $state(true);
   let selected = $state<LiveLine | null>(null);
-  let saveOpen = $state(false);
   let actionError = $state('');
   let wakeThresholdA = $state(5e-3);
 
@@ -276,7 +276,7 @@
   {#if actionError}<div class="banner bad">{actionError}</div>{/if}
   {#if busPanel}<WireWarnings later /><ClipMoves />{/if}
 
-  <ControlStrip bind:saveOpen />
+  {#if !frame.shown.column}<ControlStrip />{/if}
 
   {#if strip}
   <section class="kpis" aria-label="Summary">
@@ -452,7 +452,7 @@
 
 {#snippet selButtons()}
   <button class="btn small" type="button" onclick={() => live.selection && live.zoomTo(live.selection)}>Zoom in</button>
-  <button class="btn small ghost" type="button" onclick={() => (saveOpen = true)}>Save…</button>
+  <button class="btn small ghost" type="button" onclick={() => (frame.saveOpen = true)}>Save…</button>
   <button class="btn small ghost icon" type="button" aria-label={clearLabel} title="{clearLabel} (Esc)" onclick={() => live.dismissSelection()}>×</button>
 {/snippet}
 

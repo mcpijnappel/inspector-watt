@@ -285,9 +285,9 @@
   .scope .linkbtn { font-size: var(--fs-small); }
   .confirm { padding: 8px 16px; border-bottom: 1px solid var(--line); }
   .intro { margin: 0; padding: 12px 16px 0; font-size: var(--fs-small); color: var(--muted); }
-  .foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); border-radius: 0 0 var(--r-popover) var(--r-popover); font-size: var(--fs-body); }
+  .foot { position: sticky; bottom: var(--bottom-h); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); border-radius: 0 0 var(--r-popover) var(--r-popover); font-size: var(--fs-body); }
   .unsaved { color: var(--warn); }
-  .log { position: sticky; top: 80px; display: flex; flex-direction: column; gap: 8px; min-width: 0; height: calc(100vh - 190px); min-height: 420px; }
+  .log { position: sticky; top: calc(var(--topbar-h) + 16px); display: flex; flex-direction: column; gap: 8px; min-width: 0; height: calc(100vh - 190px); min-height: 420px; }
   .log > :global(.log) { flex: 1 1 0; }
   .pick { min-height: 32px; width: auto; max-width: 220px; font-size: var(--fs-small); }
   .linebar { display: flex; align-items: center; gap: 8px; min-height: 32px; }
@@ -300,6 +300,5 @@
     .log { position: static; height: auto; min-height: 0; }
     .log > :global(.log) { flex: none; height: 420px; }
   }
-  @media (max-width: 720px) { .foot { bottom: 64px; } }
   @media (pointer: coarse) { .scope .linkbtn { min-height: 44px; } }
 </style>

@@ -13,7 +13,7 @@
   import { recordMode, recordsText } from '../lib/signals';
   import WireWarnings from './WireWarnings.svelte';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { align = 'right', onclose }: { align?: 'left' | 'right'; onclose: () => void } = $props();
 
   const DEFAULTS: SessionForm = {
     name: '', kind: 'detail', notes: '', voltage_mv: 3700, dut_power: true, wake_threshold_ua: 5000,
@@ -189,7 +189,7 @@
   );
 </script>
 
-<div class="popover menu" use:outside={onclose} use:place role="dialog" aria-label="Start recording">
+<div class="popover menu" use:outside={onclose} use:place={align} role="dialog" aria-label="Start recording">
   {#if mode !== 'current'}
   <div class="top">
     <WireWarnings />

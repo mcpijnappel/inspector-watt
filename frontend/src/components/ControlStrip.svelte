@@ -1,15 +1,19 @@
 <script lang="ts">
-  // The live page's controls in one place: Board power + voltage (or what powers it, when nothing here does), live/pause, record, save.
+  // Live's controls: Board power + voltage (or what powers it, when nothing here does), record, live/pause, save. In the
+  // second column (column) as blocks under each other, else as a strip above the chart. In the strip REC and Stop aren't
+  // repeated: the top row has them.
   import { api } from '../lib/api';
-  import { fmtClock, fmtDuration } from '../lib/format';
+  import { fmtAmps, fmtCharge, fmtClock } from '../lib/format';
+  import { frame } from '../lib/frame.svelte';
   import { bench, VOLTS_KEY } from '../lib/bench.svelte';
   import { live } from '../lib/live.svelte';
   import { canSwitchOff, powerNote } from '../lib/instruments';
   import RecordMenu from './RecordMenu.svelte';
   import SaveMenu from './SaveMenu.svelte';
+  import RecNow from './frame/RecNow.svelte';
 
-  let { saveOpen = $bindable(false) }: { saveOpen?: boolean } = $props();
-
+  let { column = false }: { column?: boolean } = $props();
+  const align = $derived(column ? 'left' : 'right');
 
   const st = $derived(live.status);
   const p = $derived(st?.power);
@@ -136,10 +140,6 @@
     await run(() => api.setStream(false));
   }
 
-  async function stopRecording() {
-    await run(() => api.stopSession());
-  }
-
   // Why it's off, when the app (not you) switched it off.
   const offReason = $derived.by(() => {
     const c = p?.changed;
@@ -150,22 +150,27 @@
     return '';
   });
   const note = $derived(powerNote(p));
+  /** What the recording measured so far. */
+  const recSum = $derived(session?.charge_c != null && session.measured_s > 0 ? `${fmtAmps(session.charge_c / session.measured_s)} average, ${fmtCharge(session.charge_c)}` : '');
+  /** The column says the state above the button, the strip in it. */
+  const offWord = $derived(on == null ? 'Power ?' : 'Off');
+  $effect(() => () => { frame.saveOpen = false; });
   const idleMin = $derived(Math.round((st?.idle_power_off.after_s ?? 0) / 60));
 </script>
 
-<section class="strip panel" aria-label="Controls">
+{#snippet power()}
   <div class="group">
     {#if p && !p.can_switch}
       <span class="muted">Powered over USB</span>
     {:else if on}
       <button class="btn power on" type="button" disabled={busy || !p?.connected} onclick={askPowerOff} title="Switch the board off">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"></path></svg>
-        On · {((p?.voltage_mv ?? 0) / 1000).toFixed(2)} V
+        On{#if !column} · {((p?.voltage_mv ?? 0) / 1000).toFixed(2)} V{/if}
       </button>
     {:else}
       <button class="btn power" type="button" disabled={busy || !p?.connected || !voltsValid} onclick={powerOn} title="Set the voltage and power the board">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9M6.3 6.3a8 8 0 1011.4 0"></path></svg>
-        {on == null ? 'Power ?' : 'Off'} · Turn on
+        {column ? '' : `${offWord} · `}Turn on
       </button>
       {#if on == null && p?.after_dropout?.on !== false}
         <button class="btn ghost" type="button" disabled={busy || !canSwitchOff(p)} onclick={askPowerOff} title={p?.after_dropout ? "Leave the board off when the PPK2 is back" : 'State unknown after a restart: make sure the board is off'}>Off</button>
@@ -181,9 +186,9 @@
     </form>{/if}
   </div>
 
-  <span class="sep" aria-hidden="true"></span>
+{/snippet}
 
-  <div class="group">
+{#snippet view()}
     {#if live.paused}
       <button class="btn" type="button" onclick={() => live.resume()}><span class="dot ok"></span>Back to live</button>
     {:else}
@@ -191,29 +196,26 @@
         <span class="dot" class:ok={live.wsOpen}></span>{live.wsOpen ? 'Live · Pause' : 'Connecting…'}
       </button>
     {/if}
-  </div>
+{/snippet}
 
-  <span class="sep" aria-hidden="true"></span>
-
-  <div class="group">
-    {#if session}
-      <span class="recpill" title="Recording session #{session.id}"><span class="dot rec"></span>REC {fmtDuration(session.duration_s)}</span>
-      <button class="btn" type="button" disabled={busy} onclick={stopRecording}>Stop</button>
-    {:else}
+{#snippet record()}
       <div class="anchor">
         <button class="btn record" type="button" aria-expanded={recordOpen} onclick={() => (recordOpen = !recordOpen)}>
           <span class="dot" style="background:#fff"></span>Record
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
-        {#if recordOpen}<RecordMenu onclose={() => (recordOpen = false)} />{/if}
+        {#if recordOpen}<RecordMenu {align} onclose={() => (recordOpen = false)} />{/if}
       </div>
-    {/if}
-    <div class="anchor">
-      <button class="btn ghost" type="button" aria-expanded={saveOpen} onclick={() => (saveOpen = !saveOpen)}>Save…</button>
-      {#if saveOpen}<SaveMenu onclose={() => (saveOpen = false)} />{/if}
-    </div>
-  </div>
+{/snippet}
 
+{#snippet save()}
+    <div class="anchor">
+      <button class="btn ghost" type="button" aria-expanded={frame.saveOpen} onclick={() => (frame.saveOpen = !frame.saveOpen)}>Save…</button>
+      {#if frame.saveOpen}<SaveMenu {align} onclose={() => (frame.saveOpen = false)} />{/if}
+    </div>
+{/snippet}
+
+{#snippet notes()}
   {#if confirmOff}
     <div class="note warn" role="alertdialog" aria-label="Power off while recording">
       <span>Session <strong>{session?.name}</strong> is recording. Stop it too?</span>
@@ -237,7 +239,44 @@
   {/if}
   {#if note}<div class="note" class:alert={note.warn} role="status">{note.text}</div>{/if}
   {#if error}<div class="note error">{error}</div>{/if}
-</section>
+{/snippet}
+
+{#if column}
+  <section class="column" aria-label="Controls">
+    <div class="block">
+      <div class="label">Board power{p?.can_switch !== false && !on ? (on == null ? ' · unknown' : ' · off') : ''}</div>
+      {@render power()}
+      {@render notes()}
+    </div>
+    <div class="block">
+      {#if session}
+        <div class="label recname" title={session.name}>Recording “{session.name}”</div>
+        <RecNow />
+        {#if recSum}<div class="muted small">{recSum}</div>{/if}
+      {:else}
+        <div class="label">Recording</div>
+        {@render record()}
+      {/if}
+    </div>
+    <div class="block wide">
+      <div class="label">View</div>
+      {@render view()}
+      {@render save()}
+    </div>
+  </section>
+{:else}
+  <section class="strip panel" aria-label="Controls">
+    {@render power()}
+    <span class="sep" aria-hidden="true"></span>
+    <div class="group">{@render view()}</div>
+    <span class="sep" aria-hidden="true"></span>
+    <div class="group">
+      {#if session}<span class="recname muted" title={session.name}>Recording “{session.name}”</span>{:else}{@render record()}{/if}
+      {@render save()}
+    </div>
+    {@render notes()}
+  </section>
+{/if}
 
 <style>
   .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 14px; }
@@ -249,12 +288,25 @@
   .volts { display: flex; align-items: center; gap: 6px; }
   .volts .input-unit { width: 92px; min-height: 36px; }
   .input-unit.bad { border-color: var(--rec); }
-  .recpill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: var(--r-pill); background: var(--rec-bg); color: var(--rec); font-weight: 600; font-size: var(--fs-body); white-space: nowrap; }
+  .strip .recname { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-body); }
   .note.warn { padding: 8px 10px; border-radius: var(--r-control); background: var(--rec-bg); }
   .note:not(.warn):not(.faint):not(.error) { padding: 6px 10px; border-radius: var(--r-control); background: var(--raised); }
   .note.alert:not(.warn):not(.faint):not(.error) { background: var(--warn-bg); color: var(--warn); }
   .spacer { flex: 1 1 auto; }
+  .block { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px; border-top: 1px solid var(--line); }
+  .column .block:last-child { border-bottom: 1px solid var(--line); }
+  .label { font-size: var(--fs-small); color: var(--muted); overflow-wrap: anywhere; }
+  .column .label.recname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .column .group { width: 100%; }
+  .column .power { flex: 1 1 100px; min-width: 0; }
+  .column .power.on { background: var(--raised); border-color: var(--line); color: var(--text); }
+  .column .power.on svg { color: var(--ok); }
+  .column .volts .input-unit { width: 84px; }
+  .column .note { flex-basis: auto; width: 100%; font-size: var(--fs-small); }
+  .column .note .spacer { display: none; }
+  .wide > :global(.btn), .wide .anchor, .wide .anchor > :global(.btn) { width: 100%; }
+  .small { font-size: var(--fs-small); }
   @media (max-width: 720px) {
     .sep { display: none; }
     .power { min-width: 0; }

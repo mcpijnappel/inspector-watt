@@ -251,11 +251,11 @@
   .bar i { display: block; height: 100%; background: var(--accent); }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
   .cols.two { grid-template-columns: minmax(0, 1fr) 320px; }
-  /* what the revision before has: stays in view while the steps scroll, below the top bar */
-  .now-has { position: sticky; top: calc(var(--topbar-h, 60px) + 16px); max-height: calc(100vh - var(--topbar-h, 60px) - 32px); overflow: auto; min-width: 0; }
+  /* what the revision before has: stays in view while the steps scroll, below the top row */
+  .now-has { position: sticky; top: calc(var(--topbar-h) + 16px); max-height: calc(100vh - var(--topbar-h) - 32px); overflow: auto; min-width: 0; }
   .steps { list-style: none; margin: 0; padding: 0; }
   li + li { border-top: 1px solid var(--line); }
-  li { scroll-margin-top: calc(var(--topbar-h, 60px) + 4px); }
+  li { scroll-margin-top: calc(var(--topbar-h) + 4px); }
   .title { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; width: 100%; padding: 12px 16px; border: 0; background: none; text-align: left; font: inherit; font-weight: 600; cursor: pointer; color: var(--muted); min-height: 44px; }
   li.now .title { color: var(--text); }
   li.done .title { color: var(--ok); }

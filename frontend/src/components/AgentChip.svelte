@@ -1,10 +1,11 @@
 <script lang="ts">
-  // Top-bar chip while one or more agent sessions may control the hardware: who, until when, what they did; revoke.
+  // A chip while one or more agent sessions may control the hardware: who, until when, what they did; revoke.
   import { agents, clientName } from '../lib/agents.svelte';
   import { fmtClock } from '../lib/format';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
 
+  let { align = 'right' }: { align?: 'left' | 'right' } = $props();
   let open = $state(false);
   const grants = $derived(agents.state?.grants ?? []);
 </script>
@@ -15,7 +16,7 @@
       <span class="dot warn"></span>Agent control{grants.length > 1 ? ` · ${grants.length}` : ''}
     </button>
     {#if open}
-      <div class="popover menu" role="dialog" aria-label="Agent control" use:place use:outside={() => (open = false)}>
+      <div class="popover menu" role="dialog" aria-label="Agent control" use:place={align} use:outside={() => (open = false)}>
         <div class="hd">Agents with hardware control</div>
         {#each grants as g (g.session)}
           <div class="grant">
