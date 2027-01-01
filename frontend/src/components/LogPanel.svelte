@@ -8,6 +8,7 @@
   import type { Snippet } from 'svelte';
   import { splitLevel } from '../lib/format';
   import { gapText } from '../lib/loggaps';
+  import { nearestLine } from '../lib/logrows';
   import type { LiveLine } from '../lib/live.svelte';
 
   type Props = {
@@ -26,8 +27,10 @@
     /** The phase a line falls in (Project → Phases): its row is tinted in the phase's colour, and the line that starts
      *  it gets a tag with the phase's name. */
     phaseOf?: (line: LiveLine) => PhaseMark | null;
+    /** A finger is on the chart at this moment (x): the list goes to the closest line. */
+    near?: number | null;
   };
-  let { lines, selected, onselect, oncontext, timeOf, follow = true, status = '', empty = 'No serial data yet', alerts = [], head, phaseOf }: Props = $props();
+  let { lines, selected, onselect, oncontext, timeOf, follow = true, status = '', empty = 'No serial data yet', alerts = [], head, phaseOf, near = null }: Props = $props();
   const isAlert = (l: LiveLine) => l.x != null && alerts.some((t) => Math.abs(t - (l.x as number)) < 0.002);
 
   let query = $state('');
@@ -48,12 +51,29 @@
   });
 
   function onscroll() {
+    if (near != null) return;
     stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 12;
   }
 
   $effect(() => {
     void rows;
-    if (follow && stick && box) queueMicrotask(() => (box.scrollTop = box.scrollHeight));
+    if (follow && stick && box && near == null) queueMicrotask(() => (box.scrollTop = box.scrollHeight));
+  });
+
+  // under a finger on the chart: the closest line second from the top, and back to where it was when it's let go
+  const closest = $derived(near == null ? null : (nearestLine(rows.map((r) => r.line), near)?.seq ?? null));
+  let from: number | null = null;
+  $effect(() => {
+    if (!box) return;
+    if (closest == null) {
+      if (from != null && !(follow && stick)) box.scrollTop = from;
+      from = null;
+      return;
+    }
+    void rows; // near the end there may be no room yet for the lines after it
+    from ??= box.scrollTop;
+    const el = box.querySelector<HTMLElement>(`[data-seq="${closest}"]`);
+    if (el) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - ((el.previousElementSibling as HTMLElement | null)?.offsetHeight ?? 0);
   });
 
   let flashed = $state<number | null>(null);
@@ -81,9 +101,9 @@
   }
 </script>
 
-<section class="panel log" aria-label="Serial log">
+<section class="panel log" class:near={near != null} aria-label="Serial log">
   <div class="panel-head">
-    <h2>Serial log</h2>
+    <h2>{near == null ? 'Serial log' : 'Closest log lines'}</h2>
     {@render head?.()}
     <span class="spacer"></span>
     <label class="search">
@@ -106,7 +126,7 @@
           <span class="msg"><b>{g.what}</b> {g.why}</span>
         </button>
       {:else}
-      <button type="button" class="row" class:ph={!!r.phase} class:sel={r.line.seq === selected} class:alert={r.alert} class:flash={r.line.seq === flashed}
+      <button type="button" class="row" class:ph={!!r.phase} class:sel={closest != null ? r.line.seq === closest : r.line.seq === selected} class:alert={r.alert} class:flash={r.line.seq === flashed}
         style:--ph={r.phase?.color} data-seq={r.line.seq} title={r.alert ? 'Unexpected reset' : undefined} onclick={() => onselect(r.line)}
         oncontextmenu={(e) => { if (oncontext) { e.preventDefault(); oncontext(r.line, e); } }}>
         <span class="t">{timeOf(r.line)}</span>
@@ -161,4 +181,5 @@
   .empty { padding: 16px 14px; color: var(--faint); font-family: var(--font); }
   .foot { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 14px; border-top: 1px solid var(--line); font-size: var(--fs-small); color: var(--muted); }
   .foot span { flex: 1 1 0; }
+  .near .search, .near .levels, .near :global(.panel-head .seg) { display: none; }
 </style>

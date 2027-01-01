@@ -29,10 +29,12 @@
     onscale?: (s: ChartScale) => void;
     label?: string;
     rowH?: number;
+    /** Room for the rows' names (px). */
+    gutter?: number;
   };
-  let { rows, view, version = 0, selection = null, onselect, alerts = [], highlights = [], cursor = null, cursorX = null, onhover, endLabel = 'now', xLabel, onscale, label = 'Timeline', rowH = 26 }: Props = $props();
+  let { rows, view, version = 0, selection = null, onselect, alerts = [], highlights = [], cursor = null, cursorX = null, onhover, endLabel = 'now', xLabel, onscale, label = 'Timeline', rowH = 26, gutter = 72 }: Props = $props();
 
-  const LEFT = 72;
+  const LEFT = $derived(gutter);
   const RIGHT = 12;
   const AXIS = 22;
   const STEPS = [1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400, 172800, 604800];
@@ -50,8 +52,8 @@
 
   let told = '';
   $effect(() => {
-    const s = { min: view.a, max: view.b, left: LEFT, width: plotW };
-    const key = `${s.min}|${s.max}|${s.width}`;
+    const s = { min: view.a, max: view.b, left: LEFT, width: plotW, bottom: rows.length * rowH + 2 };
+    const key = `${s.min}|${s.max}|${s.width}|${s.bottom}`;
     if (w > 0 && key !== told) {
       told = key;
       onscale?.(s);
@@ -125,7 +127,7 @@
         const s = clip(g.a, Math.max(g.b, g.a + ((view.b - view.a) * 3) / plotW));
         if (s) hatch(ctx, s[0], y + 4, s[1] - s[0], rowH - 9, css('--rec'));
       }
-      ctx.fillStyle = css('--accent');
+      ctx.fillStyle = css(r.tick ?? '--accent');
       let last = -Infinity;
       for (const x of r.ticks ?? []) {
         const p = Math.round(px(x));
@@ -139,18 +141,19 @@
       const x = px(t);
       if (x >= LEFT && x <= right) ctx.fillRect(Math.round(x), 2, 1.5, bottom - 2);
     }
-    const line = (t: number, color: string) => {
+    const line = (t: number, color: string, dash = true) => {
       const x = px(t);
       if (x < LEFT || x > right) return;
       ctx.strokeStyle = css(color);
-      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = dash ? 1 : 2;
+      ctx.setLineDash(dash ? [4, 3] : []);
       ctx.beginPath();
       ctx.moveTo(x, 2);
       ctx.lineTo(x, bottom);
       ctx.stroke();
       ctx.setLineDash([]);
     };
-    if (cursor) line(cursor.x, '--accent');
+    if (cursor) line(cursor.x, '--accent', false);
     if (cursorX != null) line(cursorX, '--text');
     const sel = drag ?? (selection ? { a: selection.a, b: selection.b } : null);
     if (sel) {

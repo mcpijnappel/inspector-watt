@@ -11,6 +11,7 @@
   import { fmtClock } from '../lib/format';
   import { canSwitchOff, powerNote, type Instrument } from '../lib/instruments';
   import { live } from '../lib/live.svelte';
+  import { logview } from '../lib/logview.svelte';
   import { outside } from '../lib/outside';
   import { place } from '../lib/place';
   import { router, tabHref } from '../lib/router.svelte';
@@ -76,6 +77,7 @@
 
   function showConsole() {
     usb.setTab('usb');
+    logview.set('list'); // the console is one of the list's tabs
     onclose();
     const pid = bench.projectId ?? router.projectId;
     if (!onLive && pid != null) location.hash = tabHref(pid, 'live');
