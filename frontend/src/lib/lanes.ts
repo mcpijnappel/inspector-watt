@@ -17,7 +17,7 @@ export type Lane = { chip: string; bus: LaneBus; label: string; title: string; c
 /** What's drawn: a bus row (all its chips) or a chip row. */
 export type Row = { key: string; kind: 'bus' | 'chip'; bus: LaneBus; chip?: string; label: string; title: string; side?: 'a' | 'b'; marks: LaneMark[]; first: boolean; count?: number };
 /** The chart's x scale and where its plot area is (CSS pixels from the chart's left edge). */
-export type ChartScale = { min: number; max: number; left: number; width: number };
+export type ChartScale = { min: number; max: number; left: number; width: number; /** The plot's bottom edge, from the chart's top. */ bottom?: number };
 /** A stretch the analyzer decoded, or couldn't (missed: why), in chart x. */
 export type LaneWindow = { a: number; b: number; missed?: string };
 

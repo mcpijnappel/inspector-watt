@@ -10,18 +10,22 @@
   import type { Chip as BoardChip, Chips } from '../lib/busfold';
   import { library } from '../lib/chips.svelte';
   import { lanesFor, lanesPref, setLanesPref, type ChartScale, type LaneWindow } from '../lib/lanes';
+  import LogAxis, { type AxisLog } from '../components/LogAxis.svelte';
   import LogPanel from '../components/LogPanel.svelte';
+  import LogViewSwitch from '../components/LogViewSwitch.svelte';
   import SessionMore from '../components/frame/SessionMore.svelte';
   import MagnifierButton from '../components/MagnifierButton.svelte';
   import MoveSession from '../components/MoveSession.svelte';
   import PhaseTable from '../components/PhaseTable.svelte';
   import RulesEditor from '../components/RulesEditor.svelte';
   import WhatIf from '../components/WhatIf.svelte';
-  import { api, moduleBadges, type BatteryForm, type BusWindow, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionStats, type Trace } from '../lib/api';
+  import { api, moduleBadges, type BatteryForm, type BusWindow, type PhasesResult, type ResetGroup, type SessionDetail, type SessionEvent, type SessionLogLine, type SessionStats, type Trace } from '../lib/api';
   import TimelineStrip from '../components/TimelineStrip.svelte';
   import { sessionWarnings, type SessionWiring } from '../lib/buswords';
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
   import { gapSpans, withGaps } from '../lib/loggaps';
+  import { sameLine, startsPhase, toneOf, type Line } from '../lib/logrows';
+  import { logview } from '../lib/logview.svelte';
   import { markBanner } from '../lib/computerwords';
   import { archive } from '../lib/archive.svelte';
   import { fromTrace, lensTime, type Loader } from '../lib/lens';
@@ -32,7 +36,7 @@
   import { indexAt, live, type LiveLine, type Range } from '../lib/live.svelte';
   import { ALL, statsFor, typeViews, usable } from '../lib/cycletypes';
   import { hasCurrent } from '../lib/signals';
-  import type { ChartBand, ChartCursor, DraftRule, StripRow } from '../lib/types';
+  import type { ChartBand, ChartCursor, ChartMark, DraftRule, StripRow } from '../lib/types';
   import { ruleOf } from '../lib/rules';
   import { outside as outsideClose } from '../lib/outside';
   import { place } from '../lib/place';
@@ -41,6 +45,9 @@
   let { id }: { id: number } = $props();
 
   const POINTS = 1600;
+  /** Log lines loaded for the rows under the chart, and shown in the list. */
+  const ROW_LINES = 20000;
+  const LIST_LINES = 2000;
 
   let s = $state<SessionDetail | null>(null);
   let error = $state('');
@@ -73,6 +80,15 @@
   // log + events
   let lines = $state.raw<LiveLine[]>([]);
   let linesCapped = $state(false);
+  /** The other logs' lines, by source. */
+  let otherLines = $state.raw<Record<string, LiveLine[]>>({});
+  let logTab = $state('');
+  /** What the rows under the chart ask of it. */
+  let rowMarks = $state.raw<ChartMark[]>([]);
+  let gutter = $state(72);
+  /** The moment under the magnifier. */
+  let moment = $state<number | null>(null);
+  const holding = $derived(frame.phone && moment != null);
   let selected = $state<LiveLine | null>(null);
   let events = $state<SessionEvent[]>([]);
   let logGaps = $state.raw<SessionEvent[]>([]);
@@ -332,17 +348,40 @@
     oversion++;
   }
 
+  /** The logs stored with it, the main one first. */
+  const logSources = $derived([...(s?.log_sources ?? [])].sort((p, q) => Number(q.main) - Number(p.main)));
+  const hasLog = $derived(logSources.some((x) => x.lines > 0));
+  /** Lines with a number that stays the same whatever part is loaded: its moment (10 µs), and which one of that moment. */
+  function toLines(u: SessionLogLine[]): LiveLine[] {
+    let at = -1;
+    let k = 0;
+    return u.map((l) => {
+      const m = Math.round(l.t * 1e5);
+      k = m === at ? k + 1 : 0;
+      at = m;
+      return { source: l.source, seq: m * 100 + k, wall: Date.parse(l.wall) / 1000, sample_idx: l.sample_idx, text: l.text, x: l.t };
+    });
+  }
+  // the rows take more lines than the list
+  let had = logview.shown;
+  $effect(() => {
+    if (logview.shown === had) return;
+    had = logview.shown;
+    if (linesCapped || had === 'list') untrack(() => void loadView());
+  });
+
   async function loadView() {
     if (!s) return;
     const my = ++token;
     loading = true;
+    const most = logview.shown === 'rows' ? ROW_LINES : LIST_LINES;
     const a = Math.max(0, view.a);
     const b = Math.min(Math.max(s.duration_s, a + 1e-4), view.b);
     try {
       const [t, st, u, bu] = await Promise.all([
         cur ? api.trace(id, a, b, POINTS) : null,
         cur ? api.sessionStats(id, a, b).catch(() => null) : null,
-        api.sessionLines(id, a, b, 2000).catch(() => []),
+        Promise.all(logSources.map((x) => (x.lines ? api.sessionLines(id, a, b, most, '', x.id).catch(() => []) : []))),
         hasBus ? api.sessionBus(id, a, b).catch(() => null) : Promise.resolve(null),
       ]);
       if (my !== token) return;
@@ -356,8 +395,11 @@
       tavg = t?.mean ?? [];
       version++;
       viewStats = st;
-      linesCapped = u.length >= 2000;
-      lines = u.map((l, i) => ({ source: l.source, seq: i, wall: Date.parse(l.wall) / 1000, sample_idx: l.sample_idx, text: l.text, x: l.t }));
+      const logs = u.map(toLines);
+      const main = Math.max(0, logSources.findIndex((x) => x.main));
+      linesCapped = (logs[main]?.length ?? 0) >= most;
+      lines = logs[main] ?? [];
+      otherLines = Object.fromEntries(logSources.flatMap((x, i) => (i === main ? [] : [[x.id, logs[i]]])));
     } catch (e) {
       if (my === token) error = (e as Error).message;
     } finally {
@@ -413,18 +455,24 @@
     if (w) showEvent(w);
   }
 
-  const markers = $derived(lines.map((l) => l.x).filter((x): x is number => x != null));
+  const listed = $derived(lines.length > LIST_LINES ? lines.slice(0, LIST_LINES) : lines);
+  const ticks = $derived(lines.map((l) => l.x).filter((x): x is number => x != null));
+  /** On the chart: the lines that have a row, or all of the list's. */
+  const markers = $derived<ChartMark[]>(logview.shown === 'rows' ? rowMarks : listed.map((l) => ({ x: l.x!, tone: toneOf(l) })));
   // where lines of the log on this page (the main one) were lost, among the lines in view
-  const gapRows = $derived.by<LiveLine[]>(() => {
-    const until = linesCapped ? (lines.at(-1)?.x ?? view.b) : view.b;
-    return logGaps.filter((e) => e.data.source === s?.config.main_log && e.end_t != null && e.end_t > view.a && e.t < until)
-      .map((e, i) => ({ source: String(e.data.source), seq: -1 - i, wall: 0, sample_idx: null, text: '', x: e.t, gap: { end: e.end_t!, reason: str(e.data.reason) } }));
-  });
-  const shownLines = $derived(withGaps(lines, gapRows));
+  function gapsOf(source: unknown, until: number): LiveLine[] {
+    return logGaps.filter((e) => e.data.source === source && e.end_t != null && e.end_t > view.a && e.t < until)
+      .map((e) => ({ source: String(e.data.source), seq: -1 - Math.round(e.t * 1e5), wall: 0, sample_idx: null, text: '', x: e.t, gap: { end: e.end_t!, reason: str(e.data.reason) } }));
+  }
+  const gapRows = $derived(gapsOf(s?.config.main_log, linesCapped ? (lines.at(-1)?.x ?? view.b) : view.b));
+  const tab = $derived(logSources.find((x) => x.id === logTab && !x.main));
+  const shownLines = $derived(tab ? withGaps(otherLines[tab.id] ?? [], gapsOf(tab.id, view.b)) : withGaps(listed, gapRows.filter((g) => listed.length === lines.length || g.x! < listed[listed.length - 1].x!)));
+  const axisLogs = $derived.by<AxisLog[]>(() => logSources.filter((x) => x.main || x.lines > 0)
+    .map((x) => ({ id: x.id, label: x.main ? `${x.label} · main log` : x.label, main: x.main, lines: x.main ? withGaps(lines, gapRows) : withGaps(otherLines[x.id] ?? [], gapsOf(x.id, view.b)) })));
   const gaps = $derived(gapSpans(gapRows));
-  function pickLine(l: LiveLine) {
+  function pickLine(l: Line) {
     if (l.gap && l.x != null) void select({ a: Math.max(0, l.x), b: Math.min(duration, l.gap.end) });
-    else selected = selected?.seq === l.seq ? null : l;
+    else selected = sameLine(selected, l) ? null : (l as LiveLine);
   }
 
   // phases -----------------------------------------------------------------------------------------------------
@@ -462,7 +510,12 @@
     for (const c of inView) for (const p of c.phases) if (p[2] > view.a && p[1] < view.b) out.push({ a: p[1], b: p[2], color: rules[p[0]]?.color ?? otherColor(), label: rules[p[0]]?.name });
     return out;
   });
-  const stripRows = $derived<StripRow[]>([...(cycles.length ? [{ label: 'phases', spans: bands }] : []), { label: 'log', ticks: markers, gaps }]);
+  const stripRows = $derived<StripRow[]>([...(cycles.length ? [{ label: 'phases', spans: bands }] : []), ...(cycles.length && logview.shown === 'rows' ? [] : [{ label: 'log', ticks, gaps, tick: '--muted' }])]);
+
+  const startsRule = $derived(startsPhase(rules));
+  /** The wakes, for the rows: from the phase rules, else from the current. */
+  const wakeSpans = $derived((cycles.length ? cycles.map((c) => ({ a: c.t, b: c.end_t })) : cur ? wakes.map((w) => ({ a: w.t, b: w.end_t ?? w.t })) : []).filter((w) => w.b > view.a && w.a < view.b));
+  const wakeStarts = $derived(wakeSpans.map((w) => w.a));
   // Overview: one thin strip for all cycles, unless that gets too crowded to read.
   const overviewCrowded = $derived(cycles.length > 300);
   const showOverviewPhases = $derived(overviewPhases ?? !overviewCrowded);
@@ -780,12 +833,13 @@
           {/if}
         </div>
         <!-- Row 2: how it's drawn -->
-        {#if cur || cycles.length}<div class="dispbar">
+        {#if cur || cycles.length || hasLog}<div class="dispbar">
           {#if cur}<MagnifierButton />
           <div class="seg" role="group" aria-label="Scale">
             <button type="button" aria-pressed={log} onclick={() => (log = true)}>Log</button>
             <button type="button" aria-pressed={!log} onclick={() => (log = false)}>Lin</button>
           </div>{/if}
+          {#if hasLog}<LogViewSwitch />{/if}
           {#if cycles.length}
             {#if cur}<div class="seg" role="group" aria-label="How to show phases">
               <button type="button" aria-pressed={phaseStyle === 'bands'} onclick={() => setPhaseStyle('bands')}>Bands</button>
@@ -815,18 +869,24 @@
             <button class="btn small ghost icon" type="button" aria-label="Clear selection" onclick={() => { selection = null; selStats = null; }}>×</button>
           </div>
         {/if}
-        <div class="chartwrap">
+        <div class="chartwrap" class:holding>
           {#if cur}<CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} {gaps} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
             onselect={select} height={420} xLabel={(v) => fmtSessionTime(v, span)} label="Current in the selected time range" onscale={(sc) => (scale = sc)}
-            lens={magnifier.on ? { load: loadLens, timeOf: lensTime } : null} />
+            {gutter}
+            lens={magnifier.on ? { load: loadLens, timeOf: lensTime, onmoment: (t) => (moment = t) } : null} />
           {:else}<TimelineStrip rows={stripRows} view={{ a: view.a, b: Math.max(view.b, view.a + 0.001) }} {version} {selection} onselect={select} alerts={resetTimes}
-            highlights={[...flashHighlights, ...busHighlights]} {cursor} xLabel={(v) => fmtSessionTime(v, span)} label="Phases and log lines in the selected time range" onscale={(sc) => (scale = sc)} rowH={34} />{/if}
+            highlights={[...flashHighlights, ...busHighlights]} {cursor} xLabel={(v) => fmtSessionTime(v, span)} label="Phases and log lines in the selected time range" onscale={(sc) => (scale = sc)} rowH={34} {gutter} />{/if}
           {#if lanes.length}<ChipLanes {lanes} {scale} windows={laneWindows} lit={busShade} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in view" />{/if}
+          {#if hasLog && logview.shown === 'rows'}
+            <LogAxis logs={axisLogs} {scale} {selected} onselect={pickLine} oncontext={(l, e) => (ctx = { x: e.clientX, y: e.clientY, line: l as LiveLine })} {selection}
+              timeOf={(l) => fmtSessionTime(l.x ?? 0, Math.min(span, 100))} starts={wakeStarts} wakes={wakeSpans} alerts={resetTimes} phase={startsRule}
+              empty="No log lines in this part of the recording" bind:marks={rowMarks} bind:gutter />
+          {/if}
         </div>
-        <div class="legend">
+        <div class="legend" class:away={holding}>
           {#if cur}<button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
           <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>{/if}
-          <span><i class="sw tick" class:acc={!cur}></i>log line</span>
+          {#if hasLog}<span><i class="sw tick"></i>log line</span>{/if}
           {#if gaps.length}<span><i class="sw hatch"></i>log lines missing</span>{/if}
           {#if hasBus}<label class="lanetog"><input type="checkbox" bind:checked={showLanes} onchange={() => setLanesPref(showLanes)} /> chip lanes</label>{/if}
           {#if cur && viewStats}<span class="mono">on screen: {fmtAmps(viewStats.mean_a)} · {fmtCharge(viewStats.charge_c)} · peak {fmtAmps(viewStats.max_a)}</span>{/if}
@@ -834,9 +894,11 @@
           {#if trace?.share === 'away'}<span class="warn" title={trace.share_message}>the share can't be read now: the {archived?.only_1s === true ? '1 s' : '10 ms'} summary is shown</span>
           {:else if trace?.raw_available === false}<span class="warn">no raw data stored here (soak keeps raw only around wakes)</span>{/if}
           {#if archived?.only_1s === true}<span class="faint">· archived with its 1 s summary only</span>{/if}
-          <span class="faint">· drag to select · click a log line for the cursor · right-click it to start a phase</span>
+          {#if linesCapped && logview.shown === 'rows'}<span class="warn">only the first {ROW_LINES} log lines: zoom in for the rest</span>{/if}
+          <span class="faint">· drag to select{hasLog ? ' · click a log line for the cursor · right-click it to start a phase' : ''}</span>
         </div>
       </section>
+      {#if frame.phone}{@render logList()}{/if}
       {#each wireWarnings as w (w)}<p class="wirewarn" role="note">{w}</p>{/each}
       {#if hasBus}<BusPanel source={busSource} />{/if}
       {#if phasesRes?.profile && tview}
@@ -846,12 +908,7 @@
       </div>
 
       <aside class="side">
-        <div class="logwrap">
-          <LogPanel lines={shownLines} selected={selected?.seq ?? null} onselect={pickLine}
-            oncontext={(l, e) => (ctx = { x: e.clientX, y: e.clientY, line: l })}
-            timeOf={(l) => fmtSessionTime(l.x ?? 0, 0.5)} follow={false}
-            status={`${lines.length}${linesCapped ? ' (first 2000, zoom in for more)' : ''} lines in view`} empty="No log lines in this range" alerts={resetTimes} />
-        </div>
+        {#if logview.shown === 'list' && !frame.phone}{@render logList()}{/if}
 
         <section class="panel events" aria-label="Events">
           <div class="panel-head">
@@ -921,7 +978,7 @@
     {#if ctx}
       {@const c = ctx}
       <div class="ctx popover" role="menu" use:place={{ x: c.x, y: c.y }} use:outsideClose={() => (ctx = null)}>
-        <button type="button" role="menuitem" disabled={!canEditRules} onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
+        <button type="button" role="menuitem" disabled={!canEditRules || c.line.source !== lines[0]?.source} title={c.line.source !== lines[0]?.source ? 'Phases come from the main log' : undefined} onclick={() => { draft = ruleFromLine(c.line); rulesTab = 'phases'; rulesOpen = true; ctx = null; }}>Start a phase here…</button>
         <button type="button" role="menuitem" onclick={() => { selected = c.line; ctx = null; }}>Put the cursor here</button>
       </div>
     {/if}
@@ -933,6 +990,24 @@
     <div class="faint">Loading…</div>
   {/if}
 </div>
+
+{#snippet logList()}
+  <div class="logwrap" class:holding>
+    <LogPanel lines={shownLines} selected={selected && selected.source === shownLines[0]?.source ? selected.seq : null} onselect={pickLine}
+      oncontext={(l, e) => (ctx = { x: e.clientX, y: e.clientY, line: l })} head={logSources.length > 1 ? logTabs : undefined} near={holding ? moment : null}
+      timeOf={(l) => fmtSessionTime(l.x ?? 0, 0.5)} follow={false}
+      status={tab ? `${plural((otherLines[tab.id] ?? []).length, 'line')} in view` : `${listed.length}${linesCapped || listed.length < lines.length ? ` (first ${LIST_LINES}, zoom in for more)` : ''} lines in view`}
+      empty={hasLog ? 'No log lines in this range' : 'This recording has no log'} alerts={tab ? [] : resetTimes} />
+  </div>
+{/snippet}
+
+{#snippet logTabs()}
+  <div class="seg" role="group" aria-label="Log source">
+    {#each logSources as x (x.id)}
+      <button type="button" aria-pressed={x.main ? !tab : tab?.id === x.id} onclick={() => (logTab = x.id)}>{x.label}</button>
+    {/each}
+  </div>
+{/snippet}
 
 <style>
   .typesel { min-height: 32px; border-radius: var(--r-control); border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 0 8px; font: inherit; font-size: var(--fs-body); max-width: 220px; }
@@ -985,7 +1060,10 @@
   .resets .value { margin-top: 0; }
   .resets:hover .sub { text-decoration: underline; }
   .ev.reset .expl { overflow: hidden; text-overflow: ellipsis; }
-  .chartwrap { padding: 8px 12px 0 4px; }
+  .chartwrap { position: relative; isolation: isolate; padding: 8px 12px 0 4px; }
+  /* a finger holds the chart: the closest log lines stand right under it, and the page doesn't get shorter meanwhile */
+  .legend.away, .chartwrap.holding :global(.lanes .foot) { display: none; }
+  .logwrap.holding { margin-bottom: 100vh; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
   .legend span, .toggle { display: inline-flex; align-items: center; gap: 6px; }
   .toggle { border: 1px solid var(--line); border-radius: var(--r-control); background: transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font-size: var(--fs-small); }
@@ -997,7 +1075,6 @@
   .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
   .sw.hatch { width: 14px; height: 9px; background: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); }
-  .sw.tick.acc { background: var(--accent); }
   .side { flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .logwrap { display: flex; height: 460px; }
   .logwrap > :global(*) { flex: 1 1 0; }
