@@ -43,7 +43,7 @@ from . import controllers as library
 from . import guide as setup_guide
 from . import pins as pin_map
 from . import voltages
-from .signals import has_current
+from .signals import CURRENT, has_current
 from .voltages import Breakout
 from . import streams as stream_uses
 
@@ -659,6 +659,10 @@ def setup(app, d: Deps) -> None:
                            ([r["id"] for r in revs],))
         types, by_name = await library_rows(q_all)
         per_rev, per_ctl = await counts("revision_id"), await counts("controller_id")
+        # the ones a headline can come from, like main.measured_sessions: the page knows at once whether there will be one
+        measured = {r["k"]: r["n"] for r in await q_all(
+            "SELECT controller_id AS k, count(*) AS n FROM sessions WHERE controller_id = ANY(%s) AND signals @> %s "
+            "AND status <> 'running' GROUP BY 1", ([c["id"] for c in ctls], Jsonb(CURRENT)))}
         last = {r["controller_id"]: r for r in await q_all(
             "SELECT DISTINCT ON (controller_id) controller_id, id, name, started_at FROM sessions "
             "WHERE controller_id = ANY(%s) ORDER BY controller_id, id DESC", ([c["id"] for c in ctls],))}
@@ -671,6 +675,7 @@ def setup(app, d: Deps) -> None:
             for c in mine:
                 v = controller_view(c, type_of(types, c["type_id"]), by_name, p, r)
                 v["sessions"] = (per_ctl.get(c["id"]) or {}).get("n", 0)
+                v["measured"] = measured.get(c["id"], 0)
                 v["last_session"] = last.get(c["id"])
                 v["on_bench"] = c["id"] == bench
                 views.append(v)

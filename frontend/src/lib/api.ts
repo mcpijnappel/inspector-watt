@@ -306,7 +306,8 @@ export type ControllerForm = { revision_id: number; name: string; type_id: numbe
 /** A project's controller: one real board ("C6 #1"). */
 export type ProjectController = ControllerForm & {
   id: number; type: CtlType; inputs: PowerOption[]; limit_mv: number | null; settings: Resolved; from: ResolvedFrom;
-  sessions: number; last_session: { id: number; name: string; started_at: string } | null; on_bench: boolean;
+  sessions: number; /** finished ones with a current: the Overview has a headline when there are any */ measured: number;
+  last_session: { id: number; name: string; started_at: string } | null; on_bench: boolean;
   /** What the tracker last flashed on it (null: never). */
   firmware: Firmware | null;
 };

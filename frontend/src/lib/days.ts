@@ -1,5 +1,6 @@
 // The Overview's numbers in words, and its blocks: how long a charge lasts, how often a board wakes, when something
 // was measured, and a block per phase as big as the charge it uses. Pure, tested in tests/days.test.mjs.
+import type { CountedSession, Overview, OverviewRow, ProjectController, SessionSummary } from './api';
 import { fmtAmps } from './format.ts';
 
 export type Words = { value: string; unit: string };
@@ -134,3 +135,26 @@ export function fit(name: string, r: { w: number; h: number }, px = 52): Fit {
   if (r.h >= 24 && r.w >= wide(14, name.length + 5) + 18) return 'row';
   return 'none';
 }
+
+/** What stands in for the headline and the blocks while they load, hidden: the same layout with text of the usual length, so
+ *  the page already has its height. null: no session to count on, so there won't be a headline. */
+export function standIn(controllers: ProjectController[], capacityMah: number | null): { overview: Overview; row: OverviewRow; sessions: SessionSummary[]; names: { id: number; name: string }[] } | null {
+  const measured = controllers.filter((c) => c.measured > 0);
+  if (!measured.length) return null;
+  const at = '2026-12-28T12:00:00Z';
+  const option = { every_s: 300, mean_a: 888e-6, days: 88, shares: {} };
+  const several = measured.some((c) => c.sessions > 1);
+  const session: CountedSession = {
+    id: 888, name: '', started_at: at, duration_s: 1, avg_a: 888e-6, status: 'stopped', voltage_mv: null, profile: '', how: 'wakes', pinned: false, version: null,
+    slept: true, sleep_wakes: 88, looked: null, sleep_a: null, sleep_phase: null, wake_c: null, wakes: 88, every_s: 300, battery_days: 88, blocks: [],
+    options: capacityMah == null ? [option] : [option, option, option],
+  };
+  const row: OverviewRow = { id: -1, name: '', type: '', on_bench: false, sessions: 1, firmware: null, session, newer: several ? { id: 888, name: '', started_at: at, why: 'no_wake' } : null };
+  // two to choose from: then "Use another session…" is there
+  const choice = { id: 888, controller_id: -1, charge_c: 1, status: 'stopped' } as SessionSummary;
+  return { overview: { capacity_mah: capacityMah, controllers: [row] } as unknown as Overview, row, sessions: measured.some((c) => c.measured > 1) ? [choice, choice] : [], names: measured.map((c) => ({ id: c.id, name: c.name })) };
+}
+
+/** The controllers as the project knows them, until the overview says what they use. */
+export const waitingRows = (controllers: ProjectController[]): OverviewRow[] =>
+  controllers.map((c) => ({ id: c.id, name: c.name, type: c.type.name, on_bench: c.on_bench, sessions: c.sessions, firmware: c.firmware, session: null, newer: null }));
