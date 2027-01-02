@@ -43,6 +43,7 @@ from . import controllers as library
 from . import guide as setup_guide
 from . import pins as pin_map
 from . import voltages
+from .signals import has_current
 from .voltages import Breakout
 from . import streams as stream_uses
 
@@ -74,6 +75,10 @@ class Battery(BaseModel):
     name: str = Field(min_length=1, max_length=40, pattern=NAME)  # "1000 mAh LiPo", "2× AA"
     capacity_mah: float = Field(gt=0, le=1_000_000)
     default: bool = False
+
+
+class DaysSessionIn(BaseModel):
+    session_id: int | None
 
 
 class ProjectIn(BaseModel):
@@ -551,7 +556,7 @@ P_COLS = ("id, name, notes, (SELECT f.id FROM profiles f WHERE f.project_id = pr
           "wake_threshold_ua, log_baud, streams, batteries, scratch, created_at, updated_at")
 R_COLS = ("id, project_id, name, status, notes, (SELECT f.id FROM profiles f WHERE f.revision_id = revisions.id) AS profile_id, "
           "overrides, sensors, pins, power, power_design, guide, created_at, updated_at")
-C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, created_at, updated_at"
+C_COLS = "id, revision_id, name, type_id, power_input, voltage_mv, max_mv, notes, overrides, firmware, days_pin, created_at, updated_at"
 STATUS_ORDER = {"current": 0, "old": 1, "retired": 2}
 
 
@@ -559,7 +564,7 @@ class Deps:
     """What the routes need from main.py."""
 
     def __init__(self, q_one, q_all, Jsonb, mcp_settings, bench_id, bench_changed, recording, overview, sources=None,
-                 default_streams=None, delete_session=None):
+                 default_streams=None, delete_session=None, firmware=None):
         self.q_one, self.q_all, self.Jsonb = q_one, q_all, Jsonb
         self.mcp_settings = mcp_settings  # async () -> dict
         self.bench_id = bench_id  # async () -> controller id on the bench, or None
@@ -569,6 +574,7 @@ class Deps:
         self.sources = sources  # async () -> the serial sources and buses this bench has (main.py: stream_sources)
         self.default_streams = default_streams  # async () -> the stream uses on this bench until a project sets its own
         self.delete_session = delete_session  # async (session id) -> None: a session for good (main.py: remove_session)
+        self.firmware = firmware  # async (controller, capacity_mah | None) -> battery life per firmware version (main.py)
 
 
 async def library_rows(q_all) -> tuple[dict[int, dict], dict[str, dict]]:
@@ -1339,9 +1345,10 @@ def setup(app, d: Deps) -> None:
 
     @app.get("/api/projects/{pid:int}/overview")
     async def overview(pid: int, revision_id: int | None = None, capacity_mah: float | None = None):
-        """The project's home: per controller of a revision (default: the current one) what its last session
-        measured (sleep, average, charge per wake, battery life with the revision's battery, or with capacity_mah),
-        and that revision's parts. capacity_mah None in the answer: no battery set, so no battery life."""
+        """The project's home: per controller of a revision (default: the current one) what its battery life comes from
+        (the session pinned, else the newest finished one in which the board woke and slept; days.py): sleep, average, charge per
+        wake, each phase's share, how long a charge lasts on the revision's battery (or capacity_mah), and the same when
+        it wakes less often. And that revision's parts. capacity_mah None in the answer: no battery set, so no days."""
         p = await full(pid)
         rev = (next((r for r in p["revisions"] if r["id"] == revision_id), None) if revision_id is not None
                else (p["revisions"][0] if p["revisions"] else None))
@@ -1351,3 +1358,39 @@ def setup(app, d: Deps) -> None:
             capacity_mah = rev["battery"]["capacity_mah"]
         return {"project": {"id": p["id"], "name": p["name"]}, "revision": {"id": rev["id"], "name": rev["name"]},
                 "capacity_mah": capacity_mah, **await d.overview(rev, capacity_mah)}
+
+    async def controller_in(pid: int, cid: int) -> tuple[dict, dict]:
+        """(a project's revision, its controller), as full() shows them."""
+        for r in (await full(pid))["revisions"]:
+            for c in r["controllers"]:
+                if c["id"] == cid:
+                    return r, c
+        raise HTTPException(404, "no such controller in this project")
+
+    @app.get("/api/projects/{pid:int}/controllers/{cid:int}/firmware")
+    async def firmware_days(pid: int, cid: int, capacity_mah: float | None = None):
+        """Average current and battery life per firmware version of a controller, oldest first. A session's version is what
+        its log says at boot ("firmware version: 1.4.2"), else what the tracker had flashed."""
+        rev, c = await controller_in(pid, cid)
+        if capacity_mah is None and rev["battery"]:
+            capacity_mah = rev["battery"]["capacity_mah"]
+        return {"capacity_mah": capacity_mah, **await d.firmware(c, capacity_mah)}
+
+    @app.put("/api/projects/{pid:int}/controllers/{cid:int}/days-session")
+    async def pin_session(pid: int, cid: int, body: DaysSessionIn, request: Request):
+        """The session a controller's days on a charge come from, until it's unpinned (session_id None: the newest finished
+        one in which the board woke and slept again)."""
+        people_only(request)
+        await controller_in(pid, cid)
+        at = None
+        if body.session_id is not None:
+            s = await q_one("SELECT started_at, status, signals FROM sessions WHERE id = %s AND controller_id = %s", (body.session_id, cid))
+            if s is None:
+                raise HTTPException(404, "no such session of this controller")
+            if s["status"] == "running":
+                raise HTTPException(409, "the session is still recording")
+            if not has_current(s):
+                raise HTTPException(422, "this session recorded no current")
+            at = s["started_at"]
+        await q_one("UPDATE controllers SET days_pin = %s WHERE id = %s RETURNING id", (at, cid))
+        return {"session_id": body.session_id}

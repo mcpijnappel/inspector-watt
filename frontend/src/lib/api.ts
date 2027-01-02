@@ -1,5 +1,6 @@
 // Typed access to the api service (/api/...) and, through it, the capture service (/api/device/...).
 
+import type { Newer } from './days';
 import type { ImportResult } from './bundlewords';
 
 /** A signal an instrument provides; power also says whether it can be switched and its voltage set. */
@@ -452,13 +453,28 @@ export type Bench = {
 /** A group of the bench menu: one project revision that isn't retired. */
 export type BenchChoice = { project_id: number; project: string; revision_id: number; revision: string; status: Revision['status']; scratch: boolean;
   controllers: { id: number; name: string; type: string; kind: CtlType['kind']; power_input: string; voltage_mv: number; limit_mv: number | null; on_bench: boolean }[] };
-/** The project's home: per controller, the numbers of its last session with current. */
-export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null;
-  session: { id: number; name: string; started_at: string; duration_s: number; avg_a: number | null; status: string; voltage_mv?: number;
-    sleep_a?: number | null; sleep_phase?: string | null; wake_c?: number | null; wakes?: number | null; battery_days?: number | null; profile?: string;
-    phases?: { phase: string; duration_s: number | null; mean_a: number | null; charge_per_cycle_c: number | null; in_cycles: number }[] } | null;
-  /** Its last session, when that's one without current: the numbers are from the last one with. */
-  newer: { id: number; name: string; started_at: string } | null };
+/** A phase as a block of the Overview: what one of them used; rule is its key in the shares. */
+export type LifeBlock = { rule: number; phase: string; color: string | null; sleep: boolean; charge_c: number; duration_s: number; mean_a: number | null;
+  in_wakes: number; /** one that used a typical amount, in session time */ span: [number, number] | null };
+/** The average (and the days) if it woke this often, with each phase's share of the charge. */
+export type LifeOption = { every_s: number; mean_a: number; shares: Record<string, number>; days: number | null };
+/** The session a controller's days count on (the one picked, else the newest with a complete wake in which the board slept, else the newest with a complete wake): from its complete
+ *  wakes, or its whole average when it has none. */
+export type CountedSession = { id: number; name: string; started_at: string; duration_s: number; status: string; voltage_mv?: number | null; profile?: string | null;
+  how: 'wakes' | 'whole'; pinned: boolean; version: string | null; avg_a: number | null; battery_days: number | null;
+  /** false: it didn't sleep, or in under half of its wakes (sleep_wakes); null: no complete wakes to tell. */
+  slept: boolean | null; sleep_wakes: number | null;
+  /** None of the newest this many had sleep, and there are more; null: all were looked through, or not needed. */
+  looked: number | null;
+  sleep_a: number | null; sleep_phase: string | null; wake_c: number | null; wakes: number | null; every_s: number | null; blocks: LifeBlock[]; options: LifeOption[] };
+/** The project's home: per controller, the numbers of the session its days count on. */
+export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null; session: CountedSession | null;
+  /** Its newest session, when that's another one, and why it doesn't count. */
+  newer: ({ id: number; name: string; started_at: string } & Newer) | null };
+/** A controller's firmware versions, the oldest first, each with the days of the session that would count for it alone. */
+export type FirmwareLife = { version: string; sessions: number; mean_a: number | null; days: number | null; wakes: number | null; slept: boolean | null; sleep_wakes: number | null; looked: number | null; current: boolean;
+  session: { id: number; name: string; started_at: string } | null };
+export type FirmwareLives = { capacity_mah: number | null; versions: FirmwareLife[]; /** sessions that don't say their version */ unknown: number };
 export type PartSeen = { state: 'answered' | 'no_answer' | 'not_seen'; values?: Record<string, string> };
 export type Overview = { project: { id: number; name: string }; revision: { id: number; name: string }; capacity_mah: number | null; controllers: OverviewRow[];
   /** The revision's bus parts as its newest recording with decoded I2C saw them (null: no bus module or no such recording). */
@@ -1235,6 +1251,11 @@ export const api = {
   deleteProjectController: (pid: number, cid: number) => req<Project>('DELETE', `/api/projects/${pid}/controllers/${cid}`),
   overview: (pid: number, revisionId: number | null) =>
     req<Overview>('GET', `/api/projects/${pid}/overview${revisionId != null ? `?revision_id=${revisionId}` : ''}`),
+  firmwareLives: (pid: number, cid: number, capacityMah: number | null) =>
+    req<FirmwareLives>('GET', `/api/projects/${pid}/controllers/${cid}/firmware${capacityMah != null ? `?capacity_mah=${capacityMah}` : ''}`),
+  /** The session a controller's days count on; null: the newest one in which the board woke and slept. */
+  setDaysSession: (pid: number, cid: number, sessionId: number | null) =>
+    req<unknown>('PUT', `/api/projects/${pid}/controllers/${cid}/days-session`, { session_id: sessionId }),
   /** All of a project's batteries at once. */
   setBatteries: (pid: number, b: ProjectBattery[]) => req<Project>('PUT', `/api/projects/${pid}/batteries`, b),
   bench: () => req<Bench | null>('GET', '/api/bench'),

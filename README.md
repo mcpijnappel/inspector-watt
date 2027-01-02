@@ -329,9 +329,19 @@ Everything lives in a **project** (its name, on top, switches between them): one
 - The **bench menu** behind the bench chip ("Garden node · C6 #1") picks the controller being measured: a powered board is
   switched off first, it's refused while recording, and the new limit applies at once. Sessions remember project,
   revision and controller, and keep the settings used in `config.bench`.
-- The **Overview** tab: the board on the bench with its current now, Record and Open Live; per controller the firmware
-  on it and its last session's sleep and average current, charge per wake and battery life; the latest sessions and
-  the notes.
+- The **Overview** tab opens with the days on a charge, and a block per phase as big as the charge it uses. *If it wakes
+  every* shows what waking less often does to both.
+  - The days come from the newest finished session in which the board woke and slept, or from one you pick with *Use
+    another session…*. A session counts as one with sleep when the board slept in at least half of its complete wakes.
+    One without counts only when there is no other, and the page says so. Without phase rules, or without a complete wake
+    in any session, the days come from the average of the whole recording. With more than one controller measured you
+    switch between them.
+  - Without a battery it opens with the average current, and the days for the battery sizes in the Library.
+  - *Battery life per firmware* compares the versions a controller ran. A session's version comes from its log (a line
+    like `firmware version: 1.4.2` or ESP-IDF's `App version: 1.4.2`), else from what the tracker flashed. A version
+    without a session with sleep says so instead of showing a bar.
+  - Below: the board on the bench with Record and Open Live, what is open in the setup, the latest sessions, every
+    controller's numbers, and the notes.
 
 ### Library
 
@@ -863,7 +873,9 @@ each project's log speed in its Hardware tab.
 | `/api/profiles`, `POST`, `DELETE /api/revisions/{id}/rules`, `/api/presets` | phase rules (the Library's presets, a project's and a revision's own), record presets |
 | `/api/projects`, `/api/projects/{id}`, `.../revisions`, `.../controllers/{id}`, `/api/revisions/{id}`, `.../sensors`, `/api/projects/{id}/batteries` | projects, their hardware revisions, controllers (real boards), parts and batteries |
 | `GET`, `PUT /api/revisions/{id}/guide` `{"marks", "hidden", "changes"}` | a revision's guided setup: each step done (from the data or marked), open (with what is lost) or skipped; what a new revision changed. Not for agents |
-| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller the numbers of its last session with current (`newer`: a later one without; battery life: the revision's battery unless given), and which parts answered |
+| `GET /api/projects/{id}/overview?revision_id=&capacity_mah=` | per controller the `session` its days count on (`how`: from its complete `wakes`, or the `whole` recording), with a block per phase and the what-ifs (`options`); `slept`: false when the board slept in under half of them; `looked`: how many were searched, if not all; `newer`: a later session, and `why` it doesn't count; battery life: the revision's battery unless given; and which parts answered |
+| `GET /api/projects/{id}/controllers/{id}/firmware?capacity_mah=` | a controller's firmware versions, oldest first, each with its average and days, and how many sessions don't say theirs (`unknown`) |
+| `PUT /api/projects/{id}/controllers/{id}/days-session` `{"session_id"}` | the session the days count on; null: the newest one in which the board woke and slept. Not for agents |
 | `GET /api/instruments` | every instrument, capture's and the modules': `id`, `label`, `module`, `on_bench`, `state` (ok, idle, failing, none), `detail`, `error`, `port`, `provides` |
 | `GET /api/setup`, `PUT /api/setup/{id}` `{"on_bench", "port"}`, `PUT …/{id}/steps`, `POST /api/setup/first-start` | Settings › Instruments: each instrument's port, guide steps and the ports plugged in; changes only from the web UI |
 | `GET`, `PUT /api/bench` `{"controller_id"}`, `GET /api/bench/choices` | the board on the bench (not while recording), and the bench menu |
