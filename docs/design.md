@@ -259,6 +259,10 @@ The frame is three parts side by side: the **menu**, the **second column**, and 
     sleeps: its lowest phase uses at most a third of the others' average.
   - Then a row with the bench and the setup, and three columns: firmware, latest sessions, controllers with the notes. Below
     1320 px the sessions take the whole width, and on a phone everything is one column.
+  - **While it loads** the page already has its final height: a hidden stand-in with the same layout and text of the usual length
+    (`standIn`) stands under the headline and the blocks, so nothing below moves when the numbers arrive. "Loading…" (`.loading`) fades
+    in after 0.4 s, so a fast answer shows no flash. Nothing is said about sessions, versions or controllers before it's known. If the
+    call fails, the error and *Try again* stand there.
   - **A session without sleep** counts only when there's no other. Then a line in `--text` under the number says the board never
     slept (or in only 1 of 20 wakes).
   - **Firmware bars** are grey, the version the days are from in `--text`. A version without a session with sleep says so in the

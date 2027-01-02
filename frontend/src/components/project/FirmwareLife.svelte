@@ -1,23 +1,28 @@
 <script lang="ts">
   // Battery life per firmware version of one controller, a bar each (without a battery: the average current, where
-  // shorter is better). Each version counts the session the days would
-  // come from if it were the only one. A version that didn't sleep has words instead of a bar: it doesn't compare.
+  // shorter is better). Each version counts the session the days would come from if it were the only one. A version that didn't sleep has words instead of a bar: it doesn't compare.
   import { api, type FirmwareLife, type FirmwareLives } from '../../lib/api';
   import { ampWords, barDays, comparable, lifeWords, sleptWords } from '../../lib/days';
   import { fmtAmps, plural } from '../../lib/format';
   import { sessionHref } from '../../lib/router.svelte';
 
-  /** `again` changes when it has to ask again (a recording stopped, another session counts). */
-  let { pid, cid, capacity, again }: { pid: number; cid: number | null; capacity: number | null; again: unknown } = $props();
+  /** cid null: nothing measured, once `state` is "known" (the overview is in). `again` changes when it has to ask again (a
+   *  recording stopped, another session counts). */
+  type Props = { pid: number; cid: number | null; capacity: number | null; again: unknown; state: 'loading' | 'known' | 'failed' };
+  let { pid, cid, capacity, again, state: overview }: Props = $props();
 
-  let got = $state<FirmwareLives | null>(null);
+  let answer = $state.raw<{ cid: number; lives: FirmwareLives } | null>(null);
+  /** Only of this controller: after a switch the other one's versions are gone at once. */
+  const got = $derived(answer && answer.cid === cid ? answer.lives : null);
   let error = $state('');
   let asked = 0;
   $effect(() => {
     void again;
     const mine = ++asked;
-    if (cid == null) return void (got = null);
-    api.firmwareLives(pid, cid, capacity).then((g) => { if (mine === asked) { got = g; error = ''; } }, (e) => { if (mine === asked) error = (e as Error).message; });
+    error = '';
+    if (cid == null) return;
+    const of = cid;
+    api.firmwareLives(pid, of, capacity).then((lives) => { if (mine === asked) answer = { cid: of, lives }; }, (e) => { if (mine === asked) error = (e as Error).message; });
   });
   const size = (v: FirmwareLife) => (capacity == null ? v.mean_a : v.days == null ? null : barDays(v.days)) ?? 0;
   const bars = $derived(comparable(got?.versions ?? []));
@@ -29,7 +34,8 @@
 <section aria-label="Firmware">
   <h2>{capacity == null ? 'Average current per firmware' : 'Battery life per firmware'}</h2>
   {#if error}<p class="error">{error}</p>
-  {:else if cid != null && !got}<p class="muted">Loading…</p>
+  {:else if overview === 'failed'}<p class="muted">Not loaded.</p>
+  {:else if overview === 'loading' || (cid != null && !got)}<p class="muted loading">Loading…</p>
   {:else if got?.versions.length}
     <ul>
       {#each got.versions as v (v.version)}
@@ -68,5 +74,8 @@
   .val a:hover { text-decoration: underline; }
   small { font-size: var(--fs-small); font-weight: 500; color: var(--muted); }
   .cap { font-size: var(--fs-small); color: var(--muted); }
+  /* one column: room for two versions, so what's below it doesn't move when they arrive */
+  @media (max-width: 720px) { section { min-height: 115px; } }
+  @media (max-width: 720px) and (pointer: coarse) { section { min-height: 147px; } }
   @media (pointer: coarse) { .val a { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; } ul { row-gap: 0; } }
 </style>

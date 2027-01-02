@@ -163,6 +163,10 @@ button.chip { cursor: pointer; color: var(--text); }
 .dot.pulse { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .dot.pulse { animation: none; } }
+/* "Loading…" only when it takes a while: a fast answer shows no flash of it */
+.loading { animation: late 0.15s 0.4s both; }
+@keyframes late { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .loading { animation-duration: 1ms; } }
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-body); font-weight: 500; }
 .input {

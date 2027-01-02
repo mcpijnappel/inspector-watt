@@ -82,8 +82,8 @@
   p { margin: 0; }
   .figure { font-family: var(--display); }
   .n { display: block; margin-left: -0.03em; font-size: min(var(--fs-days), 51cqi); font-weight: 700; line-height: 0.82; letter-spacing: -0.065em; font-variant-numeric: lining-nums; white-space: nowrap; }
-  /* four characters, like 44.5 */
-  .n.long { font-size: min(var(--fs-days), 46cqi); }
+  /* four characters, like 12.3: smaller, and as high with the space under it */
+  .n.long { font-size: min(var(--fs-days), 46cqi); margin-bottom: calc(0.82 * (min(var(--fs-days), 51cqi) - min(var(--fs-days), 46cqi))); }
   .lead { display: block; margin-top: 20px; font-size: var(--fs-lead); font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; }
   .from, .note { font-size: var(--fs-body); color: var(--muted); line-height: 1.45; }
   .awake { color: var(--text); font-weight: 500; }

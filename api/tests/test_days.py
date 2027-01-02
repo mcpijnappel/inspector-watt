@@ -1,6 +1,8 @@
 """Days on a charge (days.py): which session counts, each phase's share, the what-if and the firmware versions. The pure
 parts, then the routes on a real database (TEST_DATABASE_URL, like test_scratch.py)."""
 
+import asyncio
+
 import pytest
 
 from api import days, main
@@ -126,6 +128,37 @@ def forget():
     main._lives.clear()
 
 
+def test_two_calls_at_once_work_a_session_out_once(monkeypatch):
+    s = {"id": 1, "started_at": 0, "n_samples": 1, "signals": None}
+    done = []
+
+    async def profile(*_):
+        return {"id": 1, "updated_at": 0, "rules": RULES, "types": []}
+
+    async def work(*_):
+        await asyncio.sleep(0.01)
+        done.append(1)
+        if len(done) == 1:
+            raise RuntimeError("the database is away")
+        return {"wakes": 3}
+
+    monkeypatch.setattr(main, "session_profile", profile)
+    monkeypatch.setattr(main, "read_life", work)
+
+    async def go():
+        # it goes wrong: for both, and the next one tries again
+        got = await asyncio.gather(main.session_life(s), main.session_life(s), return_exceptions=True)
+        assert [str(e) for e in got] == ["the database is away"] * 2 and len(done) == 1
+        # one call is broken off: the other still gets the answer
+        first, second = asyncio.create_task(main.session_life(s)), asyncio.create_task(main.session_life(s))
+        await asyncio.sleep(0.005)
+        first.cancel()
+        assert await second == {"wakes": 3} and len(done) == 2
+        assert await main.session_life(s) == {"wakes": 3} and len(done) == 2 and not main._working
+
+    asyncio.run(go())
+
+
 NIGHT = [(60 * k + t, x) for k in range(4) for t, x in ((0, "rst:0x5 (SLEEP_WAKEUP)"), (1, "Going to deep sleep"))]
 
 
@@ -247,6 +280,21 @@ def test_a_firmware_version_that_never_slept(node):  # noqa: F811
     sql(url, "UPDATE sessions SET started_at = started_at + interval '1 day' WHERE id = %s", (first,))
     c.put(f"/api/projects/{proj[0]}/controllers/{proj[2]}/days-session", json={"session_id": first})
     assert what() == [("1.0", old, True, 3, False), ("1.1", first, False, 0, True)]
+
+
+@needs_db
+def test_a_project_says_how_many_sessions_can_count(node):  # noqa: F811
+    """The page keeps room for the headline by it, before the overview answers."""
+    c, _cap, url, proj = node
+    ctl = lambda: c.get(f"/api/projects/{proj[0]}").json()["revisions"][0]["controllers"][0]  # noqa: E731
+    counts = lambda: c.get(f"/api/projects/{proj[0]}/overview").json()["controllers"][0]["session"] is not None  # noqa: E731
+    assert (ctl()["sessions"], ctl()["measured"], counts()) == (0, 0, False)
+    add_session(url, proj, None, [UART], NIGHT, 200.0, name="on USB")
+    now = add_session(url, proj, "soak", [PPK2, UART], NIGHT, 200.0, charge_c=0.1, measured_s=200.0)
+    sql(url, "UPDATE sessions SET status = 'running' WHERE id = %s", (now,))
+    assert (ctl()["sessions"], ctl()["measured"], counts()) == (2, 0, False)
+    sql(url, "UPDATE sessions SET status = 'stopped' WHERE id = %s", (now,))
+    assert (ctl()["sessions"], ctl()["measured"], counts()) == (2, 1, True)
 
 
 @needs_db

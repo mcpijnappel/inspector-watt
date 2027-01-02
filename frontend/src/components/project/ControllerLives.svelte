@@ -1,13 +1,20 @@
 <script lang="ts">
   // The Overview's controllers, two lines each: what was flashed on it and its battery life, then asleep, average, per wake,
-  // and the session they come from with the version it ran.
+  // and the session they come from with the version it ran. Until the overview is in: the names, and room for those lines.
   import type { Overview, OverviewRow, Project, Revision } from '../../lib/api';
-  import { ampWords, lifeWords, newerShort, sleptWords } from '../../lib/days';
+  import { ampWords, lifeWords, newerShort, sleptWords, waitingRows } from '../../lib/days';
   import { fwText } from '../../lib/firmware';
   import { fmtAmps, fmtCharge, fmtStarted } from '../../lib/format';
   import { sessionHref, tabHref } from '../../lib/router.svelte';
 
-  let { project, rev, ov }: { project: Project; rev: Revision; ov: Overview | null } = $props();
+  let { project, rev, ov, failed }: { project: Project; rev: Revision; ov: Overview | null; failed: boolean } = $props();
+
+  const rows = $derived(ov?.controllers ?? waitingRows(rev.controllers));
+  /** Lines a controller's numbers usually take: its numbers, and a newer session that doesn't count. */
+  const room = (id: number) => {
+    const c = rev.controllers.find((x) => x.id === id);
+    return !c?.measured ? 1 : c.sessions > 1 ? 3 : 2;
+  };
 
   const hardware = $derived(tabHref(project.id, 'hardware', rev.id));
   /** The version those numbers are of, unless it's what the tracker flashed last: that one is next to the name. */
@@ -20,7 +27,7 @@
 
 <section aria-label="Controllers">
   <div class="top"><h2>{project.scratch ? 'Boards used in Scratch' : 'Controllers'}</h2><a href={hardware}>Hardware</a></div>
-  {#each ov?.controllers ?? [] as c (c.id)}
+  {#each rows as c (c.id)}
     {@const s = c.session}
     {@const v = ran(c)}
     {@const w = s ? (ov!.capacity_mah == null ? ampWords(s.avg_a) : lifeWords(s.battery_days)) : null}
@@ -31,15 +38,16 @@
         {#if c.on_bench}<span class="cap">on the bench</span>{/if}
         {#if w}<span class="life">{w.value} {w.unit}</span>{/if}
       </div>
-      <div class="cap">
-        {#if s}{numbers(c)} · <a href={sessionHref({ id: s.id, project_id: project.id })} title={s.name}>#{s.id}</a>{#if v}{' '}<span class="fw" title="The version #{s.id} ran">{v}</span>{/if}{s.how === 'whole' ? ', whole recording' : ''}
+      <div class="cap" style:min-height="{room(c.id) * 1.5}em">
+        {#if !ov}{#if failed}Not loaded{:else}<span class="loading">Loading…</span>{/if}
+        {:else if s}{numbers(c)} · <a href={sessionHref({ id: s.id, project_id: project.id })} title={s.name}>#{s.id}</a>{#if v}{' '}<span class="fw" title="The version #{s.id} ran">{v}</span>{/if}{s.how === 'whole' ? ', whole recording' : ''}
         {:else if c.sessions}No sessions with current yet
         {:else}No sessions yet{/if}
         {#if c.newer && c.newer.why !== 'pinned'}<br />Newer: <a href={sessionHref({ id: c.newer.id, project_id: project.id })} title={c.newer.name}>#{c.newer.id}</a>, {newerShort(c.newer)}{/if}
       </div>
     </div>
   {:else}
-    <p class="cap">{ov ? (project.scratch ? 'No boards used in Scratch yet.' : `No controllers in ${rev.name} yet.`) : 'Loading…'} {#if ov && !project.scratch}<a href={hardware}>Add one</a>{/if}</p>
+    <p class="cap">{project.scratch ? 'No boards used in Scratch yet.' : `No controllers in ${rev.name} yet.`} {#if !project.scratch}<a href={hardware}>Add one</a>{/if}</p>
   {/each}
 </section>
 
