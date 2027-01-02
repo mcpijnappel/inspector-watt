@@ -59,7 +59,7 @@ Through the browser the folder travels as **one zip file**:
 | `raw_missing` | Full-rate files the recording lists but that weren't on the disk when it was exported. They are left out, with their rows. |
 | `bytes` | The total size of `files`. |
 | `files` | Every file of the bundle except `manifest.json`: path, size in bytes, SHA-256 in hex. |
-| `updated_at` | Only in a backup on a share whose small part was written again (the recording was renamed or moved, or got new events): when. `written_at` stays when the bundle was first written. |
+| `updated_at` | Only in a backup on a share whose small part was written again (the recording was renamed or moved, or got new events or findings): when. `written_at` stays when the bundle was first written. |
 
 ## rows/
 
@@ -69,6 +69,7 @@ One Parquet file (zstd) per table that holds a recording's rows. In version 1 th
 |---|---|
 | `events` | Wakes, gaps, resets, phases found, bus windows, and other things that happened |
 | `event_counts` | How many events and bus messages of each kind |
+| `findings` | What people wrote about a piece of the session, and which of the app's own findings they hid in it (`hides`). What the app finds itself is worked out again. An older bundle doesn't have this table; an older install leaves it out |
 | `raw_segments` | Which full-rate file covers which samples |
 | `log_lines` | Serial log lines from every source |
 | `bus_messages` | Decoded I²C, SPI and UART messages |
@@ -77,7 +78,7 @@ One Parquet file (zstd) per table that holds a recording's rows. In version 1 th
 The columns are the table's own, by name, with these changes:
 
 - `session_id` is left out: the whole file is one recording.
-- `events.id` and `raw_segments.id` are left out: an import numbers them again. The rows keep their order.
+- `events.id`, `findings.id` and `raw_segments.id` are left out: an import numbers them again. The rows keep their order.
 - `raw_segments.path` is the file's path in the bundle (`raw/detail/0000000000000.parquet`), not on the disk.
 
 Types: `bigint` is int64, `integer` int32, `smallint` int16, `real` float32, `double precision` float64, `text`

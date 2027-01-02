@@ -15,8 +15,8 @@ What it writes, in this install's folder on the share (backups.py, docs/backups.
   (nice 19, idle I/O class) in a thread of its own.
 - **Picks up where it was.** What's on the share is in DATA_DIR/backup-state.json, checked against the share's own
   listing at every run: a bundle cut off half way (`recordings/<id>.part/`) is finished, its whole files kept.
-- **Written once.** A recording renamed or moved, or whose events changed, gets only its small part written again:
-  manifest.json and rows/events and rows/event_counts. A recording's identity on the share is its id *and* its
+- **Written once.** A recording renamed or moved, or whose events or findings changed, gets only its small part
+  written again: manifest.json and the rows of SMALL_TABLES. A recording's identity on the share is its id *and* its
   start time, so a new database that numbers recordings from 1 again never mixes them up.
 - **The bin.** A recording deleted on the computer (or moved to Scratch) has its bundle moved to bin/: a rename, also
   while recording. After a day (`bin_days` 1; 0: at once) it's deleted: the bin is the only thing the app ever
@@ -63,7 +63,7 @@ RETRY_S = 900.0  # a run that failed (the share away, a login refused, …) is t
 TICK_S = 30.0
 GATE_S = 2.0  # while a run writes, how often it asks whether a recording started
 RUNS_KEPT = 20
-SMALL_TABLES = ("events", "event_counts")  # what's written again when a recording changes after its bundle
+SMALL_TABLES = ("events", "event_counts", "findings")  # what's written again when a recording changes after its bundle
 ROWS_PER_HOUR = 6_000_000  # the database rows of an hour of recording in a bundle, about (for the space needed)
 SNAPSHOT_BYTES = 2 << 20
 FULL_MARGIN = 64 << 20  # a bundle isn't started with less than its size plus this free on the share
@@ -165,7 +165,7 @@ class Local:
     scratch: bool
     raw_bytes: int
     hours: float
-    small: str | None = None  # a digest of its small part: the row, its board's names, its events
+    small: str | None = None  # a digest of its small part: the row, its board's names, its events, its findings
     archived: bool = False  # its full-rate files are only on the share (archive.py)
 
     @property
@@ -427,11 +427,12 @@ class Runner:
             self._wake.set()
 
     async def local(self, small: bool = False) -> dict[int, Local]:
-        """Every recording here (with the digest of its small part when asked: that counts its events)."""
+        """Every recording here (with the digest of its small part when asked: that counts its events and findings)."""
         dig = """md5(to_jsonb(s)::text || '|' || coalesce(pj.name, '') || '|' || coalesce(rv.name, '') || '|' ||
                  coalesce(ct.name, '') || '|' || (SELECT count(*) || ':' || coalesce(max(e.id), 0) FROM events e
                  WHERE e.session_id = s.id) || '|' || (SELECT coalesce(sum(c.n), 0) FROM event_counts c
-                 WHERE c.session_id = s.id))""" if small else "NULL"
+                 WHERE c.session_id = s.id) || coalesce((SELECT '|' || count(*) || ':' || sum(f.id) || ':' || extract(epoch FROM max(f.updated_at))
+                 FROM findings f WHERE f.session_id = s.id HAVING count(*) > 0), ''))""" if small else "NULL"
         async with self.d.pool().connection() as conn:
             rows = await (await conn.execute(f"""
                 SELECT s.id, s.status, s.started_at, s.stopped_at, coalesce(pj.scratch, false) AS scratch,
@@ -774,7 +775,7 @@ class Runner:
             await asyncio.to_thread(shutil.rmtree, staging, True)
 
     async def _small(self, own: OwnFolder, s: Local, known: dict) -> int:
-        """manifest.json, rows/events and rows/event_counts of a recording's bundle, again. Bytes written."""
+        """manifest.json and the SMALL_TABLES of a recording's bundle, again. Bytes written."""
         k = known[str(s.id)]
         base = f"{k.get('where') or 'recordings'}/{s.id}"
         m = json.loads(await self.io(own.read, f"{base}/manifest.json"))

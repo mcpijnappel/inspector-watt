@@ -31,7 +31,8 @@ inspector-watt/
   It includes the agents' MCP tokens and the boards' upload tokens, so a restore brings them back. The SMB password
   is never in it: it lives in `data/secrets/`, not in the database.
 - **Recordings:** each one's bundle, written once. When a recording is renamed, moved to another project or gets new
-  events, only its small part is written again: `manifest.json`, `rows/events.parquet` and `rows/event_counts.parquet`.
+  events or findings, only its small part is written again: `manifest.json` and, in `rows/`, `events.parquet`,
+  `event_counts.parquet` and `findings.parquet`.
 - **Never:** Scratch recordings, and the recording that's running (it goes once it has stopped).
 
 A recording on the share is known by its id **and** its start time. A new database that numbers recordings from 1 again

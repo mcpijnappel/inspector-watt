@@ -5,7 +5,8 @@ a power-on right after the tracker switched the board on, and any reset during o
 tracker (a 'flash' event); everything else is flagged: brownout, watchdog, software
 reset (a crash when panic text comes just before it), or a power-on the tracker didn't cause (the supply dropped).
 Each reset gets the last log line before it (since the previous reset) as its explanation: firmware logs a
-"Rebooting..." line before a restart on purpose, e.g. after an update. Grouping: software resets by that line,
+"Rebooting..." line before a restart on purpose, e.g. after an update. What the chip itself prints at every start (around
+the rst line: its ROM's version, and what it loads) is never one. Grouping: software resets by that line,
 crashes by their panic text, everything else (brownout, watchdog, power lost) by kind alone.
 """
 
@@ -16,6 +17,15 @@ import re
 
 RST = re.compile(r"rst:(0x[0-9a-fA-F]+)\s*\(([^)]*)\)")
 PANIC = re.compile(r"Guru Meditation|abort\(\) was called|Backtrace:|panic", re.IGNORECASE)
+# The chip's own lines at every start, at the end of a line: a firmware line that was cut off can stand in front of them.
+ROM = re.compile(r"""(?:
+    ESP-ROM:\S* | Build:[A-Z][a-z]{2}\ +\d+\ +\d{4}                            # just before rst
+  | ets\ [A-Z][a-z]{2}\ +\d+\ \d{4}\ [\d:]+ | ets_main\.c\ \d+                 # the same on the first ESP32
+  | (?:Core\d\ )?Saved\ PC:\s*0x[0-9a-fA-F]+                                 # after it
+  | (?:configsip:\ *\d+,\ *)?SPIWP:\s*0x[0-9a-fA-F]+ | clk_drv:0x[0-9a-fA-F]+,.*
+  | (?:SPI\ )?mode:\s*[A-Z]+,\ clock\ div:\s*\d+
+  | load:0x[0-9a-fA-F]+,\ *len:\s*(?:0x)?[0-9a-fA-F]+ | entry\ 0x[0-9a-fA-F]+
+)\s*$""", re.VERBOSE)
 POWER_ON_GRACE_S = 2.0  # a power-on this soon after the tracker switched the board on is the tracker's own
 FLASH_GRACE_S = 5.0  # after a flash ends: the board boots the new firmware
 LOOK_BACK_S = 10.0  # explanation and panic text: this far before the reset
@@ -47,6 +57,13 @@ def classify(text: str) -> tuple[str, str, str] | None:
     return kind, code, name
 
 
+def said(text: str) -> str:
+    """What the firmware logged in this line, without the chip's own start-up text; "" when that's all there is."""
+    m = ROM.search(text)
+    left = text[:m.start()].strip() if m else text.strip()
+    return left if not m or re.search(r"\w", left) else ""
+
+
 def find_resets(lines: list[tuple[float, str]], tracker_on: list[float],
                 flashes: list[tuple[float, float]] = ()) -> list[dict]:
     """lines: (session seconds, text) sorted by time; tracker_on: times the tracker switched the board on;
@@ -73,12 +90,12 @@ def find_resets(lines: list[tuple[float, str]], tracker_on: list[float],
             if RST.search(lines[j][1]):
                 lo = j + 1
                 break
-        before = [x for _, x in lines[lo:i] if x.strip()]
-        panic = next((x.strip() for x in before if PANIC.search(x)), None)
+        before = [x for _, y in lines[lo:i] if (x := said(y))]
+        panic = next((x for x in before if PANIC.search(x)), None)
         if kind == "software" and panic:
             kind = "crash"
         out.append({"t": t, "kind": kind, "label": LABELS.get(kind, chip.lower() or "reset"), "code": code, "chip": chip,
-                    "explanation": before[-1].strip() if before else None, "panic": panic})
+                    "explanation": before[-1] if before else None, "panic": panic})
     return out
 
 
@@ -96,8 +113,17 @@ def group_key(r: dict) -> tuple[str, str]:
     return r["kind"], ""
 
 
+def _both(a: str | None, b: str | None) -> str | None:
+    """One line for two resets of a group, whose lines only differ in their numbers: # where they do."""
+    if a is None or b is None or a == b:
+        return a
+    x, y = re.split(r"(\d+|#)", a), re.split(r"(\d+|#)", b)
+    return "".join(p if p == q else "#" for p, q in zip(x, y)) if len(x) == len(y) else a
+
+
 def group(resets: list[dict]) -> list[dict]:
-    """Resets of the same kind and cause together, most frequent first."""
+    """Resets of the same kind and cause together, most frequent first. Their line holds for all of them: # stands for a
+    number that differs."""
     groups: dict[tuple[str, str], dict] = {}
     for r in resets:
         g = groups.setdefault(group_key(r), {
@@ -105,6 +131,9 @@ def group(resets: list[dict]) -> list[dict]:
             # The reason line, for software resets (for the others it's just whatever came before the first one).
             "explanation": r["explanation"] if r["kind"] == "software" else None,
             "count": 0, "first_t": r["t"], "times": []})
+        if g["count"]:
+            g["panic"] = _both(g["panic"], r["panic"]) if r["kind"] == "crash" else g["panic"]
+            g["explanation"] = _both(g["explanation"], r["explanation"]) if r["kind"] == "software" else None
         g["count"] += 1
         g["times"].append(r["t"])
     return sorted(groups.values(), key=lambda g: (-g["count"], g["first_t"]))

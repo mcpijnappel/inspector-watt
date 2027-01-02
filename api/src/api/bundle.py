@@ -49,6 +49,7 @@ APP_GIT = os.environ.get("APP_GIT", "")
 TABLES = {
     "events": ("id", False),
     "event_counts": ("module, kind", False),
+    "findings": ("id", False),
     "raw_segments": ("start_idx, id", False),
     "log_lines": ("ts, source", True),
     "bus_messages": ("start_idx, ts", True),
@@ -61,7 +62,7 @@ NOT_IN_BUNDLE = {
     "rollup_1m": "made from rollup_1s",
     "rollup_1h": "made from rollup_1m",
 }
-NEW_IDS = {"events": "id", "raw_segments": "id"}  # numbered again on import: left out of the file
+NEW_IDS = {"events": "id", "findings": "id", "raw_segments": "id"}  # numbered again on import: left out of the file
 SESSION_LINKS = ("project_id", "revision_id", "controller_id")  # ids of this install: the bundle has names instead
 MARGIN = timedelta(hours=1)  # rows may be a little before or after their recording (as removal.py)
 SAMPLES_PER_FILE = 60 * 100_000  # a raw file covers at most a minute: longer ones are split

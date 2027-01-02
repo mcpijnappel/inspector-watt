@@ -24,6 +24,8 @@ new firmware from PlatformIO, so an agent can change the firmware, measure the r
 - **Phases and cycles:** log lines split each wake-up into phases (boot, measure, connect, upload, sleep),
   with the charge of each phase. Name kinds of cycles (measure only, upload...) and get the average of each.
   Print a few [plain log lines](docs/firmware-logging.md) and the Default profile finds them with no setup.
+- **Findings:** what stands out in a session, in a sentence each: the phase that takes the most charge, unexpected
+  resets, warnings that keep coming back, a sleep current that changed. Add your own to a piece of the line.
 - **Battery life:** an estimate from the real mix of wake-ups, with what-ifs (another sleep time, a phase
   left out, upload every N wakes).
 - **Compare:** two cycles on top of each other, from one session or two (e.g. before and after a
@@ -224,6 +226,17 @@ name kinds of cycles.
   begin Connect (a period spanning several wake-ups).
 - The cycle menu steps through one type and the phase table averages it. A cycle counts when it ended and
   its data is complete; it doesn't need every phase.
+
+**Findings** are next to the chart, each with a number that is also above the line; click one to go there. The app finds:
+
+- unexpected resets, and the phase that takes the most charge;
+- errors and warnings that came three times or more (the three most frequent);
+- a sleep current at least 10 % (and 1 µA) different from the session before it in which the same controller slept.
+
+They say what was measured, not why. To add your own, drag over the line and choose **Add finding**, or press **+ Add** and
+then pick the piece. *Hide* removes one of the app's from that session only. Your own are part of the session: they go along
+in an export, a backup and the archive. The first finding is under the session's name in the Sessions list, and the
+Overview shows them in the block of their phase.
 
 **Battery life** uses the real mix of wake-ups, with what-ifs: another sleep time, a phase left out, a
 type every N wakes, or another battery.

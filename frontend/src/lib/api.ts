@@ -1,6 +1,7 @@
 // Typed access to the api service (/api/...) and, through it, the capture service (/api/device/...).
 
 import type { Newer } from './days';
+import type { Finding, Findings } from './findings';
 import type { ImportResult } from './bundlewords';
 
 /** A signal an instrument provides; power also says whether it can be switched and its voltage set. */
@@ -467,7 +468,7 @@ export type CountedSession = { id: number; name: string; started_at: string; dur
   slept: boolean | null; sleep_wakes: number | null;
   /** None of the newest this many had sleep, and there are more; null: all were looked through, or not needed. */
   looked: number | null;
-  sleep_a: number | null; sleep_phase: string | null; wake_c: number | null; wakes: number | null; every_s: number | null; blocks: LifeBlock[]; options: LifeOption[] };
+  sleep_a: number | null; sleep_phase: string | null; wake_c: number | null; wakes: number | null; every_s: number | null; blocks: LifeBlock[]; options: LifeOption[]; findings: Finding[] };
 /** The project's home: per controller, the numbers of the session its days count on. */
 export type OverviewRow = { id: number; name: string; type: string; on_bench: boolean; sessions: number; firmware: Firmware | null; session: CountedSession | null;
   /** Its newest session, when that's another one, and why it doesn't count. */
@@ -542,6 +543,8 @@ export type SessionSummary = {
   controller_name?: string | null;
   /** null: no current to find them in (cycles then: how many its log has). */
   wakes?: number | null;
+  /** Its first finding; null: none, or not worked out yet. */
+  finding?: Finding | null;
   cycles?: number;
   raw_bytes?: number;
   /** Modules that added to the session (analyzer: its decoded bus messages and stretches); null: none. */
@@ -565,7 +568,8 @@ export type ResetGroup = {
   /** "brownout", "watchdog", "crash", "software reset", "power lost", or the chip's own name. */
   label: string;
   chip: string;
-  /** The last log line in the 10 s before the reset (why it restarted, e.g. "Rebooting..." after an update). */
+  /** The last log line in the 10 s before the reset (why it restarted, e.g. "Rebooting..." after an update), never one the
+   *  chip prints itself at every start. # stands for a number that differs within the group. */
   explanation: string | null;
   panic: string | null;
   count: number;
@@ -1190,6 +1194,11 @@ export const api = {
   exportHref: (id: number) => `/api/sessions/${id}/export`,
   trace: (id: number, start: number, end: number, points: number, signal?: AbortSignal) =>
     req<Trace>('GET', `/api/sessions/${id}/trace?start_s=${start}&end_s=${end}&points=${points}`, undefined, signal),
+  findings: (id: number) => req<Findings>('GET', `/api/sessions/${id}/findings`),
+  addFinding: (id: number, f: { text: string; start_s: number; end_s: number }) => req<Findings & { id: number }>('POST', `/api/sessions/${id}/findings`, f),
+  changeFinding: (id: number, fid: number, f: { text: string; start_s?: number; end_s?: number }) => req<Findings>('PATCH', `/api/sessions/${id}/findings/${fid}`, f),
+  deleteFinding: (id: number, fid: number) => req<Findings>('DELETE', `/api/sessions/${id}/findings/${fid}`),
+  hideFinding: (id: number, key: string, hidden: boolean) => req<Findings>('PUT', `/api/sessions/${id}/findings/hidden`, { key, hidden }),
   sessionStats: (id: number, start?: number, end?: number) =>
     req<SessionStats>('GET', `/api/sessions/${id}/stats${start == null ? '' : `?start_s=${start}&end_s=${end}`}`),
   events: (id: number, kind?: string) => req<SessionEvent[]>('GET', `/api/sessions/${id}/events?limit=20000${kind ? `&kind=${kind}` : ''}`),

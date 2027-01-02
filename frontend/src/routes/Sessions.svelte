@@ -8,12 +8,13 @@
   import { WHILE_RECORDING } from '../lib/bundlewords';
   import { computer } from '../lib/computer.svelte';
   import { scratchProject } from '../lib/scratch.svelte';
+  import { findingText } from '../lib/findings';
   import { fwText, sessionFirmware } from '../lib/firmware';
   import { fmtAmps, fmtBytes, fmtCharge, fmtSpan, fmtStarted } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { hasCurrent } from '../lib/signals';
   import { sessionList } from '../lib/sessionlist.svelte';
-  import { compareHref, router, sessionHref } from '../lib/router.svelte';
+  import { compareHref, findingHref, router, sessionHref } from '../lib/router.svelte';
 
   const sessions = $derived(sessionList.all);
   const loaded = $derived(sessionList.loaded);
@@ -48,7 +49,7 @@
   $effect(() => archive.watch(() => void load())); // an archive step finished: its mark changes
 
   const shown = $derived(
-    mine.filter((s) => (kind === 'all' || s.kind === kind) && inPlace(s.config, place) && (revision === 'all' || s.revision_id === revision) && (controller === 'all' || s.controller_id === controller) && (!query.trim() || `${s.name} ${s.notes}`.toLowerCase().includes(query.trim().toLowerCase()))),
+    mine.filter((s) => (kind === 'all' || s.kind === kind) && inPlace(s.config, place) && (revision === 'all' || s.revision_id === revision) && (controller === 'all' || s.controller_id === controller) && (!query.trim() || `${s.name} ${s.notes} ${findingText(s.finding)}`.toLowerCase().includes(query.trim().toLowerCase()))),
   );
   const totalRaw = $derived(mine.reduce((a, s) => a + (archivedOf(s.config) ? 0 : s.raw_bytes ?? 0), 0));
   const totalArchived = $derived(mine.reduce((a, s) => a + (archivedOf(s.config) ? s.raw_bytes ?? 0 : 0), 0));
@@ -115,7 +116,7 @@
     <label class="search">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4-4"></path></svg>
       <span class="sr-only">Search sessions</span>
-      <input type="search" placeholder="Search names and notes" bind:value={query} />
+      <input type="search" placeholder="Search names, notes, findings" bind:value={query} />
     </label>
     <div class="seg" role="group" aria-label="Kind">
       <button type="button" aria-pressed={kind === 'all'} onclick={() => (kind = 'all')}>All</button>
@@ -185,6 +186,7 @@
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 4h6l-1 6 3 3v2H7v-2l3-3z"></path></svg>kept here</span>{/if}
               {#each moduleBadges(s.modules) as b (b.label)}<span class="badge mod" title={b.title}>{b.label}</span>{/each}
               {#if s.notes}<div class="notes clamp" title={s.notes}>{s.notes}</div>{/if}
+              {#if s.finding}{@const f = findingText(s.finding)}<a class="finding" href={findingHref(s, s.finding)} title={f}>{f}</a>{/if}
             </td>
             <td class="board">
               {#if s.controller_name || s.project_name}
@@ -286,6 +288,9 @@
   .name:hover { text-decoration: underline; }
   .notes { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
   .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  /* contain: a long one is cut off, and never makes the column wider */
+  .finding { display: block; contain: inline-size; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--text); text-decoration: none; }
+  .finding:hover { text-decoration: underline; }
   .recd { font-size: var(--fs-small); color: var(--muted); }
   .recd > div { margin-top: 2px; }
   .board { min-width: 130px; max-width: 220px; }
