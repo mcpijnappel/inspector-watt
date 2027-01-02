@@ -34,6 +34,7 @@
   --current-band: rgba(255, 176, 32, 0.18);
   --sel: rgba(76, 141, 255, 0.16);
   --grid: rgba(47, 47, 52, 0.7);
+  --block-mix: 24%; /* of a phase's colour in its block on the Overview */
   --rec-bg: rgba(255, 95, 87, 0.12);
   --ok-bg: rgba(76, 195, 138, 0.12);
   --warn-bg: rgba(232, 197, 71, 0.12);
@@ -70,6 +71,7 @@
   --current-band: rgba(179, 77, 0, 0.14);
   --sel: rgba(26, 86, 240, 0.1);
   --grid: rgba(218, 218, 222, 0.7);
+  --block-mix: 20%;
   --rec-bg: rgba(192, 40, 42, 0.09);
   --ok-bg: rgba(26, 122, 74, 0.09);
   --warn-bg: rgba(133, 101, 0, 0.09);
@@ -82,13 +84,17 @@
   --font: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --display: 'Space Grotesk Variable', 'Space Grotesk', var(--font);
   --mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  /* type scale: the only six sizes */
+  /* type scale: six sizes for everything, and large ones for the Overview */
   --fs-caption: 11px;
   --fs-small: 12px;
   --fs-body: 13px;
   --fs-heading: 15px;
   --fs-title: 18px;
   --fs-number: 22px;
+  --fs-lead: 38px;
+  --fs-block: 52px; /* LifeBlocks.svelte knows these two: it works out which one fits */
+  --fs-block-small: 30px;
+  --fs-days: 212px;
   /* corners */
   --r-tag: 4px;
   --r-control: 8px;
@@ -102,7 +108,7 @@
   --topbar-h: 0px;
 }
 @media (max-width: 1000px) { :root { --rail-w: 70px; } }
-@media (max-width: 720px) { :root { --rail-w: 0px; --bottom-h: calc(60px + env(safe-area-inset-bottom)); } }
+@media (max-width: 720px) { :root { --fs-lead: 24px; --fs-days: 124px; --rail-w: 0px; --bottom-h: calc(60px + env(safe-area-inset-bottom)); } }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: var(--fs-body); }

@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from . import bundle
 from . import chips as chip_library
 from . import controllers as controller_library
+from . import days
 from .busnames import fold_repeats, name_session_bus
 from .clocktimes import wall_of
 from .migrate import migrate, pending as pending_migrations
@@ -1457,39 +1458,142 @@ def board_label(s: dict) -> str | None:
     return " · ".join(x for x in (s.get("project_name"), s.get("controller_name")) if x) or None
 
 
+# days on a charge (days.py): which session of a controller counts, and what it says ------------------------
+_lives: dict[tuple, dict | None] = {}  # (session, its start, its rules, its samples) -> days.life_of(); small, so kept for many
+_versions: dict[tuple, str | None] = {}  # (session, its start, its samples) -> what its log says it runs
+
+
+async def session_life(s: dict) -> dict | None:
+    """What a session's complete wakes say (days.life_of), or None without one."""
+    prof = await session_profile(s, None)
+    if prof is None or not prof["rules"] or not has_current(s):
+        return None
+    key = (s["id"], s["started_at"], prof["id"], prof["updated_at"], s["n_samples"])
+    if key not in _lives:
+        res, cycles = await phases_and_cycles(s["id"])
+        if len(_lives) > 2000:
+            _lives.clear()
+        _lives[key] = days.life_of(type_views(cycles, prof["rules"], prof["types"], True), prof["rules"]) if res["stats"] else None
+    return _lives[key]
+
+
+async def session_version(s: dict) -> str | None:
+    """The firmware version a session ran: what its main log says, else what the tracker had flashed."""
+    key = (s["id"], s["started_at"], s["n_samples"])
+    if key not in _versions:
+        lines = [] if main_log(s) is None else await q_all(
+            "SELECT DISTINCT text FROM log_lines WHERE session_id = %s AND source = %s AND text ~* %s LIMIT 200",
+            (s["id"], main_log(s), days.VERSION_SQL))
+        if len(_versions) > 5000:
+            _versions.clear()
+        _versions[key] = days.log_version([r["text"] for r in lines])
+    return _versions[key] or days.flashed_version((s.get("config") or {}).get("firmware"))
+
+
+async def measured_sessions(cid: int) -> list[dict]:
+    """A controller's finished sessions with current, newest first."""
+    return [summarize(s) for s in await q_all(
+        f"SELECT s.*, {SESSION_NAMES} FROM sessions s {SESSION_JOINS} WHERE s.controller_id = %s AND s.signals @> %s "
+        "AND s.status <> 'running' ORDER BY s.id DESC", (cid, Jsonb(CURRENT_SIGNAL)))]
+
+
+def pinned_of(c: dict, sessions: list[dict]) -> dict | None:
+    """The session a person picked for a controller's days, if it's still one of its own."""
+    at = c.get("days_pin")
+    return next((s for s in sessions if at and abs((s["started_at"] - at).total_seconds()) < 0.001), None)
+
+
+async def pick_session(sessions: list[dict], tries: int) -> tuple[dict | None, dict | None, int | None]:
+    """(the session that counts, its life, looked) out of these, newest first: the newest in which the board slept, else
+    the newest with a complete wake, else the newest with an average (life None: the whole recording's). looked: how many
+    were looked through when none of those had sleep and there are more."""
+    awake = None
+    for s in sessions[:tries]:
+        life = await session_life(s)
+        if life and life["sleep_phase"] is not None:
+            return s, life, None
+        if life and awake is None:
+            awake = s, life
+    looked = tries if len(sessions) > tries else None
+    if awake:
+        return *awake, looked
+    return next((s for s in sessions if s["avg_current_a"] and s["avg_current_a"] > 0), None), None, looked
+
+
+async def counted_session(c: dict, sessions: list[dict]) -> tuple[dict | None, dict | None, int | None]:
+    """The session a controller's days come from: the pinned one, else pick_session's."""
+    pin = pinned_of(c, sessions)
+    return (pin, await session_life(pin), None) if pin else await pick_session(sessions, days.TRIES)
+
+
 async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
-    """Per controller of a revision, from its last session with current: sleep and average current, charge per wake,
-    battery life (None without a capacity), phases; `newer`: its last session, when that's one without. And its parts on the bus as the newest recording with decoded I2C saw them (with a bus module)."""
+    """Per controller of a revision what its days on a charge come from (counted_session): sleep and average current,
+    charge per wake, the phases' shares, battery life (None without a capacity) now and when it wakes less often;
+    `newer`: its last session, when that's another one. And its parts on the bus as the newest recording with decoded
+    I2C saw them (with a bus module)."""
     out = []
     for c in rev["controllers"]:
         row = {"id": c["id"], "name": c["name"], "type": c["type"]["name"], "on_bench": c.get("on_bench", False),
                "firmware": c.get("firmware"),
                "sessions": c.get("sessions", 0), "session": None, "newer": None}
         newest = c.get("last_session")
-        last = await q_one("SELECT id FROM sessions WHERE controller_id = %s AND signals @> %s ORDER BY id DESC LIMIT 1",
-                           (c["id"], Jsonb(CURRENT_SIGNAL))) if newest else None
-        if newest and (last is None or last["id"] != newest["id"]):
+        sessions = await measured_sessions(c["id"]) if newest else []
+        s, life, looked = await counted_session(c, sessions)
+        if newest and (s is None or s["id"] != newest["id"]):
+            n = await get_session(newest["id"])
             row["newer"] = {k: newest[k] for k in ("id", "name", "started_at")}
-        if last:
-            s = await get_session(last["id"])
+            if n["status"] == "running" or not has_current(n):
+                row["newer"]["why"] = "running" if n["status"] == "running" else "no_current"
+            elif s and pinned_of(c, sessions):
+                row["newer"]["why"] = "pinned"
+            else:
+                other = await session_life(n)
+                row["newer"] |= {"why": "no_sleep", "wakes": other["wakes"], "sleep_wakes": other["sleep_wakes"]} if other else {"why": "no_wake"}
+        if s:
+            mean = life["mean_a"] if life else s["avg_current_a"]
+            prof = await session_profile(s, None)
             row["session"] = {"id": s["id"], "name": s["name"], "started_at": s["started_at"], "duration_s": s["duration_s"],
-                              "avg_a": s["avg_current_a"], "status": s["status"], "voltage_mv": (s["config"] or {}).get("voltage_mv")}
-            try:
-                res, _ = await phases_and_cycles(last["id"])
-                row["session"]["profile"] = res["profile"]["name"] if res["profile"] and res["profile"]["rules"] else None
-                if not res["stats"] or not res["stats"][0]["usable"]:
-                    raise HTTPException(404, "no complete wakes")
-                bat = await session_battery(last["id"], capacity_mah=capacity_mah or 1000, sleep_s=None, without=[], type=None, every=None)
-                allw = next((m for m in bat["mix"] if m["type"] == "All wakes"), bat["mix"][0] if bat["mix"] else None)
-                row["session"].update({
-                    "sleep_a": bat["sleep"]["mean_a"], "sleep_phase": bat["sleep"]["phase"],
-                    "wake_c": allw["charge_c"] if allw else None, "wakes": allw["wakes"] if allw else None,
-                    "battery_days": (bat["measured"] or {}).get("days") if capacity_mah else None,
-                    "phases": (res["stats"][0] if res["stats"] else {}).get("phases")})
-            except HTTPException:
-                pass  # no phase rules, or no wakes yet: the averages only
+                              "avg_a": mean, "status": s["status"], "voltage_mv": (s["config"] or {}).get("voltage_mv"),
+                              "profile": prof["name"] if prof and prof["rules"] else None,
+                              "how": "wakes" if life else "whole", "looked": looked,
+                              "slept": life["sleep_phase"] is not None if life else None, "pinned": pinned_of(c, sessions) is not None,
+                              "version": await session_version(s), "battery_days": days.days(capacity_mah, mean),
+                              **{k: (life or {}).get(k) for k in ("sleep_a", "sleep_phase", "sleep_wakes", "wake_c", "wakes", "every_s")},
+                              "blocks": (life or {}).get("blocks", []),
+                              "options": [{**o, "days": days.days(capacity_mah, o["mean_a"])} for o in (life or {}).get("options", [])]}
         out.append(row)
     return {"controllers": out, "sensors": await sensors_seen(rev)}
+
+
+async def firmware_lives(c: dict, capacity_mah: float | None) -> dict:
+    """Battery life per firmware version of one controller, oldest first: each from the session that would count if it
+    were the only version (pick_session), the headline's version from the headline's session. `slept` False: the board didn't
+    sleep in it, so it says nothing next to the others. A version without a complete wake has no numbers, unless the controller's
+    own come from a whole recording too. `unknown`: sessions whose version isn't known."""
+    sessions = await measured_sessions(c["id"])
+    head, head_life, head_looked = await counted_session(c, sessions)
+    groups: dict[str, list[dict]] = {}
+    unknown = 0
+    for s in sessions:
+        v = await session_version(s)
+        if v is None:
+            unknown += 1
+        elif v in groups or len(groups) < days.VERSIONS:
+            groups.setdefault(v, []).append(s)
+    out = []
+    for v, mine in groups.items():
+        if head and any(s["id"] == head["id"] for s in mine):
+            s, life, looked = head, head_life, head_looked
+        else:
+            s, life, looked = await pick_session(mine, days.TRIES_PER_VERSION)
+            if life is None and head_life is not None:
+                s = None
+        mean = (life["mean_a"] if life else s["avg_current_a"]) if s else None
+        out.append({"version": v, "sessions": len(mine), "mean_a": mean, "days": days.days(capacity_mah, mean),
+                    "wakes": life["wakes"] if life else None, "sleep_wakes": life["sleep_wakes"] if life else None,
+                    "slept": life["sleep_phase"] is not None if life else None, "looked": looked, "current": bool(s and head and s["id"] == head["id"]),
+                    "session": {k: s[k] for k in ("id", "name", "started_at")} if s else None})
+    return {"versions": out[::-1], "unknown": unknown}
 
 
 def sensor_at(s: dict) -> str | None:
@@ -2531,4 +2635,4 @@ controller_library.setup(app, lambda *a: q_one(*a), lambda *a: q_all(*a), lambda
 projects.setup(app, projects.Deps(lambda *a: q_one(*a), lambda *a: q_all(*a), Jsonb, lambda: mcp_settings(),
                                   lambda: bench_id(), lambda cid: bench_changed(cid), lambda: recording(),
                                   lambda r, cap: project_overview(r, cap), lambda: stream_sources(), lambda: default_streams(),
-                                  lambda sid: remove_session(sid)))
+                                  lambda sid: remove_session(sid), lambda c, cap: firmware_lives(c, cap)))

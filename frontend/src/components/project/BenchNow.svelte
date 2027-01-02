@@ -82,7 +82,7 @@
     <div class="col"><span class="cap">Last minute</span><span class="num">{minute != null ? `${fmtAmps(minute)} avg` : '–'}</span></div>
     {/if}
     {#if measuring && path}
-      <svg viewBox="0 0 {W} {H}" width={W} height={H} role="img" aria-label="Current over the last minute"><path d={path}></path></svg>
+      <svg viewBox="0 0 {W} {H}" height={H} preserveAspectRatio="none" role="img" aria-label="Current over the last minute"><path d={path} vector-effect="non-scaling-stroke"></path></svg>
     {/if}
     <span class="spacer"></span>
     {#if session}<span class="cap rec"><span class="dot rec"></span>recording {fmtDuration(session.duration_s)}</span>{/if}
@@ -105,6 +105,7 @@
   .cap { font-size: var(--fs-small); color: var(--muted); }
   strong { font-weight: 600; font-size: var(--fs-body); }
   .num { font-family: var(--mono); font-size: var(--fs-number); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; min-width: 7ch; }
+  svg { flex: 1 1 80px; width: 80px; max-width: 240px; }
   path { fill: none; stroke: var(--current); stroke-width: 1.5; stroke-linejoin: round; }
   .anchor { position: relative; }
   .btn { text-decoration: none; }
