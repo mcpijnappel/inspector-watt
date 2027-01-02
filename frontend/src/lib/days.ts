@@ -1,5 +1,6 @@
 // The Overview's numbers in words, and its blocks: how long a charge lasts, how often a board wakes, when something
 // was measured, and a block per phase as big as the charge it uses. Pure, tested in tests/days.test.mjs.
+import type { Finding } from './findings';
 import type { CountedSession, Overview, OverviewRow, ProjectController, SessionSummary } from './api';
 import { fmtAmps } from './format.ts';
 
@@ -146,7 +147,7 @@ export function standIn(controllers: ProjectController[], capacityMah: number | 
   const several = measured.some((c) => c.sessions > 1);
   const session: CountedSession = {
     id: 888, name: '', started_at: at, duration_s: 1, avg_a: 888e-6, status: 'stopped', voltage_mv: null, profile: '', how: 'wakes', pinned: false, version: null,
-    slept: true, sleep_wakes: 88, looked: null, sleep_a: null, sleep_phase: null, wake_c: null, wakes: 88, every_s: 300, battery_days: 88, blocks: [],
+    slept: true, sleep_wakes: 88, looked: null, sleep_a: null, sleep_phase: null, wake_c: null, wakes: 88, every_s: 300, battery_days: 88, blocks: [], findings: ['a', 'b', 'c'].map((key, i) => ({ kind: 'own', n: i + 1, key, rule: 0, text: 'Upload takes 62 % of the charge', t: 0, end_t: 1 }) as Finding),
     options: capacityMah == null ? [option] : [option, option, option],
   };
   const row: OverviewRow = { id: -1, name: '', type: '', on_bench: false, sessions: 1, firmware: null, session, newer: several ? { id: 888, name: '', started_at: at, why: 'no_wake' } : null };

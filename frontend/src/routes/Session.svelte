@@ -5,6 +5,9 @@
   import CurrentChart from '../components/CurrentChart.svelte';
   import BusPanel from '../components/BusPanel.svelte';
   import ChipLanes from '../components/ChipLanes.svelte';
+  import EventsPanel from '../components/EventsPanel.svelte';
+  import FindingPins from '../components/FindingPins.svelte';
+  import FindingsPanel from '../components/FindingsPanel.svelte';
   import { batteryHours, batteryText } from '../lib/battery';
   import type { BusEvent, BusSource } from '../lib/bus.svelte';
   import type { Chip as BoardChip, Chips } from '../lib/busfold';
@@ -23,6 +26,7 @@
   import TimelineStrip from '../components/TimelineStrip.svelte';
   import { sessionWarnings, type SessionWiring } from '../lib/buswords';
   import { boardOf, fmtAmps, fmtBytes, fmtCharge, fmtClock, fmtLife, fmtSessionTime as fmtTime, fmtSpan as fmtSpanUs, fmtSpanMs, fmtStarted, plural } from '../lib/format';
+  import { inView, placeOf, viewOf, type Finding, type Findings, type OwnFinding } from '../lib/findings';
   import { gapSpans, withGaps } from '../lib/loggaps';
   import { sameLine, startsPhase, toneOf, type Line } from '../lib/logrows';
   import { logview } from '../lib/logview.svelte';
@@ -95,7 +99,15 @@
   let gapEvents = $state.raw<SessionEvent[]>([]);
   /** Under-voltage, a slowed CPU or urgent heat on the tracker's computer during the recording ("computer" events). */
   let computerMarks = $state.raw<SessionEvent[]>([]);
-  let eventTab = $state<'wake' | 'other'>('wake');
+
+  // findings
+  let found = $state.raw<Findings | null>(null);
+  let foundError = $state('');
+  /** The picked one (its key), and which of its times the chart shows. */
+  let fsel = $state<string | null>(null);
+  let fstep = $state(0);
+  /** Writing one: id null is a new one. Its piece is the selection. */
+  let form = $state<{ id: number | null } | null>(null);
 
   // the logic analyzer's messages stored with the session, for what the chart shows
   let busEvents = $state.raw<BusEvent[]>([]);
@@ -172,8 +184,6 @@
   const cur = $derived(hasCurrent(s));
   const fmtSessionTime = (t: number, sp = 60) => fmtTime(t, cur ? sp : Math.max(sp, 0.5));
   const fmtSpan = (d: number) => (cur ? fmtSpanUs(d) : fmtSpanMs(d));
-  /** Wakes are found in the current: without it there's only the rest. */
-  const shownEvents = $derived(cur ? eventTab : 'other');
   const duration = $derived(s?.duration_s ?? 0);
   const P = $derived(s?.sample_period_s ?? 1e-5);
   /** The analyzer stored messages (or decoded stretches) with this session. */
@@ -224,16 +234,10 @@
   // The overview only marks the visible range once you've zoomed in.
   const wholeView = $derived(view.a <= 1e-3 && view.b >= duration - 1e-3);
   const wakes = $derived(events.filter((e) => e.kind === 'wake'));
-  // Resets come grouped from the session (one row per group), not one row each.
-  const others = $derived([...events.filter((e) => e.kind !== 'wake' && e.kind !== 'reset' && e.kind !== 'log_gap'), ...logGaps]);
   const resets = $derived(s?.resets ?? { count: 0, groups: [] });
   const resetTimes = $derived(resets.groups.flatMap((g) => g.times));
   /** Which reset of each group a click on its row shows next. */
   let resetStep = $state<Record<number, number>>({});
-  const otherRows = $derived(
-    [...others.map((e) => ({ t: e.t, e, g: null as ResetGroup | null, gi: -1 })), ...resets.groups.map((g, gi) => ({ t: g.first_t, e: null, g, gi }))]
-      .sort((x, y) => x.t - y.t),
-  );
   function showReset(t: number) {
     // The lead-up matters: a few seconds before it, a moment after.
     setView({ a: Math.max(0, t - 3), b: Math.min(duration, t + 1) });
@@ -281,6 +285,7 @@
   async function loadSession(first = false) {
     try {
       const prevDur = s?.duration_s ?? 0;
+      const recorded = s?.id === id && s?.status === 'running';
       s = await api.session(id);
       // a link that didn't know the session's project (Settings › Storage): open it inside its own
       if (s.project_id != null && router.route.name === 'session' && router.route.id !== s.project_id) {
@@ -295,8 +300,9 @@
         if (hasCurrent(s)) api.sessionStats(id).then((t) => (total = t)).catch(() => {});
         void loadEvents();
         void loadPhases();
+        void loadFindings();
       } else if (s.status === 'running') {
-        if (Date.now() - lastPhaseLoad > 15000) void loadPhases();
+        if (Date.now() - lastPhaseLoad > 15000) void loadPhases().then(loadFindings);
         // Keep following the end when the whole session (or its end) is in view.
         if (Math.abs(view.b - prevDur) < 0.5 && s.duration_s > prevDur) {
           view = { a: zoomStack.length ? view.a : 0, b: s.duration_s };
@@ -305,6 +311,8 @@
         void loadOverview();
         api.sessionStats(id).then((t) => (total = t)).catch(() => {});
         void loadEvents();
+      } else if (recorded) {
+        void loadPhases().then(loadFindings); // it just ended: now over all of it
       }
     } catch (e) {
       error = (e as Error).message;
@@ -318,6 +326,10 @@
       zoomStack = [];
       selection = null;
       selected = null;
+      found = null;
+      foundError = '';
+      fsel = null;
+      form = null;
       void loadSession(true);
     });
     const t = setInterval(() => {
@@ -335,6 +347,83 @@
       typeKey = phasesRes.types.some((t) => t.name === k) ? k : ALL;
     }
     if (first && rangeMode === 'cycle' && phasesRes?.cycles.length) goCycle(Math.max(0, centerCycle));
+  }
+
+  async function loadFindings() {
+    const mine = id;
+    try {
+      const f = await api.findings(mine);
+      if (mine !== id) return;
+      found = f;
+      foundError = '';
+    } catch (e) {
+      if (mine === id && !found) foundError = (e as Error).message;
+    }
+  }
+  /** What stands below the findings waits for them, so it doesn't move when they come. */
+  const held = $derived(!found && !foundError);
+  let bodyW = $state(0);
+  /** Next to the chart, where the log isn't; else under it. */
+  const beside = $derived(logview.shown === 'rows' && !frame.phone && bodyW >= 976);
+
+  const chartInView = () => void tick().then(() => document.querySelector('.panel.main .chartwrap')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  function pickFinding(f: Finding, k?: number) {
+    const near = (f.times ?? []).findIndex((t) => t >= view.a && t <= view.b);
+    fsel = f.key;
+    fstep = k ?? Math.max(0, near);
+    const p = placeOf(f, fstep);
+    if (!inView(p, view)) setView(viewOf(p, duration));
+    chartInView();
+  }
+  // a link to one of them (the Overview, the sessions list)
+  let linked = '';
+  $effect(() => {
+    const key = router.route.name === 'session' ? router.route.query.get('finding') : null;
+    const link = `${id} ${key}`;
+    if (!found || !key || link === linked) return;
+    linked = link;
+    const f = found.findings.find((x) => x.key === key);
+    if (f) untrack(() => pickFinding(f));
+  });
+
+  function openForm(f: OwnFinding | 'new' | null) {
+    if (f === null) {
+      form = null;
+      clearSelection();
+    } else if (f === 'new') {
+      form = { id: null };
+      fsel = null;
+      chartInView();
+    } else {
+      pickFinding(f);
+      form = { id: f.id };
+      void select({ a: f.t, b: f.end_t! });
+    }
+  }
+  function clearSelection() {
+    selection = null;
+    selStats = null;
+  }
+  async function saveFinding(text: string) {
+    if (!form || !selection) return;
+    const mine = id;
+    const was = found?.findings.find((f) => f.kind === 'own' && f.id === form!.id);
+    const piece = was && was.t === selection.a && was.end_t === selection.b ? {} : { start_s: selection.a, end_s: selection.b };
+    const r = form.id != null ? await api.changeFinding(mine, form.id, { text, ...piece })
+      : await api.addFinding(mine, { text, start_s: selection.a, end_s: selection.b });
+    void sessionList.load();
+    if (mine !== id) return; // another session is open by now
+    found = r;
+    if ('id' in r) fsel = `own:${r.id}`;
+    openForm(null);
+  }
+  async function changeFindings(f: Finding, work: Promise<Findings>) {
+    const mine = id;
+    const r = await work;
+    void sessionList.load();
+    if (mine !== id) return;
+    found = r;
+    if (fsel === f.key) fsel = null;
   }
 
   async function loadOverview() {
@@ -414,8 +503,7 @@
     if (b - a < 2e-4) return;
     if (push) zoomStack = [...zoomStack, { ...view }];
     view = { a, b };
-    selection = null;
-    selStats = null;
+    if (!form) clearSelection(); // the piece a finding is being written about stays
     void loadView();
   }
 
@@ -781,7 +869,7 @@
         highlights={flashHighlights} alerts={resetTimes} onselect={(r) => setView(r)} xLabel={(v) => fmtSessionTime(v, duration)} label="Phases over the whole session" />{/if}
     </section>
 
-    <div class="body">
+    <div class="body" bind:clientWidth={bodyW}>
       <div class="left">
       <section class="panel main" aria-label={cur ? 'Current' : 'Timeline'}>
         <!-- Row 1: what range you're looking at — by time, or by cycle -->
@@ -851,7 +939,7 @@
             </span>
           {/if}
         </div>{/if}
-        {#if selection}
+        {#if selection && !form}
           <div class="sel-bar" aria-live="polite">
             <strong class="mono">Selection {fmtSpan(selection.b - selection.a)}</strong>
             {#if !cur}
@@ -865,17 +953,21 @@
               <span class="faint">{selStats.exact ? 'exact, from raw samples' : 'from summaries'}</span>
             {:else}<span class="faint">calculating…</span>{/if}
             <span class="spacer"></span>
+            <button class="btn small" type="button" onclick={() => openForm('new')}>Add finding</button>
             <button class="btn small" type="button" onclick={() => selection && setView(selection)}>Zoom in</button>
-            <button class="btn small ghost icon" type="button" aria-label="Clear selection" onclick={() => { selection = null; selStats = null; }}>×</button>
+            <button class="btn small ghost icon" type="button" aria-label="Clear selection" onclick={clearSelection}>×</button>
           </div>
         {/if}
         <div class="chartwrap" class:holding>
+          <FindingPins findings={found?.findings ?? []} {scale} selected={fsel} step={fstep} picking={form != null} onpiece={select}
+            onpick={(f) => { if (fsel === f.key) fsel = null; else { fsel = f.key; fstep = Math.max(0, (f.times ?? []).findIndex((t) => t >= view.a && t <= view.b)); } }}>
           {#if cur}<CurrentChart x={tx} mn={tmn} mx={tmx} avg={tavg} {version} {log} {markers} {gaps} alerts={resetTimes} highlights={[...flashHighlights, ...busHighlights]} {cursor} {showBand} {showAvg} {selection} bands={phaseStyle === 'off' ? [] : bands} bandStyle={phaseStyle === 'lines' ? 'lines' : 'bands'}
             onselect={select} height={420} xLabel={(v) => fmtSessionTime(v, span)} label="Current in the selected time range" onscale={(sc) => (scale = sc)}
             {gutter}
             lens={magnifier.on ? { load: loadLens, timeOf: lensTime, onmoment: (t) => (moment = t) } : null} />
           {:else}<TimelineStrip rows={stripRows} view={{ a: view.a, b: Math.max(view.b, view.a + 0.001) }} {version} {selection} onselect={select} alerts={resetTimes}
             highlights={[...flashHighlights, ...busHighlights]} {cursor} xLabel={(v) => fmtSessionTime(v, span)} label="Phases and log lines in the selected time range" onscale={(sc) => (scale = sc)} rowH={34} {gutter} />{/if}
+          </FindingPins>
           {#if lanes.length}<ChipLanes {lanes} {scale} windows={laneWindows} lit={busShade} onhover={(h) => (laneHover = h)} label="Chip lanes: bus messages in view" />{/if}
           {#if hasLog && logview.shown === 'rows'}
             <LogAxis logs={axisLogs} {scale} {selected} onselect={pickLine} oncontext={(l, e) => (ctx = { x: e.clientX, y: e.clientY, line: l as LiveLine })} {selection}
@@ -883,7 +975,7 @@
               empty="No log lines in this part of the recording" bind:marks={rowMarks} bind:gutter />
           {/if}
         </div>
-        <div class="legend" class:away={holding}>
+        <div class="legend" class:away={holding || (frame.phone && form)}>
           {#if cur}<button type="button" class="toggle" aria-pressed={showAvg} onclick={() => (showAvg = !showAvg)}><i class="sw line"></i>average</button>
           <button type="button" class="toggle" aria-pressed={showBand} onclick={() => (showBand = !showBand)}><i class="sw band"></i>min–max per pixel</button>{/if}
           {#if hasLog}<span><i class="sw tick"></i>log line</span>{/if}
@@ -898,6 +990,8 @@
           <span class="faint">· drag to select{hasLog ? ' · click a log line for the cursor · right-click it to start a phase' : ''}</span>
         </div>
       </section>
+      {#if !beside}{@render findingsPanel()}{/if}
+      <div class="rest" class:held={held && !beside}>
       {#if frame.phone}{@render logList()}{/if}
       {#each wireWarnings as w (w)}<p class="wirewarn" role="note">{w}</p>{/each}
       {#if hasBus}<BusPanel source={busSource} />{/if}
@@ -906,72 +1000,19 @@
           ongo={(i) => { if (rangeMode !== 'cycle') setRangeMode('cycle'); goCycle(i); document.querySelector('.panel.main')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }} />
       {/if}
       </div>
+      </div>
 
-      <aside class="side">
+      <aside class="side" class:held={held && (frame.phone || bodyW < 976)}>
         {#if logview.shown === 'list' && !frame.phone}{@render logList()}{/if}
+        {#if beside}{@render findingsPanel()}{/if}
+        <div class="rest" class:held={held && beside}>
 
-        <section class="panel events" aria-label="Events">
-          <div class="panel-head">
-            <h2>Events</h2>
-            {#if cur}<div class="seg" role="group" aria-label="Event type">
-              <button type="button" aria-pressed={eventTab === 'wake'} onclick={() => (eventTab = 'wake')}>Wakes ({wakes.length})</button>
-              <button type="button" aria-pressed={eventTab === 'other'} onclick={() => (eventTab = 'other')}>Other ({otherRows.length}){#if resets.count}<span class="bad"> ⚠</span>{/if}</button>
-            </div>{/if}
-            <span class="spacer"></span>
-            {#if shownEvents === 'wake'}
-              <button class="btn small ghost icon" type="button" aria-label="Previous wake" onclick={() => stepWake(-1)}>‹</button>
-              <button class="btn small ghost icon" type="button" aria-label="Next wake" onclick={() => stepWake(1)}>›</button>
-            {/if}
-          </div>
-          <div class="evlist mono">
-            {#if shownEvents === 'wake'}
-              {#each wakes as e (e.id)}
-                <button type="button" class="ev" class:inview={e.t >= view.a && e.t <= view.b} onclick={() => showEvent(e)}>
-                  <span class="t">{fmtSessionTime(e.t, 10)}</span>
-                  <span>{fmtSpan((e.end_t ?? e.t) - e.t)}</span><span>{fmtCharge(e.charge_c)}</span><span class="muted">peak {fmtAmps(e.peak_a)}</span>
-                </button>
-              {:else}
-                <div class="empty">No wakes detected (current never went above the wake threshold, or it never went below it).</div>
-              {/each}
-            {:else}
-              {#each otherRows as r (r.g ? `g${r.gi}` : r.e?.id)}
-                {#if r.g}
-                  {@const g = r.g}
-                  <button type="button" class="ev reset" class:inview={g.times.some((t) => t >= view.a && t <= view.b)} onclick={() => stepReset(r.gi)}
-                    title={`${g.count}× ${g.label} (${g.chip})${g.panic ? `\n${g.panic}` : ''}${g.explanation ? `\nBefore it: ${g.explanation}` : ''}${g.count > 1 ? '\nClick again for the next one.' : ''}`}>
-                    <span class="t">{fmtSessionTime(g.first_t, 10)}</span>
-                    <span class="kind bad">reset</span><span class="bad">{g.label}{g.count > 1 ? ` ×${g.count}` : ''}</span><span class="muted expl">{g.panic ?? g.explanation ?? ''}</span>
-                  </button>
-                {:else if r.e && r.e.kind === 'flash'}
-                  {@const e = r.e}
-                  {@const cmp = beforeAfterHref(e)}
-                  <div class="evflash" class:inview={e.t >= view.a && e.t <= view.b}>
-                    <button type="button" class="ev" onclick={() => showEvent(e)} title="Show the flash">
-                      <span class="t">{fmtSessionTime(e.t, 10)}</span>
-                      <span class="kind flash">flash</span><span>{str(e.data.project)} {str(e.data.version)}</span><span class="muted">{str(e.data.git)}</span>
-                    </button>
-                    <div class="evmore">
-                      <span class="muted">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''} · from {str(e.data.host) || '?'}{e.data.power_cycled ? ' · power-cycled first' : ''}{e.data.result === 'failed' ? ' · failed' : ''} · resets here are expected</span>
-                      {#if cmp}<a class="btn small" href={cmp} title="The last cycle before the flash against the first one after it">Compare before / after</a>{/if}
-                    </div>
-                  </div>
-                {:else if r.e}
-                  {@const e = r.e}
-                  <button type="button" class="ev" class:inview={e.t >= view.a && e.t <= view.b} onclick={() => showEvent(e)}>
-                    <span class="t">{fmtSessionTime(e.t, 10)}</span>
-                    <span class="kind">{e.kind.replaceAll('_', ' ')}</span><span class="muted why">{e.end_t != null ? fmtSpan(e.end_t - e.t) : ''}{e.kind === 'log_gap' ? ` · ${str(e.data.label)}:` : ''} {e.data.reason ?? (e.data.skipped ? `${str(e.data.skipped)} not stored` : '')}</span>
-                  </button>
-                {/if}
-              {:else}
-                <div class="empty">Nothing else happened.</div>
-              {/each}
-            {/if}
-          </div>
-        </section>
+        <EventsPanel {s} current={cur} {events} {logGaps} {total} {view} timeOf={(t) => fmtSessionTime(t, 10)} spanOf={fmtSpan} onshow={showEvent} onwake={stepWake} onreset={stepReset} compare={beforeAfterHref} />
         {#if cur && s.config.battery}
           <BatteryPanel {id} duration={s.duration_s} battery={s.config.battery as BatteryForm} startMv={(s.config.voltage_mv as number | null) ?? null} {wakes} />
         {/if}
         {#if cur && allStats && views.length}<WhatIf result={phasesRes!} sid={id} battery={s.battery} project={s.project_id ?? null} />{/if}
+        </div>
       </aside>
     </div>
 
@@ -984,12 +1025,20 @@
     {/if}
     {#if rulesOpen && canEditRules}
       <RulesEditor sessionId={id} profileId={phasesRes!.profile!.id} {draft} tab={rulesTab} onclose={() => (rulesOpen = false)}
-        onsaved={() => { rulesOpen = false; draft = null; void loadPhases(); }} />
+        onsaved={() => { rulesOpen = false; draft = null; void loadPhases().then(loadFindings); }} />
     {/if}
   {:else if !error}
     <div class="faint">Loading…</div>
   {/if}
 </div>
+
+{#snippet findingsPanel()}
+  <FindingsPanel result={found} error={foundError} selected={fsel} step={fstep} wide={!beside} phase={(k) => rules[k]?.name} {form} piece={form ? selection : null} stats={selStats}
+    session={{ running: s!.status === 'running', current: cur, lines: mainLines }}
+    onpick={(f) => pickFinding(f)} onstep={(k) => { const f = found?.findings.find((x) => x.key === fsel); if (f) pickFinding(f, k); }}
+    onform={openForm} onwhole={() => void select({ ...view })} onsave={saveFinding}
+    ondelete={(f) => changeFindings(f, api.deleteFinding(id, f.id))} onhide={(f, hidden) => changeFindings(f, api.hideFinding(id, f.key, hidden))} />
+{/snippet}
 
 {#snippet logList()}
   <div class="logwrap" class:holding>
@@ -1059,9 +1108,8 @@
   .resets { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 0; margin: 2px 0 0; border: 0; background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit; }
   .resets .value { margin-top: 0; }
   .resets:hover .sub { text-decoration: underline; }
-  .ev.reset .expl { overflow: hidden; text-overflow: ellipsis; }
-  .chartwrap { position: relative; isolation: isolate; padding: 8px 12px 0 4px; }
-  /* a finger holds the chart: the closest log lines stand right under it, and the page doesn't get shorter meanwhile */
+  .chartwrap { position: relative; scroll-margin-top: 64px; isolation: isolate; padding: 8px 12px 0 4px; }
+  /* a finger holds the chart: the closest log lines stand right under it (and the form of a finding, on a phone), and the page doesn't get shorter meanwhile */
   .legend.away, .chartwrap.holding :global(.lanes .foot) { display: none; }
   .logwrap.holding { margin-bottom: 100vh; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 12px; font-size: var(--fs-small); color: var(--muted); }
@@ -1075,25 +1123,14 @@
   .sw.band { width: 16px; height: 10px; background: var(--current-band); }
   .sw.tick { width: 1px; height: 10px; background: var(--muted); }
   .sw.hatch { width: 14px; height: 9px; background: repeating-linear-gradient(135deg, var(--rec) 0 1px, transparent 1px 5px); }
+  .rest { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .rest:empty { display: none; }
+  .held { visibility: hidden; }
   .side { flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .logwrap { display: flex; height: 460px; }
   .logwrap > :global(*) { flex: 1 1 0; }
-  .events { display: flex; flex-direction: column; max-height: 360px; }
-  .evlist { overflow: auto; padding: 4px 0; font-size: var(--fs-small); }
-  .ev { display: grid; grid-template-columns: 84px minmax(70px, auto) minmax(60px, auto) 1fr; gap: 10px; white-space: nowrap; width: 100%; padding: 4px 14px; border: 0; background: transparent; text-align: left; cursor: pointer; font-family: var(--mono); font-size: var(--fs-small); }
-  .ev .why { white-space: normal; grid-column: 3 / -1; }
-  .ev:hover { background: var(--raised); }
-  .ev.inview { box-shadow: inset 3px 0 0 var(--accent); }
-  .ev .t { color: var(--faint); }
-  .kind { font-weight: 600; }
-  .kind.flash, .value.flash { color: var(--firmware); }
-  .evflash { background: var(--firmware-bg); }
-  .evflash.inview { box-shadow: inset 3px 0 0 var(--accent); }
-  .evflash .ev:hover { background: transparent; }
-  .evmore { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 14px 8px 108px; font-family: var(--font); font-size: var(--fs-small); }
+  .value.flash { color: var(--firmware); }
   .flashkpi { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
-  @media (max-width: 720px) { .evmore { padding-left: 14px; } }
-  .empty { padding: 14px; color: var(--faint); font-family: var(--font); }
   :global(.u-select) { background: var(--sel) !important; box-shadow: inset 1px 0 0 var(--accent), inset -1px 0 0 var(--accent); }
   @media (max-width: 720px) {
     .page { padding: 12px; gap: 12px; }

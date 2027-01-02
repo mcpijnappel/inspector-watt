@@ -2,6 +2,7 @@
 // be tested: lib/frame.svelte.ts feeds it the window and the route.
 import type { SessionSummary } from './api';
 import { archivedOf } from './archivewords.ts';
+import { findingText } from './findings.ts';
 import type { Route } from './router.svelte';
 
 /** From this window width the second column is open next to the page; below it the session list slides over the page. */
@@ -41,11 +42,11 @@ export function stateOf(s: Pick<SessionSummary, 'id' | 'status' | 'config'>, rec
   return archivedOf(s.config) ? { word: 'archived', tone: 'arch' } : null;
 }
 
-/** The sessions of a project that match a search: in the name or notes, or by number ("53", "#53"). */
-export function found<S extends Pick<SessionSummary, 'id' | 'name' | 'notes' | 'project_id'>>(all: S[], projectId: number | null, query = ''): S[] {
+/** The sessions of a project that match a search: in the name, the notes or the first finding, or by number ("53", "#53"). */
+export function found<S extends Pick<SessionSummary, 'id' | 'name' | 'notes' | 'project_id' | 'finding'>>(all: S[], projectId: number | null, query = ''): S[] {
   const q = query.trim().toLowerCase();
   const nr = /^#?(\d+)$/.exec(q)?.[1];
-  return all.filter((s) => s.project_id === projectId && (!q || `${s.name} ${s.notes}`.toLowerCase().includes(q) || String(s.id) === nr));
+  return all.filter((s) => s.project_id === projectId && (!q || `${s.name} ${s.notes} ${findingText(s.finding)}`.toLowerCase().includes(q) || String(s.id) === nr));
 }
 
 /** Where the arrow keys go in a list of n: up, down, the first, the last; null for any other key. */

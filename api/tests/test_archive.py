@@ -375,6 +375,9 @@ def test_the_step_down_keeps_the_1s_summary_through_a_refresh(arch):
     sql(url, "SELECT compress_chunk(c, true) FROM show_chunks('rollup_10ms') c")  # as it is after a day
     before = one_s(url, sid)
     assert len(before) == 90 * 60
+    at = f"/api/sessions/{sid}/findings"
+    own = c.post(at, json={"text": "before it went", "start_s": 100, "end_s": 110}).json()["findings"][0]
+    assert own["mean_a"] is not None
     to_folder(c)
     archive_on(c, step_down=True)
     archive_ids(c, sid)
@@ -391,6 +394,10 @@ def test_the_step_down_keeps_the_1s_summary_through_a_refresh(arch):
     # it starts at 1 s now: a 20 s view gets 1 s buckets, not dots 1 s apart
     t = c.get(f"/api/sessions/{sid}/trace", params={"start_s": 100, "end_s": 400, "points": 1000}).json()
     assert t["tier"] == "1s" and t["source"] == "db"
+    # a finding keeps what was measured when it was written; a new one is measured from what's left
+    assert c.get(at).json()["findings"] == [own]
+    new = next(f for f in c.post(at, json={"text": "after", "start_s": 200, "end_s": 210}).json()["findings"] if f["text"] == "after")
+    assert new["mean_a"] == pytest.approx(own["mean_a"], rel=0.02) and new["t"] == pytest.approx(200)
     # the next pass doesn't step down again while the room is being reused
     c.put("/api/archive/settings", json={"enabled": True, "step_down": True})
     assert settle(c)["log"][0]["op"] == "step_down"

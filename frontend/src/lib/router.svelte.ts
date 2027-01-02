@@ -112,6 +112,9 @@ export function sessionHref(s: { id: number; project_id?: number | null }): stri
   return pid != null ? `#/p/${pid}/sessions/${s.id}` : '#/';
 }
 
+/** A session with one of its findings picked. */
+export const findingHref = (s: { id: number; project_id?: number | null }, f: { key: string }): string => `${sessionHref(s)}?finding=${encodeURIComponent(f.key)}`;
+
 /** Compare inside a project (the one open now unless given): #/p/<id>/compare?a=…&b=… */
 export function compareHref(query: string, pid: number | null = router.projectId): string {
   return `#/p/${pid ?? 0}/compare${query ? `?${query.replace(/^\?/, '')}` : ''}`;

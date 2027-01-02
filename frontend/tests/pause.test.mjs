@@ -50,6 +50,8 @@ test('whatever closes on Escape can be seen to be open (OVERLAYS)', () => {
   for (const f of files) {
     const text = readFileSync(new URL(f, root), 'utf8');
     if (!/'Escape'|use:outside/.test(text)) continue;
+    // no popup: a form in the page, whose text field takes Escape itself (takesText). If it gets one, it's checked again
+    if (f === 'FindingsPanel.svelte' && /<textarea[^>]*onkeydown=\{keys\}/.test(text) && !/use:outside/.test(text)) continue;
     seen++;
     assert.match(text, /class="popover|role=("|\{\w+ \? ')(alert)?dialog|role="listbox"/, f);
   }

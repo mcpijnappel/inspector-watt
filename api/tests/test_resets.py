@@ -1,4 +1,4 @@
-from api.resets import classify, find_resets, group, summary
+from api.resets import classify, find_resets, group, said, summary
 
 SLEEP = "rst:0x5 (SLEEP_WAKEUP),boot:0x7e (SPI_FAST_FLASH_BOOT)"
 POWERON = "rst:0x1 (POWERON),boot:0x7e (SPI_FAST_FLASH_BOOT)"
@@ -63,3 +63,46 @@ def test_resets_during_a_flash_are_expected():
              (30.0, "rst:0xc (SW_CPU),boot:0x7e (SPI_FAST_FLASH_BOOT)")]
     rs = find_resets(lines, [], [(9.5, 12.0)])
     assert [r["t"] for r in rs] == [30.0]  # the boot 2 s after the flash is the new firmware
+
+
+# What an ESP32-C6 prints itself around a reset (the numbers made up)
+BEFORE = ["ESP-ROM:esp32c6-20220919", "Build:Sep 19 2022"]
+AFTER = ["Saved PC:0x4001975a", "SPIWP:0xee", "mode:DIO, clock div:2", "load:0x40875720,len:0x1260", "load:0x4086c110,len:0xdc4",
+         "load:0x4086e610,len:0x3018", "entry 0x4086c110"]
+SW = "rst:0xc (SW_CPU),boot:0x7e (SPI_FAST_FLASH_BOOT)"
+
+
+def boots(*parts: list[str]) -> list[tuple[float, str]]:
+    """Starts after each other, 1 s apart: what the firmware logged, then the chip's lines and a reset."""
+    out, t = [], 3.0
+    for said_ in parts:
+        for k, x in enumerate([*said_, *BEFORE, SW, *AFTER]):
+            out.append((round(t + k * 0.01, 3), x))
+        t += 1.0
+    return out
+
+
+def test_the_chips_own_lines_are_never_the_explanation():
+    rs = find_resets(boots(["[I] WiFi 6 (802.11ax) enabled."], [], ["[I] Connected", ""]), [])
+    # the second restarted before its firmware logged anything: only the chip's lines are in between
+    assert [r["explanation"] for r in rs] == ["[I] WiFi 6 (802.11ax) enabled.", None, "[I] Connected"]
+    assert [(g["count"], g["explanation"]) for g in group(rs)] == [(1, "[I] WiFi 6 (802.11ax) enabled."), (1, None), (1, "[I] Connected")]
+    # the first ESP32 and newer chips say it a little differently
+    for x in (*BEFORE, *AFTER, "ets Jul 29 2019 12:21:46", "configsip: 0, SPIWP:0xee", "SPI mode:DIO, clock div:1", "Core0 Saved PC:0x4fc00b9a",
+              "clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00", "load:0x3fff0030,len:1344", "\x00\ufffdESP-ROM:esp32s3-20210327\r"):
+        assert said(x) == "", x
+    # the firmware's own stay, also cut off in front of the chip's, and when they only look like them
+    assert said("Rebooting...ESP-ROM:esp32c6-20220919") == "Rebooting..."
+    for x in ("mode: sleep", "load: 12 mA", "entry 0x12 not found", "Build:dev", "[I] Saved PC settings", "invalid header: 0xffffffff"):
+        assert said(x) == x
+
+
+def test_a_panic_is_still_found_between_the_chips_lines():
+    rs = find_resets(boots(["Guru Meditation Error: Core  0 panic'ed (Load access fault)", "Backtrace: 0x4200 0x4201"]), [])
+    assert (rs[0]["kind"], rs[0]["explanation"]) == ("crash", "Backtrace: 0x4200 0x4201")
+
+
+def test_a_groups_line_holds_for_all_of_them():
+    rs = find_resets(boots(["[W] WiFi 6: try 3 of 5"], ["[W] WiFi 6: try 4 of 5"], ["[W] WiFi 6: try 12 of 5"], ["Rebooting"]), [])
+    assert [(g["count"], g["explanation"]) for g in group(rs)] == [(3, "[W] WiFi 6: try # of 5"), (1, "Rebooting")]
+    assert rs[0]["explanation"] == "[W] WiFi 6: try 3 of 5"  # each keeps its own

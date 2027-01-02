@@ -222,6 +222,12 @@ Shared classes live in `app.css`. Use them before you write a new style.
     and the legend, filters and Bus panel step aside.
 - **Selection:** the selection mix with a 1 px `--accent` edge.
 - **Alerts:** `--warn`.
+- **Findings on the line** (`FindingPins.svelte`, `lib/findings.ts`): each finding has a number in a ring, the same in the
+  list, above the chart and in the blocks on the Overview. Above the chart it stands at its moment; where they'd overlap they
+  move aside. Their row is always there, also when it's empty, so the chart doesn't move.
+  - The picked one is filled with the accent, and its piece gets the selection mix (one moment: a 2 px `--accent` line).
+  - While a finding is being written, a drag over the chart picks its piece, also with a finger. "Use what's in view"
+    does it without dragging.
 - **Compare:** cycle A in `--current`, cycle B in `--accent`. "Uses more" in `--current`, "uses less" in `--accent`.
   Both glow in that one plain colour, without the lighter peaks and the fill, so A and B can't be mixed up.
 - **Axis text:** `--faint`, mono, caption size. The grid is the chart grid mix.
@@ -267,6 +273,22 @@ The frame is three parts side by side: the **menu**, the **second column**, and 
     slept (or in only 1 of 20 wakes).
   - **Firmware bars** are grey, the version the days are from in `--text`. A version without a session with sleep says so in the
     place of its bar ("#12 never slept"), so it isn't compared. What isn't there says in words what to do; no empty places.
+- **Findings** (`FindingsPanel.svelte`): what stands out in a session, one sentence each with what was measured in bold and the
+  details in small grey text under it. They say what was measured, never why.
+  - **From the app:** unexpected resets, the phase that takes the most charge, errors and warnings that came three times or more
+    (the three most frequent; the rest are counted), and a sleep current that differs 10 % and 1 µA or more from the same board's
+    session before it. They follow the phase rules, so they're worked out each time and never stored.
+  - **From people:** a piece of the line and a sentence. What was measured there is kept with it. Only people add, change, delete
+    and hide; an agent can read them.
+  - **Order:** people's own, then resets, the phase, warnings, sleep. One that isn't useful can be hidden in that session;
+    "1 hidden" brings it back.
+  - **On the Session page** they're next to the chart. With less than 976 px beside the menu and column, or with the log as a list, they're under it, in two
+    columns where that fits. Picking one goes to its moment; one that came more often has ‹ › to step through. Under them the
+    **events** as a short table, whose rows open into the lists.
+  - **On the Overview** the number is in the block of its phase, and at most four sentences are under the blocks. **In the
+    sessions list** the first one is a small line under the name, and the search finds it.
+  - A list or an Overview never waits for them: what comes below them on the Session page is hidden until they're known, and
+    the stand-in on the Overview has room for them.
 - On Live and Session the log is under the line, over the width of the chart. As a list it sits to the right of the chart when
   it fits, else below it. Wide pages stop at 1680 px.
 - **Sticky things** in a page start below `--topbar-h` (0 without a top row) and end above `--bottom-h` (0 except on a phone).

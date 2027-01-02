@@ -437,9 +437,20 @@ def test_a_full_backup_then_an_incremental_one_to_a_folder(env):
     m = bundle.check_folder(home / "recordings" / str(a))
     assert m["session"]["name"] == "soak A, 24 h" and m["updated_at"]
     assert (home / "recordings" / str(d) / "manifest.json").exists()
+
+    # a finding too: added, changed, and gone again
+    f = c.post(f"/api/sessions/{a}/findings", json={"text": "odd", "start_s": 0, "end_s": 1}).json()["findings"][0]
+    assert back_up(c)["small"] == 1 and back_up(c)["small"] == 0
+    m = bundle.check_folder(home / "recordings" / str(a))
+    assert m["tables"]["findings"]["rows"] == 1 and m["session"]["name"] == "soak A, 24 h"
+    c.patch(f"/api/sessions/{a}/findings/{f['id']}", json={"text": "odder"})
+    assert back_up(c)["small"] == 1
+    c.delete(f"/api/sessions/{a}/findings/{f['id']}")
+    assert back_up(c)["small"] == 1
+    assert bundle.check_folder(home / "recordings" / str(a))["tables"]["findings"]["rows"] == 0
     page = c.get("/api/backups").json()
     assert page["pending"] == {"recordings": 0, "bytes": 0} and page["last_good"] and page["warnings"] == []
-    assert [r["trigger"] for r in page["runs"]] == ["manual"] * 3
+    assert [r["trigger"] for r in page["runs"]] == ["manual"] * 7
 
 
 @needs_db

@@ -252,6 +252,13 @@ def test_restore_everything_onto_a_new_sd_card(benches, tmp_path, monkeypatch):
         # before projects (none): it comes back with none, not in Scratch (the next backup would bin it)
         twin = made(url_a, tmp_path / "a", "soak B again", raw=1, start=T0 + timedelta(days=1))
         sql(url_a, "UPDATE sessions SET project_id = NULL, revision_id = NULL, controller_id = NULL WHERE id = %s", (twin,))
+        # findings, in one that's here and in one that was archived before they were added
+        for sid in (a, b):
+            r = c.post(f"/api/sessions/{sid}/findings", json={"text": f"odd in {sid}", "start_s": 1, "end_s": 2})
+            assert r.status_code == 200, r.text
+        sql(url_a, "INSERT INTO findings (session_id, hides) VALUES (%s, 'phase:Boot')", (a,))
+        found = "SELECT session_id, author, start_idx, end_idx, text, data, hides, created_at FROM findings ORDER BY session_id, hides NULLS FIRST"
+        found_a = sql(url_a, found)
         assert back_up(c)["result"] == "ok"
         tokens = [t["name"] for t in c.get("/api/mcp").json()["tokens"]]
         events_a = sql(url_a, "SELECT kind, start_idx, data FROM events WHERE session_id = %s ORDER BY start_idx", (b,))
@@ -280,6 +287,7 @@ def test_restore_everything_onto_a_new_sd_card(benches, tmp_path, monkeypatch):
         assert [t["name"] for t in c.get("/api/mcp").json()["tokens"]] == tokens
         assert sql(url_b, "SELECT count(*) AS n FROM chip_types WHERE name = 'My sensor'")[0]["n"] == 1
         assert sql(url_b, "SELECT kind, start_idx, data FROM events WHERE session_id = %s ORDER BY start_idx", (b,)) == events_a
+        assert len(found_a) == 3 and sql(url_b, found) == found_a
         # whole: its files are here; archived: its rows only, zoom reads the share
         assert len(raw_here(tmp_path / "b", b)) == 1 and raw_here(tmp_path / "b", a) == []
         arch = sql(url_b, "SELECT config FROM sessions WHERE id = %s", (a,))[0]["config"]["archived"]

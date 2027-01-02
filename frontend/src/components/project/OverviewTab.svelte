@@ -221,7 +221,7 @@
   .opening > * { grid-area: 1 / 1; min-width: 0; }
   .stand { visibility: hidden; }
   .hero { --tree: 410px; display: grid; grid-template-columns: minmax(300px, 412px) minmax(0, 1fr); grid-template-rows: 1fr auto; grid-template-areas: 'head tree' 'what tree'; gap: 24px 28px; }
-  .hero.stand { --tree: 470px; }
+  .hero.stand { --tree: 490px; }
   .wait { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 12px 0; }
   .rows { position: relative; }
   .rows > .loading { position: absolute; top: 8px; }
@@ -273,7 +273,7 @@
   @media (max-width: 900px) {
     .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; grid-template-areas: 'head what' 'tree tree'; }
     .hero { --tree: 340px; }
-    .hero.stand { --tree: 400px; }
+    .hero.stand { --tree: 430px; }
     .head, .what { align-self: end; }
     .card { padding: 10px 8px; }
   }
@@ -281,7 +281,7 @@
     .hero, .three { grid-template-columns: minmax(0, 1fr); }
     .three .sessions { order: 0; }
     .hero { --tree: 270px; grid-template-rows: auto 1fr auto; grid-template-areas: 'head' 'tree' 'what'; gap: 16px; }
-    .hero.stand { --tree: 330px; }
+    .hero.stand { --tree: 390px; }
     .spark { flex-basis: 64px; }
   }
 </style>

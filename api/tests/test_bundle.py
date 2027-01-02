@@ -136,6 +136,8 @@ def test_a_recording_with_bus_messages_comes_back_the_same(api, analyzer, data_d
              "E'tab\\there, back\\\\slash, newline\\nnext')", (sid, T0, T0))
     sql(url, "INSERT INTO events (session_id, kind, start_idx, end_idx, ts, end_ts, peak_a, mean_a, charge_c, data) VALUES "
              "(%s, 'wake', 200, 300, %s, %s, 0.0123, 1.5e-7, 3.3e-9, %s)", (sid, T0, T0, json.dumps({"why": "timer", "n": [1, 2.5]})))
+    sql(url, "INSERT INTO findings (session_id, start_idx, end_idx, text, data) VALUES (%s, 200, 300, 'odd, \"quoted\"', '{\"mean_a\": 1.5e-7}')", (sid,))
+    sql(url, "INSERT INTO findings (session_id, hides) VALUES (%s, 'phase:Upload')", (sid,))
     for k in range(3):
         add_raw(url, data_dir, sid, "detail", k * 6_000_000, 6_000_000 if k < 2 else 123_456)
     add_raw(url, data_dir, sid, "event", 50_000_000, 70_000)

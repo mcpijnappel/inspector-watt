@@ -31,6 +31,7 @@ from . import bundle
 from . import chips as chip_library
 from . import controllers as controller_library
 from . import days
+from . import findings as finding
 from .busnames import fold_repeats, name_session_bus
 from .clocktimes import wall_of
 from .migrate import migrate, pending as pending_migrations
@@ -91,6 +92,8 @@ async def lifespan(app: FastAPI):
     archiving = asyncio.create_task(archiver.run())
     await restorer.resume()
     yield
+    if _filling is not None:
+        _filling.cancel()
     if restorer.task is not None:
         restorer.task.cancel()
     archiving.cancel()
@@ -278,6 +281,7 @@ async def list_sessions():
         if not has_current(s):  # no current, so no wakes in it: its cycles count
             s.update(wakes=None, cycles=await count_cycles(s, profiles))
         out.append(s)
+    await first_findings(out, profiles)
     return out
 
 
@@ -1004,6 +1008,17 @@ async def main_lines(s: dict) -> list[tuple[float, str]]:
 
 
 _phase_cache: dict[tuple, tuple[dict, list]] = {}
+_working: dict[tuple, asyncio.Task] = {}  # what's being worked out now
+
+
+async def once(key: tuple, work):
+    """work() for everyone who asks for the same at the same moment (a page's calls, two open pages). shield: when one of
+    them is broken off, the others still get their answer."""
+    task = _working.get(key)
+    if task is None:
+        task = _working[key] = asyncio.create_task(work())
+        task.add_done_callback(lambda _: _working.pop(key, None))
+    return await asyncio.shield(task)
 
 
 @app.get("/api/sessions/{sid}/phases")
@@ -1019,9 +1034,11 @@ async def phases_and_cycles(sid: int, profile_id: int | None = None) -> tuple[di
     if prof is None:
         return {"profile": None, "cycles": [], "types": [], "stats": [], "sleep_rule": -1}, []
     key = (sid, prof["id"], prof["updated_at"], s["n_samples"])
-    if key in _phase_cache:
-        return _phase_cache[key]
-    rules = prof["rules"]
+    return _phase_cache.get(key) or await once(("phases", *key), lambda: work_out_phases(s, prof, key))
+
+
+async def work_out_phases(s: dict, prof: dict, key: tuple) -> tuple[dict, list]:
+    sid, rules = s["id"], prof["rules"]
     cycles = find_cycles(await main_lines(s), rules, s["duration_s"], compile_wake(prof.get("wake_pattern")))
     if has_current(s):
         # Snap boundaries of rules that ask for it onto the nearest current step (raw data).
@@ -1461,7 +1478,6 @@ def board_label(s: dict) -> str | None:
 # days on a charge (days.py): which session of a controller counts, and what it says ------------------------
 _lives: dict[tuple, dict | None] = {}  # (session, its start, its rules, its samples) -> days.life_of(); small, so kept for many
 _versions: dict[tuple, str | None] = {}  # (session, its start, its samples) -> what its log says it runs
-_working: dict[tuple, asyncio.Task] = {}  # the lives being worked out now
 
 
 async def read_life(s: dict, prof: dict) -> dict | None:
@@ -1476,13 +1492,9 @@ async def session_life(s: dict) -> dict | None:
         return None
     key = (s["id"], s["started_at"], prof["id"], prof["updated_at"], s["n_samples"])
     if key not in _lives:
-        # two calls at the same moment (two open pages, the overview and the firmware) work it out once; shield: when one
-        # of them is broken off, the other still gets its answer
-        work = _working.get(key)
-        if work is None:
-            work = _working[key] = asyncio.create_task(read_life(s, prof))
-            work.add_done_callback(lambda _: _working.pop(key, None))
-        life = await asyncio.shield(work)
+        life = await once(("life", *key), lambda: read_life(s, prof))
+        if s.get("status") == "running":  # it has more samples the next time
+            return life
         if len(_lives) > 2000:
             _lives.clear()
         _lives[key] = life
@@ -1573,7 +1585,9 @@ async def project_overview(rev: dict, capacity_mah: float | None) -> dict:
                               "version": await session_version(s), "battery_days": days.days(capacity_mah, mean),
                               **{k: (life or {}).get(k) for k in ("sleep_a", "sleep_phase", "sleep_wakes", "wake_c", "wakes", "every_s")},
                               "blocks": (life or {}).get("blocks", []),
-                              "options": [{**o, "days": days.days(capacity_mah, o["mean_a"])} for o in (life or {}).get("options", [])]}
+                              "options": [{**o, "days": days.days(capacity_mah, o["mean_a"])} for o in (life or {}).get("options", [])],
+                              "findings": [{k: v for k, v in f.items() if k != "times"}
+                                           for f in (await findings_of(s, sessions))["findings"]]}
         out.append(row)
     return {"controllers": out, "sensors": await sensors_seen(rev)}
 
@@ -1607,6 +1621,221 @@ async def firmware_lives(c: dict, capacity_mah: float | None) -> dict:
                     "slept": life["sleep_phase"] is not None if life else None, "looked": looked, "current": bool(s and head and s["id"] == head["id"]),
                     "session": {k: s[k] for k in ("id", "name", "started_at")} if s else None})
     return {"versions": out[::-1], "unknown": unknown}
+
+
+# findings (findings.py): what stands out in a session, and what people wrote about it -----------------------
+_facts: dict[tuple, dict] = {}  # what the app finds in a finished session by itself: {resets, phase, warnings, others, slept, spans}
+_filling: asyncio.Task | None = None  # the facts of the sessions in the list, one after the other
+_failed: set[tuple] = set()  # the list doesn't try these again; the session's own page does
+
+
+def facts_key(s: dict, prof: dict | None) -> tuple:
+    return s["id"], s["started_at"], prof and prof["id"], prof and prof["updated_at"], s["n_samples"]
+
+
+async def session_facts(s: dict) -> dict:
+    """What the app finds in a session without looking at others. Kept once it's finished."""
+    prof = await session_profile(s, None)
+    key = facts_key(s, prof)
+    if key in _facts:
+        return _facts[key]
+    facts = await once(("facts", *key), lambda: read_facts(s))
+    if s["status"] != "running":
+        if len(_facts) > 1000:
+            _facts.clear()
+        _facts[key] = facts
+    return facts
+
+
+async def read_facts(s: dict) -> dict:
+    _res, cycles = await phases_and_cycles(s["id"])
+    spans = finding.spans_of(cycles)
+    life = await session_life(s)
+    loud = [] if main_log(s) is None else await q_all(
+        "SELECT extract(epoch FROM ts - %s)::float8 AS t, text FROM log_lines WHERE session_id = %s AND source = %s AND text ~ %s ORDER BY ts",
+        (s["started_at"], s["id"], main_log(s), finding.LEVEL_SQL))
+    found = await session_resets(s)
+    warnings, others = finding.warnings([(r["t"], r["text"]) for r in loud], spans)
+    return {"resets": finding.resets(found, reset_finder.group(found), spans), "phase": finding.most_charge(life),
+            "warnings": warnings, "others": others, "slept": finding.slept(life), "wakes": life["wakes"] if life else 0, "spans": spans}
+
+
+async def sleep_before(s: dict, mine: dict | None, sessions: list[dict] | None = None) -> dict | None:
+    """The sleep current next to the last session before this one in which the same controller slept. sessions: the
+    controller's, if they were read already."""
+    if mine is None or s.get("controller_id") is None:
+        return None
+    if sessions is None:
+        sessions = await measured_sessions(s["controller_id"])
+    before = sorted((x for x in sessions if x["started_at"] < s["started_at"]), key=lambda x: x["started_at"], reverse=True)
+    for x in before[:days.TRIES]:
+        if (was := finding.slept(await session_life(x))):
+            return sleep_finding(s, mine, was, x)
+    return None
+
+
+def sleep_finding(s: dict, mine: dict, was: dict, x: dict) -> dict | None:
+    f = finding.sleep_change(mine, was, {k: x[k] for k in ("id", "name", "started_at")} | {"voltage_mv": (x["config"] or {}).get("voltage_mv")})
+    return f and {**f, "voltage_mv": (s["config"] or {}).get("voltage_mv")}
+
+
+async def findings_of(s: dict, sessions: list[dict] | None = None) -> dict:
+    """A session's findings in order, the hidden ones, how many more warnings came often (`others`), and what there was
+    to find them in (`wakes`: complete ones with their charge; `rules`: it has phase rules)."""
+    facts = await session_facts(s)
+    rows = await q_all("SELECT * FROM findings WHERE session_id = %s ORDER BY start_idx, id", (s["id"],))
+    mine = [finding.own(r, SAMPLE_PERIOD_S, facts["spans"]) for r in rows if r["hides"] is None]
+    shown, hidden = finding.in_order(
+        mine, [facts["resets"], facts["phase"], *facts["warnings"], await sleep_before(s, facts["slept"], sessions)],
+        {r["hides"] for r in rows if r["hides"]})
+    prof = await session_profile(s, None)
+    return {"findings": shown, "hidden": hidden, "others": facts["others"], "wakes": facts["wakes"], "rules": bool(prof and prof["rules"])}
+
+
+async def first_findings(sessions: list[dict], profiles: dict) -> None:
+    """The first finding of every session in the list, as `finding`. What isn't worked out yet is left out (None) and
+    worked out in the background, so the list never waits for it."""
+    global _filling
+    rows: dict[int, list[dict]] = {}
+    for r in await q_all("SELECT * FROM findings ORDER BY start_idx, id"):
+        rows.setdefault(r["session_id"], []).append(r)
+    known: dict[int, dict] = {}
+    todo = []
+    for s in sessions:
+        pid = s.get("profile_id")
+        if pid not in profiles:
+            profiles[pid] = await session_profile(s, None)
+        if s["status"] == "running":
+            continue
+        key = facts_key(s, profiles[pid])
+        if key in _facts:
+            known[s["id"]] = _facts[key]
+        elif key not in _failed:
+            todo.append((key, s))
+    for s in sessions:
+        mine = rows.get(s["id"], [])
+        s["finding"] = None
+        if (r := next((r for r in mine if r["hides"] is None), None)):
+            s["finding"] = finding.own(r, SAMPLE_PERIOD_S, [])
+        elif (facts := known.get(s["id"])):
+            hidden = {r["hides"] for r in mine}
+            shown, _ = finding.in_order([], [facts["resets"], facts["phase"], *facts["warnings"]], hidden)
+            if not shown and facts["slept"] and s["controller_id"] is not None:
+                before = [x for x in sessions if x["controller_id"] == s["controller_id"] and x["started_at"] < s["started_at"]
+                          and x["status"] != "running" and has_current(x)]
+                for x in sorted(before, key=lambda x: x["started_at"], reverse=True):
+                    if x["id"] not in known:
+                        break  # not known yet which one it is
+                    if (was := known[x["id"]]["slept"]):
+                        shown, _ = finding.in_order([], [sleep_finding(s, facts["slept"], was, x)], hidden)
+                        break
+            s["finding"] = {k: v for k, v in shown[0].items() if k != "times"} if shown else None
+    if todo and (_filling is None or _filling.done()):
+        _filling = asyncio.create_task(fill_facts(todo))
+
+
+async def fill_facts(todo: list[tuple[tuple, dict]]) -> None:
+    """One session at a time, with as long a pause as it took: a recording or an open page comes first."""
+    for key, s in todo:
+        t0 = time.monotonic()
+        try:
+            await session_facts(s)
+        except HTTPException:  # deleted in the meantime
+            continue
+        except Exception as e:
+            log.warning("findings of session %d: %s", s["id"], e)
+            _failed.add(key)
+        await asyncio.sleep(min(2.0, time.monotonic() - t0))
+
+
+PEOPLE_FIND = "agents can't change findings"
+
+
+class FindingIn(BaseModel):
+    text: str = Field(min_length=1, max_length=finding.TEXT_MAX)
+    start_s: float = Field(ge=0, allow_inf_nan=False)
+    end_s: float = Field(ge=0, allow_inf_nan=False)
+
+
+class FindingPatch(BaseModel):
+    text: str | None = Field(None, min_length=1, max_length=finding.TEXT_MAX)
+    start_s: float | None = Field(None, ge=0, allow_inf_nan=False)
+    end_s: float | None = Field(None, ge=0, allow_inf_nan=False)
+
+
+class FindingHide(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+    hidden: bool = True
+
+
+def finding_text(text: str) -> str:
+    said = " ".join(text.split())
+    if not said:
+        raise HTTPException(422, "a finding needs a sentence")
+    return said
+
+
+async def finding_place(s: dict, start_s: float, end_s: float) -> tuple[int, int, Jsonb]:
+    """The piece in sample indexes, and what was measured there: kept with the finding, as the full-rate data may go."""
+    a, b = time_range(s, start_s, end_s)
+    m = await stats(s["id"], a, b)
+    return round(a / SAMPLE_PERIOD_S), round(b / SAMPLE_PERIOD_S), Jsonb({k: m[k] for k in ("mean_a", "charge_c", "coverage", "exact")})
+
+
+@app.get("/api/sessions/{sid}/findings")
+async def session_findings(sid: int):
+    """What stands out in a session: people's own first, then the app's (findings.py), each with where it is."""
+    return await findings_of(await get_session(sid))
+
+
+@app.post("/api/sessions/{sid}/findings")
+async def add_finding(sid: int, body: FindingIn, request: Request):
+    people_only(request, PEOPLE_FIND)
+    s = await get_session(sid)
+    text = finding_text(body.text)
+    a, b, data = await finding_place(s, body.start_s, body.end_s)
+    r = await q_one("INSERT INTO findings (session_id, start_idx, end_idx, text, data) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                    (sid, a, b, text, data))
+    return {"id": r["id"], **await findings_of(s)}
+
+
+@app.patch("/api/sessions/{sid}/findings/{fid:int}")
+async def change_finding(sid: int, fid: int, body: FindingPatch, request: Request):
+    people_only(request, PEOPLE_FIND)
+    s = await get_session(sid)
+    if not await q_one("SELECT id FROM findings WHERE id = %s AND session_id = %s AND hides IS NULL", (fid, sid)):
+        raise HTTPException(404, "no such finding in this session")
+    if (body.start_s is None) != (body.end_s is None):
+        raise HTTPException(422, "a piece needs its start and its end")
+    text = None if body.text is None else finding_text(body.text)
+    a, b, data = await finding_place(s, body.start_s, body.end_s) if body.start_s is not None else (None, None, None)
+    await q_one("UPDATE findings SET text = coalesce(%s, text), start_idx = coalesce(%s, start_idx), end_idx = coalesce(%s, end_idx), "
+                "data = coalesce(%s, data), updated_at = now() WHERE id = %s RETURNING id", (text, a, b, data, fid))
+    return await findings_of(s)
+
+
+@app.delete("/api/sessions/{sid}/findings/{fid:int}")
+async def delete_finding(sid: int, fid: int, request: Request):
+    people_only(request, PEOPLE_FIND)
+    s = await get_session(sid)
+    if not await q_one("DELETE FROM findings WHERE id = %s AND session_id = %s AND hides IS NULL RETURNING id", (fid, sid)):
+        raise HTTPException(404, "no such finding in this session")
+    return await findings_of(s)
+
+
+@app.put("/api/sessions/{sid}/findings/hidden")
+async def hide_finding(sid: int, body: FindingHide, request: Request):
+    """Hide a finding of the app in this session, or show it again."""
+    people_only(request, PEOPLE_FIND)
+    s = await get_session(sid)
+    if not body.hidden:
+        await q_one("DELETE FROM findings WHERE session_id = %s AND hides = %s RETURNING id", (sid, body.key))
+    else:
+        now = await findings_of(s)
+        if not any(f["key"] == body.key and f["kind"] != "own" for f in (*now["findings"], *now["hidden"])):
+            raise HTTPException(404, "the app has no such finding in this session")
+        await q_one("INSERT INTO findings (session_id, hides) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING id", (sid, body.key))
+    return await findings_of(s)
 
 
 def sensor_at(s: dict) -> str | None:
