@@ -1,7 +1,7 @@
 // The Overview's words and blocks (lib/days.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ampWords, awakeNote, barDays, blocks, comparable, dayWords, everyWords, fit, GAP, lifeWords, newerShort, newerWords, pct, sleptWords } from '../src/lib/days.ts';
+import { ampWords, awakeNote, barDays, blocks, comparable, dayWords, everyWords, fit, GAP, lifeWords, newerShort, newerWords, pct, sleptWords, standIn, waitingRows } from '../src/lib/days.ts';
 
 const say = (w) => `${w.value} ${w.unit}`.trim();
 
@@ -106,4 +106,30 @@ test('only versions that slept get a bar, unless none did', () => {
   assert.deepEqual(names(v(true, false, true, null)), ['0', '2']);
   assert.deepEqual(names(v(false, false)), ['0', '1']);
   assert.deepEqual(names(v(null, null)), ['0', '1']);
+});
+
+const board = (id, sessions, measured) => ({ id, name: `Board ${id}`, type: { name: 'C6' }, on_bench: id === 2, firmware: null, sessions, measured });
+
+test('room for a headline only when a session measured a current', () => {
+  assert.equal(standIn([], 1000), null);
+  assert.equal(standIn([board(1, 0, 0), board(2, 3, 0)], 1000), null); // three sessions, none with a current
+  assert.notEqual(standIn([board(1, 0, 0), board(2, 3, 1)], 1000), null);
+});
+
+test('the stand-in has the parts the headline will have', () => {
+  const one = standIn([board(1, 1, 1), board(2, 0, 0)], 1000);
+  // one session: no newer one, nothing else to pick, no switch
+  assert.deepEqual([one.row.newer, one.sessions.length, one.names.length, one.row.session.options.length], [null, 0, 1, 3]);
+  const more = standIn([board(1, 5, 4), board(2, 2, 1)], null);
+  // no battery: no what-if, the saved sizes stand there
+  assert.deepEqual([more.row.newer.why, more.sessions.length, more.names.map((n) => n.name), more.row.session.options.length], ['no_wake', 2, ['Board 1', 'Board 2'], 1]);
+  assert.equal(more.overview.capacity_mah, null);
+  // its picker lists its own sessions only (DaysHead goes by the controller)
+  assert.ok(more.sessions.every((s) => s.controller_id === more.row.id && s.charge_c != null && s.status !== 'running'));
+});
+
+test('the controllers before their numbers: names, and nothing said about sessions', () => {
+  const [a, b] = waitingRows([board(1, 0, 0), board(2, 3, 1)]);
+  assert.deepEqual([a.name, a.type, a.on_bench, a.session, a.newer], ['Board 1', 'C6', false, null, null]);
+  assert.deepEqual([b.id, b.on_bench, b.sessions, b.session], [2, true, 3, null]);
 });

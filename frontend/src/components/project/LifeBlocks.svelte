@@ -122,16 +122,14 @@
       </li>
     {/each}
   </ul>
-  {#if session.how === 'whole'}
-    <p class="under">{#if session.profile}No complete wake in this recording, so it isn't split into phases. <a href={phasesHref}>Check the phase rules</a>{:else}Which phase uses the most? <a href={phasesHref}>Set phase rules</a> and this splits into a block per phase.{/if}</p>
-  {:else if unnamed.length}
-    <p class="under">Too small for a name: {unnamed.map((b) => `${b.name} ${pct(b.share)} %`).join(', ')}</p>
-  {/if}
+  <!-- always there, also empty: the blocks don't change size with it -->
+  <p class="under">{#if session.how === 'whole'}{#if session.profile}No complete wake in this recording, so it isn't split into phases. <a href={phasesHref}>Check the phase rules</a>{:else}Which phase uses the most? <a href={phasesHref}>Set phase rules</a> and this splits into a block per phase.{/if}{:else if unnamed.length}Too small for a name: {unnamed.map((b) => `${b.name} ${pct(b.share)} %`).join(', ')}{/if}</p>
 </div>
 
 <style>
   .wrap { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .tree { position: relative; flex: 1 1 470px; min-height: 470px; margin: 0; padding: 0; list-style: none; }
+  /* --tree: what the page gives it at least (OverviewTab) */
+  .tree { position: relative; flex: 1 1 var(--tree, 470px); min-height: var(--tree, 470px); margin: 0; padding: 0; list-style: none; }
   li { position: absolute; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, var(--c) var(--block-mix), var(--panel)); font-family: var(--display); font-weight: 600; line-height: 1.2; }
   canvas { position: absolute; left: 0; bottom: 0; width: 100%; }
   .name, .pct, .detail { position: relative; }
@@ -144,7 +142,6 @@
   .small .pct { font-size: var(--fs-number); }
   .small small, .row small { font-size: var(--fs-caption); color: inherit; }
   .row { display: flex; align-items: center; gap: 6px; padding: 0 9px; font-size: var(--fs-body); white-space: nowrap; }
-  .under { margin: 0; font-size: var(--fs-body); color: var(--muted); }
-  @media (max-width: 900px) { .tree { flex-basis: 400px; min-height: 400px; } }
-  @media (max-width: 720px) { .tree { flex-basis: 330px; min-height: 330px; } }
+  .under { margin: 0; min-height: 1.45em; font-size: var(--fs-body); line-height: 1.45; color: var(--muted); }
+  @media (max-width: 720px) { .under { min-height: 2.9em; } }
 </style>

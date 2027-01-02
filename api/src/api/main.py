@@ -1461,6 +1461,12 @@ def board_label(s: dict) -> str | None:
 # days on a charge (days.py): which session of a controller counts, and what it says ------------------------
 _lives: dict[tuple, dict | None] = {}  # (session, its start, its rules, its samples) -> days.life_of(); small, so kept for many
 _versions: dict[tuple, str | None] = {}  # (session, its start, its samples) -> what its log says it runs
+_working: dict[tuple, asyncio.Task] = {}  # the lives being worked out now
+
+
+async def read_life(s: dict, prof: dict) -> dict | None:
+    res, cycles = await phases_and_cycles(s["id"])
+    return days.life_of(type_views(cycles, prof["rules"], prof["types"], True), prof["rules"]) if res["stats"] else None
 
 
 async def session_life(s: dict) -> dict | None:
@@ -1470,10 +1476,17 @@ async def session_life(s: dict) -> dict | None:
         return None
     key = (s["id"], s["started_at"], prof["id"], prof["updated_at"], s["n_samples"])
     if key not in _lives:
-        res, cycles = await phases_and_cycles(s["id"])
+        # two calls at the same moment (two open pages, the overview and the firmware) work it out once; shield: when one
+        # of them is broken off, the other still gets its answer
+        work = _working.get(key)
+        if work is None:
+            work = _working[key] = asyncio.create_task(read_life(s, prof))
+            work.add_done_callback(lambda _: _working.pop(key, None))
+        life = await asyncio.shield(work)
         if len(_lives) > 2000:
             _lives.clear()
-        _lives[key] = days.life_of(type_views(cycles, prof["rules"], prof["types"], True), prof["rules"]) if res["stats"] else None
+        _lives[key] = life
+        return life
     return _lives[key]
 
 

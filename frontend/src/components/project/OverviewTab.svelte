@@ -4,6 +4,9 @@
   // current, and the days for the saved sizes. Then the bench and what is still open in the setup, and three columns:
   // the firmware versions, the latest sessions, the controllers and the notes. Edit (on the notes) opens the project's
   // own settings, with Delete.
+  // The overview can take seconds right after the tracker starts. Until then a hidden stand-in with the same layout
+  // (standIn, lib/days.ts) keeps the headline's room, so nothing below it moves when the numbers arrive. It stays under the
+  // real one: a shorter text then leaves the blocks a little taller instead of the page shorter.
   import BenchNow from './BenchNow.svelte';
   import ControllerLives from './ControllerLives.svelte';
   import DaysHead from './DaysHead.svelte';
@@ -16,7 +19,7 @@
   import { api, type Overview, type OverviewRow, type Project, type Revision, type SessionSummary } from '../../lib/api';
   import { archivedOf } from '../../lib/archivewords';
   import { batteryText } from '../../lib/battery';
-  import { ampWords, everyWords, lifeWords } from '../../lib/days';
+  import { everyWords, lifeWords, standIn } from '../../lib/days';
   import { fmtAmps, fmtDuration, fmtSpan, fmtStarted } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
   import { sessionHref, tabHref } from '../../lib/router.svelte';
@@ -32,17 +35,29 @@
   let editing = $state(false);
   let deleting = $state(false);
   let error = $state('');
+  let listError = $state('');
   let loads = $state(0);
 
   /** The session recording now, if it's this project's: its row counts along. */
   const recording = $derived(live.status?.session?.active ? live.status.session.session : undefined);
   const recordingId = $derived(recording?.id ?? null);
-  const loadOverview = () => api.overview(project.id, rev.id).then((o) => { ov = o; loads++; error = ''; }).catch((e) => (error = (e as Error).message));
+  let asked = 0;
+  let shown = 0;
+  function loadOverview() {
+    const mine = ++asked; // an older answer doesn't replace a newer one, and the first one doesn't wait for the next
+    return api.overview(project.id, rev.id).then(
+      (o) => { if (mine > shown) { shown = mine; ov = o; loads++; error = ''; } },
+      (e) => { if (mine === asked) error = (e as Error).message; });
+  }
+  function again() {
+    error = '';
+    void loadOverview();
+  }
   $effect(() => {
     void recordingId; // again when a recording starts or stops
     void project;
     void loadOverview();
-    api.sessions().then((l) => (sessions = l.filter((s) => s.project_id === project.id))).catch((e) => (error = (e as Error).message));
+    api.sessions().then((l) => { sessions = l.filter((s) => s.project_id === project.id); listError = ''; }, (e) => (listError = (e as Error).message));
   });
   $effect(() => void settings.load());
 
@@ -57,9 +72,9 @@
     void key;
     option = 0;
   });
-  const options = $derived(ov?.capacity_mah != null && (row?.session?.options.length ?? 0) > 1 ? row!.session!.options : []);
-  const sizes = $derived(ov && ov.capacity_mah == null && row?.session?.avg_a ? settings.batteries.sizes_mah.slice(0, SIZES) : []);
-  const someSessions = $derived((ov?.controllers ?? []).some((c) => c.sessions > 0));
+  const capacity = $derived(ov ? ov.capacity_mah : (rev.battery?.capacity_mah ?? null));
+  const stand = $derived(standIn(rev.controllers, capacity));
+  const someSessions = $derived((ov?.controllers ?? rev.controllers).some((c) => c.sessions > 0));
 
   const latest = $derived([...(sessions ?? [])].sort((a, b) => b.id - a.id).slice(0, LATEST));
   const nSessions = $derived(sessions?.length ?? project.sessions);
@@ -72,51 +87,68 @@
   <h1 class="sr-only">{project.name}</h1>{#if project.scratch}<span class="tag">BUILT IN</span>{/if}
   <span class="muted">{project.scratch ? '' : `${rev.name}${rev.status === 'retired' ? ' (retired)' : ''} · `}{n(rev.controllers.length, project.scratch ? 'board' : 'controller')} · {n(rev.sensors.length, 'sensor')} · {n(nSessions, 'session')}{rev.battery ? ` · ${batteryText(rev.battery)}` : ''}</span>
 </div>
-{#if error}<div class="s-banner">{error}</div>{/if}
+{#if error && ov}<div class="s-banner">{error}</div>{/if}
+{#if listError && sessions}<div class="s-banner">{listError}</div>{/if}
 
-{#if ov && row?.session}
-  {@const s = row.session}
-  <div class="hero" aria-label="Battery life of {row.name}" role="group">
-    <div class="head">
-      {#if measured.length > 1}
-        <div class="seg which" role="group" aria-label="Controller">
-          {#each measured as c (c.id)}<button type="button" aria-pressed={c.id === row.id} onclick={() => (pick = c.id)}>{c.name}</button>{/each}
-        </div>
-      {/if}
-      {#key row.id}<DaysHead pid={project.id} {ov} {row} {option} sessions={sessions ?? []} onpinned={loadOverview} />{/key}
-    </div>
-    <div class="tree"><LifeBlocks session={s} {option} phasesHref={tabHref(project.id, 'phases', rev.id)} /></div>
-    {#if options.length}
-      <div class="what">
-        <h2>If it wakes every</h2>
-        <div class="cards">
-          {#each options as o, i (i)}
-            {@const w = lifeWords(o.days)}
-            <button class="card" type="button" aria-pressed={i === option} onclick={() => (option = i)}><span class="v">{w.value} <small>{w.unit}</small></span><span>{everyWords(o.every_s)}{#if i === 0}<span class="sr-only"> (as measured)</span>{/if}</span></button>
-          {/each}
-        </div>
-      </div>
-    {:else if ov.capacity_mah == null}
-      <div class="what">
-        {#if sizes.length}
-          <h2>Days on a charge with</h2>
-          <div class="cards">
-            {#each sizes as mah (mah)}
-              {@const w = lifeWords(mah / (s.avg_a! * 1000) / 24)}
-              <div class="card"><span class="v">{w.value} <small>{w.unit}</small></span><span>{+mah} mAh</span></div>
-            {/each}
-          </div>
-        {/if}
-        <div><a class="btn primary" href={hardware}>Set a battery</a></div>
+{#snippet hero(o: Overview, c: OverviewRow, from: SessionSummary[], names: { id: number; name: string }[])}
+  {@const s = c.session!}
+  {@const options = o.capacity_mah != null && s.options.length > 1 ? s.options : []}
+  <div class="head">
+    {#if names.length > 1}
+      <div class="seg which" role="group" aria-label="Controller">
+        {#each names as m (m.id)}<button type="button" aria-pressed={m.id === c.id} onclick={() => (pick = m.id)}>{m.name}</button>{/each}
       </div>
     {/if}
+    {#key c.id}<DaysHead pid={project.id} ov={o} row={c} {option} sessions={from} onpinned={loadOverview} />{/key}
   </div>
-{:else if ov}
-  <div class="empty">
-    <p class="lead">How long does a charge last?</p>
-    <p class="muted">{someSessions ? `None of the sessions${project.scratch ? '' : ` of ${rev.name}`} measured a current. ` : ''}Record a few wakes with a current meter on the bench. This page then opens with {ov.capacity_mah != null ? 'the days on a charge' : 'the average current'}, and with what each phase uses.{#if ov.capacity_mah == null}{' '}For the days it also needs to know the battery: <a href={hardware}>set a battery</a>.{/if}</p>
-  </div>
-{/if}
+  <div class="tree"><LifeBlocks session={s} {option} phasesHref={tabHref(project.id, 'phases', rev.id)} /></div>
+  {#if options.length}
+    <div class="what">
+      <h2>If it wakes every</h2>
+      <div class="cards">
+        {#each options as x, i (i)}
+          {@const w = lifeWords(x.days)}
+          <button class="card" type="button" aria-pressed={i === option} onclick={() => (option = i)}><span class="v">{w.value} <small>{w.unit}</small></span><span>{everyWords(x.every_s)}{#if i === 0}<span class="sr-only"> (as measured)</span>{/if}</span></button>
+        {/each}
+      </div>
+    </div>
+  {:else if o.capacity_mah == null}
+    <div class="what">
+      {#if s.avg_a}
+        <h2>Days on a charge with</h2>
+        <div class="cards">
+          {#each settings.batteries.sizes_mah.slice(0, SIZES) as mah (mah)}
+            {@const w = lifeWords(mah / (s.avg_a * 1000) / 24)}
+            <div class="card"><span class="v">{w.value} <small>{w.unit}</small></span><span>{+mah} mAh</span></div>
+          {/each}
+        </div>
+      {/if}
+      <div><a class="btn primary" href={hardware}>Set a battery</a></div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet empty()}
+  <p class="lead">How long does a charge last?</p>
+  <p class="muted">{someSessions ? `None of the sessions${project.scratch ? '' : ` of ${rev.name}`} measured a current. ` : ''}Record a few wakes with a current meter on the bench. This page then opens with {capacity != null ? 'the days on a charge' : 'the average current'}, and with what each phase uses.{#if capacity == null}{' '}For the days it also needs to know the battery: <a href={hardware}>set a battery</a>.{/if}</p>
+{/snippet}
+
+<div class="opening" aria-busy={!ov && !error}>
+  {#if stand && (!ov || row)}
+    <div class="hero stand" aria-hidden="true" inert>{@render hero(stand.overview, stand.row, stand.sessions, stand.names)}</div>
+  {/if}
+  {#if ov && row}
+    <div class="hero" aria-label="Battery life of {row.name}" role="group">{@render hero(ov, row, sessions ?? [], measured)}</div>
+  {:else if ov}
+    <div class="empty">{@render empty()}</div>
+  {:else}
+    {#if !stand}<div class="empty stand" aria-hidden="true" inert>{@render empty()}</div>{/if}
+    <div class="wait" role="status">
+      {#if error}<p class="error">The numbers couldn't be loaded: {error}</p><button class="btn" type="button" onclick={again}>Try again</button>
+      {:else}<p class="muted loading">Loading…</p>{/if}
+    </div>
+  {/if}
+</div>
 
 <div class="work">
   <BenchNow {project} />
@@ -124,7 +156,7 @@
 </div>
 
 <div class="three">
-  <div class="fwlife"><FirmwareLife pid={project.id} cid={row?.id ?? null} capacity={ov?.capacity_mah ?? null} again={loads} /></div>
+  <div class="fwlife"><FirmwareLife pid={project.id} cid={row?.id ?? null} {capacity} again={loads} state={ov ? 'known' : error ? 'failed' : 'loading'} /></div>
 
   <section class="sessions" aria-label="Latest sessions">
     <div class="top"><h2>Latest sessions</h2>{#if nSessions}<a href={tabHref(project.id, 'sessions')}>All {nSessions}</a>{/if}</div>
@@ -138,12 +170,22 @@
         {:else}<span class="cap avg">no current</span>{/if}
       </a>
     {:else}
-      <p class="muted">{sessions ? 'No sessions yet. Put a board on the bench and press Record.' : 'Loading…'}</p>
+      {#if sessions}<p class="muted">No sessions yet. Put a board on the bench and press Record.</p>
+      {:else if listError}<p class="error">{listError}</p>
+      {:else}
+        <!-- as high as the rows that will come: hidden text of the usual length -->
+        <div class="rows">
+          <p class="muted loading">Loading…</p>
+          {#each { length: Math.min(LATEST, project.sessions) } as _, i (i)}
+            <div class="srow stand" aria-hidden="true"><span class="what1"><b>–</b><span class="cap">{['#888', rev.controllers[0]?.name ?? 'board', fmtStarted('2026-12-28T12:28:00Z'), '28 min 28 s'].map((x) => x.replaceAll(' ', '\u00a0')).join(' · ')}</span></span><span class="spark"></span><span class="mono avg">–</span></div>
+          {/each}
+        </div>
+      {/if}
     {/each}
   </section>
 
   <div class="side">
-    <ControllerLives {project} {rev} {ov} />
+    <ControllerLives {project} {rev} {ov} failed={!!error} />
     <section aria-label="Notes">
       <div class="top"><h2>Notes</h2><button class="btn small ghost" type="button" aria-expanded={editing} onclick={() => (editing = !editing)}>{editing ? 'Close' : 'Edit'}</button></div>
       <div class="ntext">
@@ -174,7 +216,15 @@
   .tag { font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; letter-spacing: 0.05em; color: var(--muted); background: var(--raised); padding: 2px 6px; border-radius: var(--r-tag); vertical-align: middle; }
   .cap { font-size: var(--fs-small); color: var(--muted); }
 
-  .hero { display: grid; grid-template-columns: minmax(300px, 412px) minmax(0, 1fr); grid-template-rows: 1fr auto; grid-template-areas: 'head tree' 'what tree'; gap: 24px 28px; }
+  /* the real one on top of its stand-in: as high as the highest. The blocks take up the difference (--tree, LifeBlocks). */
+  .opening { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .opening > * { grid-area: 1 / 1; min-width: 0; }
+  .stand { visibility: hidden; }
+  .hero { --tree: 410px; display: grid; grid-template-columns: minmax(300px, 412px) minmax(0, 1fr); grid-template-rows: 1fr auto; grid-template-areas: 'head tree' 'what tree'; gap: 24px 28px; }
+  .hero.stand { --tree: 470px; }
+  .wait { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 12px 0; }
+  .rows { position: relative; }
+  .rows > .loading { position: absolute; top: 8px; }
   .head { grid-area: head; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
   .tree { grid-area: tree; min-width: 0; display: grid; }
   .what { grid-area: what; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -221,13 +271,17 @@
     .three .sessions { grid-column: 1 / -1; order: -1; }
   }
   @media (max-width: 900px) {
-    .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto; grid-template-areas: 'head what' 'tree tree'; align-items: end; }
+    .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; grid-template-areas: 'head what' 'tree tree'; }
+    .hero { --tree: 340px; }
+    .hero.stand { --tree: 400px; }
+    .head, .what { align-self: end; }
     .card { padding: 10px 8px; }
   }
   @media (max-width: 720px) {
     .hero, .three { grid-template-columns: minmax(0, 1fr); }
     .three .sessions { order: 0; }
-    .hero { grid-template-areas: 'head' 'tree' 'what'; gap: 16px; }
+    .hero { --tree: 270px; grid-template-rows: auto 1fr auto; grid-template-areas: 'head' 'tree' 'what'; gap: 16px; }
+    .hero.stand { --tree: 330px; }
     .spark { flex-basis: 64px; }
   }
 </style>
