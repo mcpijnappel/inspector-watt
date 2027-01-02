@@ -80,6 +80,7 @@ Soft backgrounds are not separate choices: they are the base colour mixed down. 
 | Selection and highlighted rows | `--accent` at 16 % (dark), 10 % (light) |
 | Chart grid | `--line` at 70 % |
 | Phase wash on the chart | the category colour at 12 % (dark), 9 % (light) |
+| A phase's block on the Overview | the category colour at 24 % (dark), 20 % (light) in `--panel` (`--block-mix`) |
 
 Charts read tokens from JavaScript (`css('--current')`) and give them to a canvas, so every token must be a plain
 colour, never `color-mix()` or `var()`. In component CSS a one-off soft background may use
@@ -105,13 +106,13 @@ Colours saved before stay as they are.
 
 | Role | Font | Notes |
 |---|---|---|
-| Display | Space Grotesk 600 | The wordmark, page titles, dialog titles. Never body text. |
+| Display | Space Grotesk 600, 700 | The wordmark, page and dialog titles; on the Overview the days, the blocks and the section titles. Never body text. |
 | Text | Inter 400 / 500 / 600 | Everything else. |
 | Numbers | JetBrains Mono 400 / 600 | Values with units, the log, chips, firmware versions, axis labels. Always `tabular-nums`. |
 
 The fonts ship with the app as files. The app runs on a bench PC with no internet, so it must not load fonts from a CDN.
 
-### Scale, 6 steps
+### Scale, 6 steps and the large ones
 
 | Token | Size | Use |
 |---|---|---|
@@ -119,10 +120,16 @@ The fonts ship with the app as files. The app runs on a bench PC with no interne
 | `--fs-small` | 12 px | Chips, tables, the log, small buttons, KPI labels |
 | `--fs-body` | 13 px | The default: text, buttons, form fields |
 | `--fs-heading` | 15 px | Panel titles (`.panel-head h2`), the wordmark |
-| `--fs-title` | 18 px | Page and dialog titles (Space Grotesk) |
-| `--fs-number` | 22 px | KPI values (mono) |
+| `--fs-title` | 18 px | Page and dialog titles, and section titles on the Overview (Space Grotesk) |
+| `--fs-number` | 22 px | KPI values (mono); the percentage in a small block and the what-if cards (Space Grotesk) |
+| `--fs-lead` | 38 px, 24 px on a phone | Only the Overview: the line under the days ("days on a charge") |
+| `--fs-block`, `--fs-block-small` | 52 px; 30 px where that doesn't fit and on a phone | Only the Overview: a phase's name and percentage in a large block |
+| `--fs-days` | 212 px, 124 px on a phone | Only the Overview: the days. They shrink with their column |
 
-No sizes between the steps: no 11.5, 12.5 or 13.5. Weights are 400, 500 and 600, with 700 only for the wordmark if needed.
+The large sizes are Space Grotesk, 600 for the words and 700 for the days. One number per page is this large. Everywhere
+else the six steps are enough.
+
+No sizes between the steps: no 11.5, 12.5 or 13.5. Weights are 400, 500 and 600, with 700 only for the days and the wordmark.
 Line height is 1.45 for text and 1.2 for titles and numbers.
 
 ## Spacing, corners, shadow
@@ -241,6 +248,21 @@ The frame is three parts side by side: the **menu**, the **second column**, and 
 - **Phone (720 px and below):** the menu's five tabs are a bar at the bottom. On top the mark, the page's or session's name and REC
   stay; a second row with the bench chip, ⋯ (Library, Settings and the rest of More) and the warnings scrolls away. One column:
   the log goes below the chart, and chips wrap.
+- **Overview** (`components/project/OverviewTab.svelte`, `lib/days.ts`): results first, then the tools. On the page itself, without
+  panels; only the bench and the setup are panels. The project's name is in the top row, not again on the page.
+  - **The days** at the left: the number, "days on a charge", and what it's from (battery, average, session, wakes). Under 2 days
+    they're hours, from 1000 days years, at most "10+ years". No battery: the average current takes that place.
+  - **Blocks** at the right: one per phase, its area is its share of the charge. The biggest takes the left side, or the top on
+    a phone. 4 px between them, 6 px corners. Each has its piece of the current line with the glow, all on one linear scale from
+    zero, so a low one is low. A name only goes in where it fits; the rest are named under the blocks.
+  - **If it wakes every:** as measured and two longer times, as cards. They change the days and the blocks. Only for a board that
+    sleeps: its lowest phase uses at most a third of the others' average.
+  - Then a row with the bench and the setup, and three columns: firmware, latest sessions, controllers with the notes. Below
+    1320 px the sessions take the whole width, and on a phone everything is one column.
+  - **A session without sleep** counts only when there's no other. Then a line in `--text` under the number says the board never
+    slept (or in only 1 of 20 wakes).
+  - **Firmware bars** are grey, the version the days are from in `--text`. A version without a session with sleep says so in the
+    place of its bar ("#12 never slept"), so it isn't compared. What isn't there says in words what to do; no empty places.
 - On Live and Session the log is under the line, over the width of the chart. As a list it sits to the right of the chart when
   it fits, else below it. Wide pages stop at 1680 px.
 - **Sticky things** in a page start below `--topbar-h` (0 without a top row) and end above `--bottom-h` (0 except on a phone).

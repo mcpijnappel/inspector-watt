@@ -102,10 +102,11 @@ export function fmtStarted(iso: string): string {
   return `${d.getDate()} ${mon} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/** Charge in coulomb -> "33.3 C" / "608 mC". */
+/** Charge in coulomb -> "33.3 C" / "608 mC" / "3.0 µC". */
 export function fmtCharge(c: number | null | undefined): string {
   if (c == null || !Number.isFinite(c)) return '–';
   if (Math.abs(c) >= 1) return `${c.toFixed(c >= 100 ? 0 : 1)} C`;
+  if (c > 0 && c < 1e-5) return `${(c * 1e6).toFixed(1)} µC`;
   const mc = c * 1e3;
   return `${mc.toFixed(mc >= 100 ? 0 : mc >= 10 ? 1 : 2)} mC`;
 }

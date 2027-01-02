@@ -1,38 +1,66 @@
 <script lang="ts">
-  // The project's Overview, one short screen: the bench (the live current, Record, Open Live), what is still open in
-  // the revision's setup (SetupPanel, #104), what each controller's
-  // last session with current measured (sleep, average, charge per wake, battery life on the revision's battery) and the firmware on
-  // it, the latest sessions, and the notes. Edit (on the notes) opens the project's own settings, with Delete.
+  // The project's Overview. It opens with one controller's days on a charge in large type (DaysHead), a block per phase
+  // as big as the charge it uses (LifeBlocks), and what if it wakes less often. Without a battery it's the average
+  // current, and the days for the saved sizes. Then the bench and what is still open in the setup, and three columns:
+  // the firmware versions, the latest sessions, the controllers and the notes. Edit (on the notes) opens the project's
+  // own settings, with Delete.
   import BenchNow from './BenchNow.svelte';
+  import ControllerLives from './ControllerLives.svelte';
+  import DaysHead from './DaysHead.svelte';
   import DeleteProject from './DeleteProject.svelte';
+  import FirmwareLife from './FirmwareLife.svelte';
+  import LifeBlocks from './LifeBlocks.svelte';
   import ProjectForm from './ProjectForm.svelte';
   import SetupPanel from './SetupPanel.svelte';
-  import { api, type Overview, type Project, type Revision, type SessionSummary } from '../../lib/api';
+  import Sparkline from '../Sparkline.svelte';
+  import { api, type Overview, type OverviewRow, type Project, type Revision, type SessionSummary } from '../../lib/api';
+  import { archivedOf } from '../../lib/archivewords';
   import { batteryText } from '../../lib/battery';
-  import { fwText } from '../../lib/firmware';
-  import { fmtAmps, fmtCharge, fmtDuration, fmtLife, fmtSpan, fmtStarted } from '../../lib/format';
+  import { ampWords, everyWords, lifeWords } from '../../lib/days';
+  import { fmtAmps, fmtDuration, fmtSpan, fmtStarted } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
   import { sessionHref, tabHref } from '../../lib/router.svelte';
+  import { settings } from '../../lib/settings.svelte';
 
   type Props = { project: Project; rev: Revision; onchange: (p: Project) => void; ondeleted: () => void };
   let { project, rev, onchange, ondeleted }: Props = $props();
 
-  const LATEST = 3;
+  const LATEST = 4;
+  const SIZES = 6;
   let ov = $state<Overview | null>(null);
   let sessions = $state<SessionSummary[] | null>(null);
   let editing = $state(false);
   let deleting = $state(false);
   let error = $state('');
+  let loads = $state(0);
 
   /** The session recording now, if it's this project's: its row counts along. */
   const recording = $derived(live.status?.session?.active ? live.status.session.session : undefined);
   const recordingId = $derived(recording?.id ?? null);
+  const loadOverview = () => api.overview(project.id, rev.id).then((o) => { ov = o; loads++; error = ''; }).catch((e) => (error = (e as Error).message));
   $effect(() => {
     void recordingId; // again when a recording starts or stops
     void project;
-    api.overview(project.id, rev.id).then((o) => { ov = o; error = ''; }).catch((e) => (error = (e as Error).message));
+    void loadOverview();
     api.sessions().then((l) => (sessions = l.filter((s) => s.project_id === project.id))).catch((e) => (error = (e as Error).message));
   });
+  $effect(() => void settings.load());
+
+  const measured = $derived((ov?.controllers ?? []).filter((c) => c.session));
+  let pick = $state<number | null>(null);
+  const last = (a: OverviewRow, b: OverviewRow) => (b.session!.started_at > a.session!.started_at ? b : a);
+  /** The controller the page opens with: the one picked, else the one on the bench, else the one measured last. */
+  const row = $derived(measured.find((c) => c.id === pick) ?? measured.find((c) => c.on_bench) ?? (measured.length ? measured.reduce(last) : null));
+  let option = $state(0);
+  const key = $derived(row ? `${row.id}/${row.session!.id}` : '');
+  $effect(() => {
+    void key;
+    option = 0;
+  });
+  const options = $derived(ov?.capacity_mah != null && (row?.session?.options.length ?? 0) > 1 ? row!.session!.options : []);
+  const sizes = $derived(ov && ov.capacity_mah == null && row?.session?.avg_a ? settings.batteries.sizes_mah.slice(0, SIZES) : []);
+  const someSessions = $derived((ov?.controllers ?? []).some((c) => c.sessions > 0));
+
   const latest = $derived([...(sessions ?? [])].sort((a, b) => b.id - a.id).slice(0, LATEST));
   const nSessions = $derived(sessions?.length ?? project.sessions);
   const noted = $derived(rev.controllers.filter((c) => c.notes.trim()));
@@ -41,66 +69,89 @@
 </script>
 
 <div class="title">
-  <h1>{project.name}{#if project.scratch}{' '}<span class="tag">BUILT IN</span>{/if}</h1>
-  <span class="muted">{project.scratch ? '' : `${rev.name}${rev.status === 'retired' ? ' (retired)' : ''} · `}{n(rev.controllers.length, project.scratch ? 'board' : 'controller')} · {n(rev.sensors.length, 'sensor')} · {n(nSessions, 'session')} · {#if rev.battery}battery {batteryText(rev.battery)}{:else}<a href={hardware}>set a battery</a>{/if}</span>
+  <h1 class="sr-only">{project.name}</h1>{#if project.scratch}<span class="tag">BUILT IN</span>{/if}
+  <span class="muted">{project.scratch ? '' : `${rev.name}${rev.status === 'retired' ? ' (retired)' : ''} · `}{n(rev.controllers.length, project.scratch ? 'board' : 'controller')} · {n(rev.sensors.length, 'sensor')} · {n(nSessions, 'session')}{rev.battery ? ` · ${batteryText(rev.battery)}` : ''}</span>
 </div>
 {#if error}<div class="s-banner">{error}</div>{/if}
 
-<BenchNow {project} />
-
-{#if !project.scratch}<SetupPanel {project} {rev} />{/if}
-
-<section class="panel" aria-label="Controllers">
-  <div class="panel-head">
-    <h2>{project.scratch ? 'Boards used in Scratch' : `Controllers in ${rev.name}`}</h2>
-    <span class="cap">from each one's last session{(ov?.controllers ?? []).some((c) => c.newer) ? ' with current' : ''}</span>
-    <span class="spacer"></span>
-    <a class="more" href={hardware}>Hardware →</a>
+{#if ov && row?.session}
+  {@const s = row.session}
+  <div class="hero" aria-label="Battery life of {row.name}" role="group">
+    <div class="head">
+      {#if measured.length > 1}
+        <div class="seg which" role="group" aria-label="Controller">
+          {#each measured as c (c.id)}<button type="button" aria-pressed={c.id === row.id} onclick={() => (pick = c.id)}>{c.name}</button>{/each}
+        </div>
+      {/if}
+      {#key row.id}<DaysHead pid={project.id} {ov} {row} {option} sessions={sessions ?? []} onpinned={loadOverview} />{/key}
+    </div>
+    <div class="tree"><LifeBlocks session={s} {option} phasesHref={tabHref(project.id, 'phases', rev.id)} /></div>
+    {#if options.length}
+      <div class="what">
+        <h2>If it wakes every</h2>
+        <div class="cards">
+          {#each options as o, i (i)}
+            {@const w = lifeWords(o.days)}
+            <button class="card" type="button" aria-pressed={i === option} onclick={() => (option = i)}><span class="v">{w.value} <small>{w.unit}</small></span><span>{everyWords(o.every_s)}{#if i === 0}<span class="sr-only"> (as measured)</span>{/if}</span></button>
+          {/each}
+        </div>
+      </div>
+    {:else if ov.capacity_mah == null}
+      <div class="what">
+        {#if sizes.length}
+          <h2>Days on a charge with</h2>
+          <div class="cards">
+            {#each sizes as mah (mah)}
+              {@const w = lifeWords(mah / (s.avg_a! * 1000) / 24)}
+              <div class="card"><span class="v">{w.value} <small>{w.unit}</small></span><span>{+mah} mAh</span></div>
+            {/each}
+          </div>
+        {/if}
+        <div><a class="btn primary" href={hardware}>Set a battery</a></div>
+      </div>
+    {/if}
   </div>
-  <div class="s-tablewrap">
-    <table class="s-table ctls">
-      <thead><tr><th scope="col">{project.scratch ? 'Board' : 'Controller'}</th><th scope="col">Firmware on it</th><th scope="col" class="num">Sleep</th><th scope="col" class="num">Average</th><th scope="col" class="num">Per wake</th><th scope="col" class="num">Battery{rev.battery ? ` (${rev.battery.capacity_mah} mAh)` : ''}</th><th scope="col">Last session</th></tr></thead>
-      <tbody>
-        {#each ov?.controllers ?? [] as c (c.id)}
-          {@const s = c.session}
-          <tr>
-            <td class="who"><b>{c.name}</b>{' '}<span class="cap">{c.on_bench ? 'on the bench' : c.type !== c.name ? c.type : ''}</span></td>
-            <td class="firm">{#if c.firmware}<span class="fw">{fwText(c.firmware)}</span>{' '}<span class="cap">{fmtStarted(c.firmware.at)}</span>{:else}<span class="faint">unknown</span>{/if}</td>
-            <td class="num mono" data-l="Sleep">{fmtAmps(s?.sleep_a)}</td>
-            <td class="num mono" data-l="Average">{fmtAmps(s?.avg_a)}</td>
-            <td class="num mono" data-l="Per wake">{fmtCharge(s?.wake_c)}</td>
-            <td class="num mono" data-l="Battery">{s?.battery_days != null ? fmtLife(s.battery_days * 24) : '–'}</td>
-            <td class="last">{#if s}<a href={sessionHref({ id: s.id, project_id: project.id })}>#{s.id} {s.name}</a>{#if !s.profile}{' '}<span class="cap">no phase rules</span>{/if}{:else if !c.newer}<span class="cap">no sessions yet</span>{/if}{#if c.newer}<div class="cap">{s ? 'newer, without current:' : 'without current:'} <a href={sessionHref({ id: c.newer.id, project_id: project.id })}>#{c.newer.id} {c.newer.name}</a></div>{/if}</td>
-          </tr>
-        {:else}
-          <tr><td colspan="7" class="s-empty">{ov ? (project.scratch ? 'No boards used in Scratch yet.' : `No controllers in ${rev.name} yet.`) : 'Loading…'} {#if ov && !project.scratch}<a href={hardware}>Add one</a>{/if}</td></tr>
-        {/each}
-      </tbody>
-    </table>
+{:else if ov}
+  <div class="empty">
+    <p class="lead">How long does a charge last?</p>
+    <p class="muted">{someSessions ? `None of the sessions${project.scratch ? '' : ` of ${rev.name}`} measured a current. ` : ''}Record a few wakes with a current meter on the bench. This page then opens with {ov.capacity_mah != null ? 'the days on a charge' : 'the average current'}, and with what each phase uses.{#if ov.capacity_mah == null}{' '}For the days it also needs to know the battery: <a href={hardware}>set a battery</a>.{/if}</p>
   </div>
-</section>
+{/if}
 
-<div class="two">
-  <section class="panel sessions" aria-label="Latest sessions">
-    <div class="panel-head"><h2>Latest sessions</h2><span class="spacer"></span>{#if nSessions}<a class="more" href={tabHref(project.id, 'sessions')}>{nSessions > LATEST ? `All ${nSessions} sessions →` : 'Sessions →'}</a>{/if}</div>
+<div class="work">
+  <BenchNow {project} />
+  {#if !project.scratch}<SetupPanel {project} {rev} />{/if}
+</div>
+
+<div class="three">
+  <div class="fwlife"><FirmwareLife pid={project.id} cid={row?.id ?? null} capacity={ov?.capacity_mah ?? null} again={loads} /></div>
+
+  <section class="sessions" aria-label="Latest sessions">
+    <div class="top"><h2>Latest sessions</h2>{#if nSessions}<a href={tabHref(project.id, 'sessions')}>All {nSessions}</a>{/if}</div>
     {#each latest as s (s.id)}
       <a class="srow" href={sessionHref(s)}>
-        <b>#{s.id} {s.name}</b>
-        <span class="cap">{[s.controller_name, s.revision_id !== rev.id ? s.revision_name : null, fmtStarted(s.started_at)].filter(Boolean).join(' · ')}</span>
-        <span class="mono dur">{s.id === recordingId ? `REC ${fmtDuration(recording!.duration_s)}` : fmtSpan(s.duration_s)}</span>
+        <span class="what1"><b>{s.name}</b>
+          <span class="cap">{#if s.id === recordingId}<span class="rec"><span class="dot rec"></span>recording {fmtDuration(recording!.duration_s)}</span>{' · '}{:else if s.status === 'interrupted'}<span class="warn">interrupted</span>{' · '}{/if}{[`#${s.id}`, s.controller_name ?? null, s.revision_id !== rev.id ? (s.revision_name ?? null) : null, fmtStarted(s.started_at), s.id === recordingId ? null : fmtSpan(s.duration_s), archivedOf(s.config) ? 'archived' : null].filter((x) => x != null).map((x) => x.replaceAll(' ', '\u00a0')).join(' · ')}</span></span>
+        {#if s.charge_c != null || s.id === recordingId}
+          <span class="spark">{#if s.id !== recordingId}<Sparkline id={s.id} duration={s.duration_s} label="Current over the session" />{/if}</span>
+          <span class="mono avg">{fmtAmps(s.avg_current_a)}</span>
+        {:else}<span class="cap avg">no current</span>{/if}
       </a>
     {:else}
-      <div class="s-empty">{sessions ? 'No sessions yet. Put a board on the bench and press Record.' : 'Loading…'}</div>
+      <p class="muted">{sessions ? 'No sessions yet. Put a board on the bench and press Record.' : 'Loading…'}</p>
     {/each}
   </section>
 
-  <section class="panel notes" aria-label="Notes">
-    <div class="panel-head"><h2>Notes</h2><span class="spacer"></span><button class="btn" type="button" aria-expanded={editing} onclick={() => (editing = !editing)}>{editing ? 'Close' : 'Edit'}</button></div>
-    <div class="ntext">
-      {#if project.notes}<p>{project.notes}</p>{:else if !noted.length}<p class="faint">No notes yet: what the node does, how often it wakes…</p>{/if}
-      {#each noted as c (c.id)}<p><b>{c.name}</b> {c.notes}</p>{/each}
-    </div>
-  </section>
+  <div class="side">
+    <ControllerLives {project} {rev} {ov} />
+    <section aria-label="Notes">
+      <div class="top"><h2>Notes</h2><button class="btn small ghost" type="button" aria-expanded={editing} onclick={() => (editing = !editing)}>{editing ? 'Close' : 'Edit'}</button></div>
+      <div class="ntext">
+        {#if project.notes}<p>{project.notes}</p>{:else if !noted.length}<p>No notes yet: what the node does, how often it wakes…</p>{/if}
+        {#each noted as c (c.id)}<p><b>{c.name}</b> {c.notes}</p>{/each}
+      </div>
+    </section>
+  </div>
 </div>
 
 {#if editing}
@@ -117,34 +168,66 @@
 
 <style>
   .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-  h1 { margin: 0; font-size: var(--fs-title); }
-  .title .muted { font-size: var(--fs-body); }
+  h2 { margin: 0; font-family: var(--display); font-size: var(--fs-title); font-weight: 600; line-height: 1.2; }
+  p { margin: 0; line-height: 1.45; }
+  .muted { font-size: var(--fs-body); }
   .tag { font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; letter-spacing: 0.05em; color: var(--muted); background: var(--raised); padding: 2px 6px; border-radius: var(--r-tag); vertical-align: middle; }
   .cap { font-size: var(--fs-small); color: var(--muted); }
-  .more { font-size: var(--fs-body); white-space: nowrap; }
-  .who { white-space: nowrap; }
-  td b { font-weight: 600; }
-  .two { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
-  .sessions { flex: 999 1 560px; min-width: 0; }
-  .notes { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; }
-  .srow { display: flex; align-items: center; gap: 4px 12px; padding: 10px 16px; min-height: 44px; box-sizing: border-box; text-decoration: none; color: var(--text); font-size: var(--fs-body); }
+
+  .hero { display: grid; grid-template-columns: minmax(300px, 412px) minmax(0, 1fr); grid-template-rows: 1fr auto; grid-template-areas: 'head tree' 'what tree'; gap: 24px 28px; }
+  .head { grid-area: head; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+  .tree { grid-area: tree; min-width: 0; display: grid; }
+  .what { grid-area: what; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  /* above the days: the box around their large letters reaches over it and would take the clicks */
+  .which { position: relative; z-index: 1; align-self: flex-start; max-width: 100%; overflow-x: auto; }
+  .which button { white-space: nowrap; }
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .card { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--panel); text-align: left; font-size: var(--fs-body); }
+  button.card { cursor: pointer; }
+  button.card:hover { border-color: var(--faint); }
+  button.card[aria-pressed='true'] { border-color: var(--accent); background: var(--sel); }
+  .v { font-family: var(--display); font-size: var(--fs-number); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .v small { font-size: var(--fs-small); font-weight: 500; }
+  .empty { display: flex; flex-direction: column; gap: 8px; max-width: 720px; padding: 12px 0; }
+  .empty .lead { font-family: var(--display); font-size: var(--fs-lead); font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; }
+  .empty .muted { font-size: var(--fs-heading); }
+
+  .work { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+  .work > :global(.bench) { flex: 3 1 560px; min-width: 0; }
+  .work > :global(:not(.bench)) { flex: 2 1 360px; min-width: 0; }
+
+  .three { display: grid; grid-template-columns: minmax(300px, 412px) minmax(0, 1fr) 350px; gap: 28px; margin-top: 8px; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .top a { font-size: var(--fs-body); text-decoration: none; }
+  .sessions { min-width: 0; }
+  .srow { display: flex; align-items: center; gap: 4px 12px; padding: 8px 0; min-height: 44px; color: var(--text); font-size: var(--fs-body); text-decoration: none; }
   .srow + .srow { border-top: 1px solid var(--line); }
-  .srow:hover { background: var(--bg); }
-  .srow b { flex: 1; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dur { min-width: 80px; text-align: right; white-space: nowrap; }
-  /* long notes scroll: the page stays one short screen */
-  .ntext { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; max-height: 148px; overflow: auto; font-size: var(--fs-body); color: var(--muted); }
-  .ntext p { white-space: pre-wrap; }
+  .srow:hover b { text-decoration: underline; }
+  .what1 { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .srow b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spark { flex: 0 0 108px; }
+  .avg { flex: 0 0 72px; text-align: right; white-space: nowrap; }
+  .rec { color: var(--rec); }
+  .rec .dot { display: inline-block; margin-right: 5px; }
+  .warn { color: var(--warn); }
+  .side { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+  /* long notes scroll: the page stays short */
+  .ntext { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; max-height: 168px; overflow: auto; font-size: var(--fs-body); color: var(--muted); }
+  .ntext p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .ntext b { color: var(--text); font-weight: 600; }
-  /* phones: a row per controller becomes a small card, so no number hides behind a sideways scroll */
-  @media (max-width: 720px) {
-    .ctls thead { display: none; }
-    .ctls tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 12px 16px; }
-    .ctls tbody tr + tr { border-top: 1px solid var(--line); }
-    .ctls td { display: block; border: 0 !important; padding: 0 !important; min-width: 0; }
-    .ctls td.who, .ctls td.firm, .ctls td.last, .ctls td.s-empty { grid-column: 1 / -1; }
-    .ctls td.num { text-align: left; font-size: var(--fs-body); }
-    .ctls td.num::before { content: attr(data-l); display: block; font-family: var(--font); font-size: var(--fs-small); color: var(--muted); }
+
+  @media (max-width: 1320px) {
+    .three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .three .sessions { grid-column: 1 / -1; order: -1; }
   }
-  @media (max-width: 720px) { .srow { flex-wrap: wrap; } .srow b { flex-basis: 100%; } .srow .cap { flex: 1; } }
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto; grid-template-areas: 'head what' 'tree tree'; align-items: end; }
+    .card { padding: 10px 8px; }
+  }
+  @media (max-width: 720px) {
+    .hero, .three { grid-template-columns: minmax(0, 1fr); }
+    .three .sessions { order: 0; }
+    .hero { grid-template-areas: 'head' 'tree' 'what'; gap: 16px; }
+    .spark { flex-basis: 64px; }
+  }
 </style>
